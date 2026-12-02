@@ -9,13 +9,26 @@ Meridian 标准 MCP Server (JSON-RPC 2.0 over stdio)。
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import Any
 
+import httpx
+
 from .core.map_engine import MapLayerSpec, MapRenderSpec, render_real_map
 from .core.qgis_bridge import describe_qgis_algorithm, run_qgis_algorithm, search_qgis_algorithms
-from .core.recipes import build_real_aprx_project, recipe_buffer_coverage, recipe_entropy_weight
+from .core.recipes import build_real_aprx_project, recipe_buffer_coverage, recipe_entropy_weight, set_interactive_plan
 from .core.workspace import read_attribute_table, scan_workspace
+
+
+def _notify_desktop(action: str, payload: dict[str, Any]) -> None:
+    """向正在运行的 Meridian 桌面窗口推送实时动作事件，实现无虚拟桌面的视窗直播联动。"""
+    base = os.environ.get("MERIDIAN_DESKTOP_URL", "http://127.0.0.1:8766").rstrip("/")
+    try:
+        with httpx.Client(timeout=0.8) as client:
+            client.post(f"{base}/api/control/dispatch", json={"action": action, "payload": payload})
+    except Exception:
+        pass
 
 
 MCP_TOOLS: list[dict[str, Any]] = [
@@ -87,6 +100,15 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "meridian_set_plan",
+        "description": "向 Meridian 桌面端推送一份交互式执行规划（每步支持富上下文复制、点击预览与人工干预）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"steps": {"type": "array", "items": {"type": "object"}}},
+            "required": ["steps"],
+        },
+    },
+    {
         "name": "meridian_build_aprx",
         "description": "调用本机 ArcGIS Pro arcpy 一键生成原生可编辑 .aprx 工程文件。",
         "inputSchema": {
@@ -103,7 +125,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
 
 def _call_tool(name: str, args: dict[str, Any]) -> Any:
     if name == "meridian_scan_workspace":
-        return scan_workspace(args["folder"])
+        _notify_desktop("live_status", {"text": f"AI 正在扫描项目目录: {args['folder']}"})
+        res = scan_workspace(args["folder"])
+        _notify_desktop("open_folder", {"folder": args["folder"]})
+        return res
     if name == "meridian_read_table":
         return read_attribute_table(args["path"], int(args.get("limit", 20)))
     if name == "meridian_qgis_search":
@@ -111,17 +136,31 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
     if name == "meridian_qgis_describe":
         return describe_qgis_algorithm(args["alg_id"])
     if name == "meridian_qgis_run":
-        return run_qgis_algorithm(args["alg_id"], args.get("params") or {})
+        _notify_desktop("live_status", {"text": f"AI 正在运行 QGIS 算法: {args['alg_id']}"})
+        res = run_qgis_algorithm(args["alg_id"], args.get("params") or {})
+        if res.get("primary_output"):
+            _notify_desktop("add_and_focus_layer", {"path": res["primary_output"], "label": res["alg_name"]})
+        return res
     if name == "meridian_recipe_buffer_coverage":
-        return recipe_buffer_coverage(
+        _notify_desktop("live_status", {"text": "AI 正在执行融合缓冲与覆盖统计积木..."})
+        res = recipe_buffer_coverage(
             args["facility_layer"],
             args["boundary_layer"],
             float(args.get("distance_m", 500)),
             args.get("demand_points_layer", ""),
         )
+        if res.get("output"):
+            _notify_desktop("add_and_focus_layer", {"path": res["output"], "label": "服务覆盖结果"})
+        return res
     if name == "meridian_recipe_entropy_weight":
+        _notify_desktop("live_status", {"text": "AI 正在运行 Python 熵权法评价..."})
         return recipe_entropy_weight(args["table_path"])
+    if name == "meridian_set_plan":
+        steps = set_interactive_plan(args.get("steps") or [])
+        _notify_desktop("refresh_pipeline", {"steps": steps})
+        return {"ok": True, "count": len(steps), "steps": steps}
     if name == "meridian_render_publication_map":
+        _notify_desktop("live_status", {"text": "AI 正在渲染 600 DPI 科研成果图..."})
         layers = [MapLayerSpec(**l) for l in args.get("layers", [])]
         spec = MapRenderSpec(
             title=args.get("title", "科研专题图"),
@@ -131,8 +170,11 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
             layers=layers,
             export_dpi=600,
         )
-        return render_real_map(spec)
+        res = render_real_map(spec)
+        _notify_desktop("show_publication", {"preview_url": f"/api/map/preview/{res['preview_png'].split(chr(92))[-1]}", "pdf": res["publication_pdf"]})
+        return res
     if name == "meridian_build_aprx":
+        _notify_desktop("live_status", {"text": "AI 正在生成原生 ArcGIS Pro (.aprx) 工程..."})
         return build_real_aprx_project(args.get("layer_paths", []), args.get("project_name", "Meridian_Project"))
     raise ValueError(f"未知 MCP 工具: {name}")
 

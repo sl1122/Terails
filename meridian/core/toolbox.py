@@ -235,3 +235,83 @@ def test_provider_connection(base_url: str, api_key: str) -> dict[str, Any]:
             return {"ok": False, "latency_ms": ms, "message": f"HTTP {r.status_code}: {r.text[:160]}"}
     except Exception as exc:
         return {"ok": False, "message": f"连接失败: {exc}"}
+
+
+def raster_to_wgs84_overlay(tif_path: str | Path, cmap_name: str = "viridis") -> dict[str, Any]:
+    """
+    将任意本地栅格 (.tif) 转为 WGS84 透明伪彩色 PNG + 四角经纬度坐标，
+    供 MapLibre GL JS image source 实时叠加预览（支持 DEM/坡度/核密度/双评价栅格）。
+    """
+    src = Path(tif_path)
+    if not src.exists():
+        raise FileNotFoundError(f"栅格文件不存在: {tif_path}")
+
+    cache_dir = STATE_DIR / "raster_overlays"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    sig = hashlib.md5(f"{src.resolve()}|{src.stat().st_mtime_ns}|{cmap_name}".encode("utf-8")).hexdigest()[:12]
+    warped_tif = cache_dir / f"{src.stem}_{sig}_4326.tif"
+    out_png = cache_dir / f"{src.stem}_{sig}.png"
+    meta_json = cache_dir / f"{src.stem}_{sig}.json"
+
+    if out_png.exists() and meta_json.exists():
+        return json.loads(meta_json.read_text(encoding="utf-8"))
+
+    # 1. 重投影并降采样至最长边 640px 保证交互流畅
+    res = run_silent(
+        [_get_bin("gdalwarp"), "-overwrite", "-t_srs", "EPSG:4326", "-ts", "640", "0", "-r", "near", str(src), str(warped_tif)],
+        timeout=60,
+    )
+    if res.returncode != 0 or not warped_tif.exists():
+        raise RuntimeError(f"栅格重投影预览失败: {res.stderr[:240]}")
+
+    # 2. 获取 WGS84 四角坐标
+    info_res = run_silent([_get_bin("gdalinfo"), "-json", str(warped_tif)], timeout=20)
+    if info_res.returncode != 0:
+        raise RuntimeError("读取栅格范围失败")
+    info = json.loads(info_res.stdout)
+    corners = info.get("cornerCoordinates") or {}
+    ul = corners.get("upperLeft")
+    ur = corners.get("upperRight")
+    lr = corners.get("lowerRight")
+    ll = corners.get("lowerLeft")
+    if not all([ul, ur, lr, ll]):
+        raise RuntimeError("无法提取栅格 WGS84 四角坐标")
+    coords = [ul, ur, lr, ll]
+
+    # 3. 用 gdaldem color-relief 或 PIL/matplotlib 生成透明 PNG（优先用 gdal_translate 转 RGBA/PNG 轻量方案）
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+
+    # 通过 gdal_translate 输出 8-bit 灰度预览再着色（零 rasterio 依赖！）
+    gray_png = cache_dir / f"{src.stem}_{sig}_gray.png"
+    tr = run_silent(
+        [_get_bin("gdal_translate"), "-of", "PNG", "-scale", "-ot", "Byte", str(warped_tif), str(gray_png)],
+        timeout=30,
+    )
+    if tr.returncode != 0 or not gray_png.exists():
+        raise RuntimeError(f"栅格转预览图失败: {tr.stderr[:200]}")
+
+    arr = plt.imread(str(gray_png))
+    if arr.ndim == 3:
+        val = arr[:, :, 0]
+        alpha = arr[:, :, 3] if arr.shape[2] >= 4 else (val > 0).astype(float)
+    else:
+        val = arr
+        alpha = (val > 0).astype(float)
+    cmap = plt.get_cmap(cmap_name)
+    rgba = cmap(val)
+    rgba[:, :, 3] = np.where(alpha > 0.01, 0.78, 0.0)
+    plt.imsave(str(out_png), rgba)
+
+    payload = {
+        "ok": True,
+        "name": src.name,
+        "path": str(src),
+        "png_file": out_png.name,
+        "image_url": f"/api/map/raster-overlay/{out_png.name}",
+        "coordinates": coords,
+    }
+    meta_json.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return payload

@@ -51,6 +51,31 @@ def clear_pipeline_steps() -> dict[str, Any]:
     return {"ok": True}
 
 
+def set_interactive_plan(plan_steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """写入一份交互式执行规划（包含每步的目标、引擎、输入、参数与状态，支持富上下文一键复制与干预）。"""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    normalized: list[dict[str, Any]] = []
+    ts = datetime.now().isoformat(timespec="seconds")
+    for idx, s in enumerate(plan_steps, start=1):
+        normalized.append(
+            {
+                "id": s.get("id") or f"plan_{idx:02d}",
+                "timestamp": ts,
+                "title": s.get("title") or f"步骤 {idx}",
+                "engine": s.get("engine") or "QGIS",
+                "alg_id": s.get("alg_id") or "",
+                "status": s.get("status") or "pending",
+                "inputs": s.get("inputs") or {},
+                "params": s.get("params") or {},
+                "output": s.get("output") or "",
+                "elapsed_s": s.get("elapsed_s", 0),
+                "note": s.get("note") or "",
+            }
+        )
+    PIPELINE_FILE.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
+    return normalized
+
+
 def recipe_buffer_coverage(
     facility_layer: str,
     boundary_layer: str,

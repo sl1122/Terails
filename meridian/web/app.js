@@ -162,6 +162,30 @@ function reportUiState() {
   );
 }
 
+function showLiveBanner(text, ttlMs = 4500) {
+  const b = $("liveBanner");
+  b.textContent = text;
+  b.hidden = false;
+  clearTimeout(showLiveBanner._timer);
+  showLiveBanner._timer = setTimeout(() => {
+    b.hidden = true;
+  }, ttlMs);
+}
+
+function formatRichStepContext(step) {
+  return [
+    `[Meridian Step Context #${step.id || "step"}]`,
+    `- 步骤名称: ${step.title || ""}`,
+    `- 状态与引擎: ${step.status || "completed"} | ${step.engine || ""} ${step.alg_id ? `(${step.alg_id})` : ""} | 耗时 ${step.elapsed_s ?? 0}s`,
+    step.inputs && Object.keys(step.inputs).length ? `- 输入数据: ${JSON.stringify(step.inputs, null, 0)}` : "",
+    step.params && Object.keys(step.params).length ? `- 执行参数: ${JSON.stringify(step.params, null, 0)}` : "",
+    step.output ? `- 产出文件: ${step.output}` : "",
+    `- 人工干预指令: （请在此输入你的调整要求，例如修改参数或重跑）`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
 function connectControlBus() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   try {
@@ -173,14 +197,41 @@ function connectControlBus() {
         const msg = JSON.parse(ev.data);
         if (msg.type !== "action") return;
         const p = msg.payload || {};
-        if (msg.action === "open_folder" && p.folder) await loadWorkspace(p.folder);
-        else if (msg.action === "switch_tab" && p.tab) switchTopTab(p.tab);
-        else if (msg.action === "set_basemap" && p.basemap) {
+        if (msg.action === "live_status" && p.text) {
+          showLiveBanner(p.text, 5500);
+          setStatus(p.text);
+        } else if (msg.action === "add_and_focus_layer" && p.path) {
+          registerProducedLayer(p.path, p.label || "");
+          switchTopTab("interactive");
+          await syncMapLayers();
+          showLiveBanner(`+ 新增图层：${p.label || p.path.split(/[\\/]/).pop()}`);
+        } else if (msg.action === "show_publication" && p.preview_url) {
+          switchTopTab("publication");
+          const img = $("pubMapImg");
+          img.src = `${p.preview_url}?t=${Date.now()}`;
+          img.hidden = false;
+          $("pubEmpty").hidden = true;
+          if (p.pdf) {
+            state.lastPubPdf = p.pdf;
+            $("btnOpenPubDir").hidden = false;
+          }
+          showLiveBanner("✓ 600 DPI 科研成图已生成");
+        } else if (msg.action === "refresh_pipeline") {
+          refreshPipelineView();
+        } else if (msg.action === "open_folder" && p.folder) {
+          await loadWorkspace(p.folder);
+        } else if (msg.action === "switch_tab" && p.tab) {
+          switchTopTab(p.tab);
+        } else if (msg.action === "set_basemap" && p.basemap) {
           $("basemapSelect").value = p.basemap;
           applyBasemap(p.basemap);
-        } else if (msg.action === "render_publication") await renderPublicationMap();
-        else if (msg.action === "open_table" && p.path) await openTable(p.path);
-        else if (msg.action === "toggle_copilot") toggleCopilot();
+        } else if (msg.action === "render_publication") {
+          await renderPublicationMap();
+        } else if (msg.action === "open_table" && p.path) {
+          await openTable(p.path);
+        } else if (msg.action === "toggle_copilot") {
+          toggleCopilot();
+        }
         reportUiState();
       } catch (err) {
         state.uiErrors.push(String(err));
@@ -280,28 +331,57 @@ async function refreshPipelineView() {
     }
     box.innerHTML = res.steps
       .map(
-        (s) => `
-        <div class="tool-group pipe-node" data-out="${escapeHtml(s.output || "")}" style="cursor:pointer;">
+        (s, idx) => `
+        <div class="tool-group pipe-node" data-idx="${idx}">
           <div class="row-gap" style="justify-content:space-between;">
             <strong>${escapeHtml(s.title)}</strong>
-            <span class="tree-tag">${escapeHtml(s.engine)} · ${escapeHtml(s.elapsed_s)}s</span>
+            <span class="tree-tag">${escapeHtml(s.status || "done")} · ${escapeHtml(s.engine)} · ${escapeHtml(s.elapsed_s ?? 0)}s</span>
           </div>
-          <div class="mono-dim">${escapeHtml(s.output || "")}</div>
+          ${s.output ? `<div class="mono-dim">${escapeHtml(s.output)}</div>` : ""}
+          <div class="row-gap" style="margin-top:4px;">
+            ${s.output ? `<button class="btn-outline-xs act-preview" data-idx="${idx}">预览变化</button>` : ""}
+            <button class="btn-outline-xs act-copy" data-idx="${idx}">复制富上下文</button>
+            <button class="btn-outline-xs act-intervene" data-idx="${idx}">引用到对话干预</button>
+          </div>
         </div>`
       )
       .join("");
-    box.querySelectorAll(".pipe-node").forEach((node) => {
-      node.addEventListener("click", async () => {
-        const out = node.getAttribute("data-out");
-        if (!out) return;
-        if (/\.(gpkg|shp|geojson)$/i.test(out)) {
-          registerProducedLayer(out);
+
+    box.querySelectorAll(".act-preview").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const s = res.steps[Number(btn.getAttribute("data-idx"))];
+        if (!s?.output) return;
+        if (/\.(gpkg|shp|geojson|tif|tiff)$/i.test(s.output)) {
+          registerProducedLayer(s.output, s.title);
           switchTopTab("interactive");
           await syncMapLayers();
-          setStatus(`已聚焦预览步骤产物: ${out.split(/[\\/]/).pop()}`);
-        } else if (/\.(csv|xlsx)$/i.test(out)) {
-          openTable(out);
+          showLiveBanner(`聚焦预览：${s.title}`);
+        } else if (/\.(csv|xlsx)$/i.test(s.output)) {
+          openTable(s.output);
         }
+      });
+    });
+
+    box.querySelectorAll(".act-copy").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const s = res.steps[Number(btn.getAttribute("data-idx"))];
+        const ctx = formatRichStepContext(s);
+        try {
+          await navigator.clipboard.writeText(ctx);
+          btn.textContent = "已复制 ✓";
+          setTimeout(() => (btn.textContent = "复制富上下文"), 1500);
+        } catch (_) {
+          setStatus("剪贴板不可用，请点击「引用到对话干预」");
+        }
+      });
+    });
+
+    box.querySelectorAll(".act-intervene").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const s = res.steps[Number(btn.getAttribute("data-idx"))];
+        setCollabMode("assist");
+        $("chatInput").value = formatRichStepContext(s);
+        $("chatInput").focus();
       });
     });
   } catch (_) {}
@@ -334,12 +414,20 @@ async function syncMapLayers() {
   let idx = 0;
   for (const path of state.checkedPaths) {
     try {
+      const srcId = `meridian_src_${idx}`;
+      if (/\.(tif|tiff|img)$/i.test(path)) {
+        const ov = await api("/api/map/raster", { method: "POST", body: JSON.stringify({ path, cmap: "viridis" }) });
+        state.map.addSource(srcId, { type: "image", url: `${ov.image_url}?t=${Date.now()}`, coordinates: ov.coordinates });
+        state.map.addLayer({ id: `meridian_lyr_ras_${idx}`, type: "raster", source: srcId, paint: { "raster-opacity": 0.82 } });
+        idx += 1;
+        continue;
+      }
+
       let gj = state.geojsonCache.get(path);
       if (!gj) {
         gj = await api("/api/map/geojson", { method: "POST", body: JSON.stringify({ path }) });
         state.geojsonCache.set(path, gj);
       }
-      const srcId = `meridian_src_${idx}`;
       const custom = state.layerStyles.get(path) || {};
       const color = custom.color || LAYER_COLORS[idx % LAYER_COLORS.length];
       state.map.addSource(srcId, { type: "geojson", data: gj });
@@ -470,7 +558,7 @@ function renderLayerTree() {
         <div class="group-items">
           ${g.list
             .map((item) => {
-              const mappable = item.kind === "vector" || item.kind === "table";
+              const mappable = item.kind === "vector" || item.kind === "table" || item.kind === "raster";
               const chk = state.checkedPaths.has(item.path) ? "checked" : "";
               return `
                 <div class="tree-row" data-path="${escapeHtml(item.path)}" data-kind="${escapeHtml(item.kind)}">

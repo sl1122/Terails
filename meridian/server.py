@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .config import (
+    STATE_DIR,
     import_providers_from_env,
     import_providers_from_text,
     load_config,
@@ -39,10 +40,12 @@ from .core.recipes import (
     load_pipeline_steps,
     recipe_buffer_coverage,
     recipe_entropy_weight,
+    set_interactive_plan,
 )
 from .core.toolbox import (
     fetch_osm_features,
     layer_to_wgs84_geojson,
+    raster_to_wgs84_overlay,
     run_buffer,
     run_clip,
     run_dem_terrain,
@@ -181,6 +184,15 @@ class PermissionDecisionRequest(BaseModel):
     decision: str = Field(..., pattern="^(allow_once|allow_session|deny)$")
 
 
+class PlanStepsRequest(BaseModel):
+    steps: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class RasterOverlayRequest(BaseModel):
+    path: str
+    cmap: str = "viridis"
+
+
 class ControlDispatchRequest(BaseModel):
     action: str = Field(..., min_length=1)
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -260,6 +272,23 @@ async def api_layer_geojson(req: PathRequest) -> dict[str, Any]:
         return await asyncio.to_thread(layer_to_wgs84_geojson, req.path)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/map/raster")
+async def api_layer_raster(req: RasterOverlayRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(raster_to_wgs84_overlay, req.path, req.cmap)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/map/raster-overlay/{filename}")
+async def api_raster_overlay_file(filename: str) -> FileResponse:
+    safe = Path(filename).name
+    target = STATE_DIR / "raster_overlays" / safe
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="栅格预览图不存在")
+    return FileResponse(target, media_type="image/png")
 
 
 @app.get("/api/map/catalog")
@@ -425,6 +454,13 @@ async def api_pipeline_steps() -> dict[str, Any]:
 @app.post("/api/pipeline/clear")
 async def api_pipeline_clear() -> dict[str, Any]:
     return await asyncio.to_thread(clear_pipeline_steps)
+
+
+@app.post("/api/pipeline/plan")
+async def api_pipeline_set_plan(req: PlanStepsRequest) -> dict[str, Any]:
+    steps = await asyncio.to_thread(set_interactive_plan, req.steps)
+    await control_bus.dispatch("refresh_pipeline", {"steps": steps})
+    return {"ok": True, "steps": steps}
 
 
 @app.post("/api/copilot/chat")
