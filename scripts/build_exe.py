@@ -32,9 +32,17 @@ def main() -> int:
         "--hidden-import",
         "uvicorn.protocols.http.auto",
         "--hidden-import",
+        "uvicorn.protocols.websockets.auto",
+        "--hidden-import",
+        "uvicorn.protocols.websockets.websockets_impl",
+        "--hidden-import",
+        "websockets",
+        "--hidden-import",
         "uvicorn.lifespan.on",
         "--hidden-import",
         "meridian.server",
+        "--hidden-import",
+        "meridian.mcp_server",
         str(entry),
     ]
     print("[Meridian Build] Running:", " ".join(cmd))
