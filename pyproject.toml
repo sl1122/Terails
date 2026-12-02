@@ -9,7 +9,8 @@ description = "Desktop GIS studio for spatial analysis, scientific cartography, 
 requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115.0",
-    "uvicorn>=0.32.0",
+    "uvicorn[standard]>=0.32.0",
+    "websockets>=13.0",
     "pydantic>=2.9.0",
     "pywebview>=5.0.0",
     "pandas>=2.2.0",
