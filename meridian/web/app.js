@@ -1,58 +1,36 @@
 const $ = (id) => document.getElementById(id);
 
+function makeTileStyle(styleKey, attribution) {
+  return {
+    version: 8,
+    sources: {
+      tiles: {
+        type: "raster",
+        tiles: [`${location.origin}/api/tiles/${styleKey}/{z}/{x}/{y}.png`],
+        tileSize: 256,
+        attribution,
+      },
+    },
+    layers: [{ id: "base", type: "raster", source: "tiles" }],
+  };
+}
+
 const BASEMAPS = {
-  esri_dark_gray: {
-    version: 8,
-    sources: {
-      tiles: {
-        type: "raster",
-        tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"],
-        tileSize: 256,
-        attribution: "© Esri Dark Gray Canvas",
-      },
-    },
-    layers: [{ id: "base", type: "raster", source: "tiles" }],
-  },
-  esri_light_gray: {
-    version: 8,
-    sources: {
-      tiles: {
-        type: "raster",
-        tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}"],
-        tileSize: 256,
-        attribution: "© Esri Light Gray Canvas",
-      },
-    },
-    layers: [{ id: "base", type: "raster", source: "tiles" }],
-  },
-  esri_sat: {
-    version: 8,
-    sources: {
-      tiles: {
-        type: "raster",
-        tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
-        tileSize: 256,
-        attribution: "© Esri World Imagery",
-      },
-    },
-    layers: [{ id: "base", type: "raster", source: "tiles" }],
-  },
-  osm: {
-    version: 8,
-    sources: {
-      tiles: {
-        type: "raster",
-        tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
-        tileSize: 256,
-        attribution: "© OpenStreetMap",
-      },
-    },
-    layers: [{ id: "base", type: "raster", source: "tiles" }],
-  },
+  esri_dark_gray: makeTileStyle("esri_dark_gray", "© Esri Dark Gray"),
+  amap_light: makeTileStyle("amap_light", "© AutoNavi"),
+  esri_light_gray: makeTileStyle("esri_light_gray", "© Esri Light Gray"),
+  amap_sat: makeTileStyle("amap_sat", "© AutoNavi Imagery"),
+  esri_sat: makeTileStyle("esri_sat", "© Esri Imagery"),
+  osm: makeTileStyle("osm", "© OpenStreetMap"),
   blank_dark: {
     version: 8,
     sources: {},
     layers: [{ id: "bg", type: "background", paint: { "background-color": "#111318" } }],
+  },
+  blank_light: {
+    version: 8,
+    sources: {},
+    layers: [{ id: "bg", type: "background", paint: { "background-color": "#f4f6f8" } }],
   },
 };
 
@@ -75,6 +53,8 @@ const state = {
   uiErrors: [],
   ws: null,
   wsRetryMs: 1000,
+  basemapEnabled: true,
+  lastOnlineBasemap: "esri_dark_gray",
   currentQgisSchema: null,
   lastPubPdf: "",
 };
@@ -305,23 +285,73 @@ function connectControlBus() {
   } catch (_) {}
 }
 
+function getCurrentTheme() {
+  return document.querySelector('meta[name="color-scheme"]')?.content === "light" ? "light" : "dark";
+}
+
+function getEffectiveBasemapKey() {
+  if (!state.basemapEnabled) {
+    return getCurrentTheme() === "light" ? "blank_light" : "blank_dark";
+  }
+  return $("basemapSelect")?.value || state.lastOnlineBasemap || "esri_dark_gray";
+}
+
+function updateBasemapToggleUI() {
+  const btn = $("btnToggleBasemap");
+  const sel = $("basemapSelect");
+  if (btn) btn.textContent = state.basemapEnabled ? "底图: 开" : "底图: 关";
+  if (sel) sel.style.opacity = state.basemapEnabled ? "1" : "0.45";
+}
+
+function toggleBasemap() {
+  state.basemapEnabled = !state.basemapEnabled;
+  try {
+    localStorage.setItem("meridian-basemap-on", state.basemapEnabled ? "1" : "0");
+  } catch (_) {}
+  updateBasemapToggleUI();
+  applyBasemap(getEffectiveBasemapKey());
+  setStatus(state.basemapEnabled ? "已开启高速缓存底图" : "已关闭在线底图（纯色极速画布）");
+}
+
 function initMapLibre() {
   if (typeof maplibregl === "undefined") {
     $("maplibreCanvas").innerHTML = `<div class="empty-tip" style="margin:auto;padding-top:120px;">离线模式下可直接切至「出版布局」渲染真实本地图层。</div>`;
     return;
   }
+  try {
+    if (localStorage.getItem("meridian-basemap-on") === "0") {
+      state.basemapEnabled = false;
+    }
+  } catch (_) {}
+  if (getCurrentTheme() === "light") {
+    $("basemapSelect").value = "amap_light";
+    state.lastOnlineBasemap = "amap_light";
+  }
+  updateBasemapToggleUI();
   state.map = new maplibregl.Map({
     container: "maplibreCanvas",
-    style: BASEMAPS.esri_dark_gray,
+    style: BASEMAPS[getEffectiveBasemapKey()] || BASEMAPS.esri_dark_gray,
     center: [114.25, 22.72],
     zoom: 9.5,
+    fadeDuration: 0,
+    maxTileCacheSize: 256,
   });
   state.map.addControl(new maplibregl.NavigationControl({ showCompass: true }), "top-right");
   state.map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
+  state.map.on("load", () => {
+    if (state.checkedPaths.size > 0) syncMapLayers();
+  });
 }
 
 function applyBasemap(key) {
   if (!state.map) return;
+  if (key !== "blank_dark" && key !== "blank_light") {
+    state.lastOnlineBasemap = key;
+    if (!state.basemapEnabled) {
+      state.basemapEnabled = true;
+      updateBasemapToggleUI();
+    }
+  }
   state.map.setStyle(BASEMAPS[key] || BASEMAPS.esri_dark_gray);
   state.map.once("style.load", syncMapLayers);
 }
@@ -459,6 +489,14 @@ function toggleCopilot() {
   setCollabMode(hidden ? "assist" : "manual");
 }
 
+function syncTitlebarTheme(theme) {
+  try {
+    if (window.pywebview?.api?.set_titlebar_theme) {
+      window.pywebview.api.set_titlebar_theme(theme);
+    }
+  } catch (_) {}
+}
+
 function toggleTheme() {
   const meta = document.querySelector('meta[name="color-scheme"]');
   const next = meta.content === "light" ? "dark" : "light";
@@ -466,6 +504,19 @@ function toggleTheme() {
   try {
     localStorage.setItem("meridian-scheme", next);
   } catch (_) {}
+  syncTitlebarTheme(next);
+  if (!state.basemapEnabled) {
+    applyBasemap(next === "light" ? "blank_light" : "blank_dark");
+  } else {
+    const cur = $("basemapSelect").value;
+    if (next === "light" && cur === "esri_dark_gray") {
+      $("basemapSelect").value = "amap_light";
+      applyBasemap("amap_light");
+    } else if (next === "dark" && (cur === "amap_light" || cur === "esri_light_gray")) {
+      $("basemapSelect").value = "esri_dark_gray";
+      applyBasemap("esri_dark_gray");
+    }
+  }
 }
 
 async function syncMapLayers() {
@@ -1117,7 +1168,9 @@ document.addEventListener("DOMContentLoaded", () => {
   $("qgisSearchInput").addEventListener("input", (e) => loadQgisAlgorithms(e.target.value));
   $("btnRunQgisAlg").addEventListener("click", runCurrentQgisAlgorithm);
 
+  $("btnToggleBasemap").addEventListener("click", toggleBasemap);
   $("basemapSelect").addEventListener("change", (e) => applyBasemap(e.target.value));
+  window.addEventListener("pywebviewready", () => syncTitlebarTheme(getCurrentTheme()));
   $("btnFitBounds").addEventListener("click", fitMapToLoadedLayers);
   $("btnGoPub").addEventListener("click", renderPublicationMap);
   $("btnRenderPub").addEventListener("click", renderPublicationMap);

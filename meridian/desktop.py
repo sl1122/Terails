@@ -52,29 +52,36 @@ def _ensure_std_streams() -> None:
             sys.stderr = log_file
 
 
-def _apply_windows_dark_titlebar(window_title: str = "Meridian") -> None:
-    """调用 Windows 10/11 DWM API 开启原生深色标题栏，消除白边割裂感。"""
+def _set_windows_titlebar_theme(theme: str = "dark", window_title: str = "Meridian", bring_front: bool = False) -> bool:
+    """调用 Windows 10/11 DWM API 动态同步原生标题栏深浅色，彻底消除切换割裂感。"""
     if platform.system() != "Windows":
-        return
+        return False
     try:
         user32 = ctypes.windll.user32
         dwmapi = ctypes.windll.dwmapi
-        for _ in range(25):
+        is_dark = 1 if theme == "dark" else 0
+        # BGR: dark=#111113 (0x00131111), light=#ffffff (0x00ffffff)
+        cap_bgr = 0x00131111 if is_dark else 0x00FFFFFF
+        tries = 25 if bring_front else 5
+        for _ in range(tries):
             hwnd = user32.FindWindowW(None, window_title)
             if hwnd:
-                dark = ctypes.c_int(1)
-                # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 & Win10 20H1+)
+                dark = ctypes.c_int(is_dark)
                 dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
-                # 35 = DWMWA_CAPTION_COLOR -> #111113 (BGR: 0x00131111)
-                cap_color = ctypes.c_int(0x00131111)
+                cap_color = ctypes.c_int(cap_bgr)
                 dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(cap_color), ctypes.sizeof(cap_color))
-                # 确保窗口正常恢复并置前显示
-                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                user32.SetForegroundWindow(hwnd)
-                return
-            time.sleep(0.15)
+                if bring_front:
+                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                    user32.SetForegroundWindow(hwnd)
+                return True
+            time.sleep(0.12)
     except Exception:
         pass
+    return False
+
+
+def _apply_windows_dark_titlebar(window_title: str = "Meridian") -> None:
+    _set_windows_titlebar_theme("dark", window_title=window_title, bring_front=True)
 
 
 def _find_free_port(preferred: int = 8766) -> int:
@@ -115,6 +122,9 @@ class DesktopBridge:
         if result and len(result) > 0:
             return str(result[0])
         return ""
+
+    def set_titlebar_theme(self, theme: str = "dark") -> bool:
+        return _set_windows_titlebar_theme("light" if theme == "light" else "dark", bring_front=False)
 
 
 def _start_backend(port: int) -> None:

@@ -205,12 +205,14 @@
           <div id="liveBanner" class="live-banner" hidden></div>
           <div id="maplibreCanvas" class="maplibre-canvas"></div>
           <div class="floating-dock">
-            <select id="basemapSelect" class="dock-select" title="切换无水印学术底图">
-              <option value="esri_dark_gray">Esri 深灰学术底图</option>
-              <option value="esri_light_gray">Esri 浅灰学术底图</option>
-              <option value="esri_sat">Esri 卫星影像</option>
-              <option value="osm">OpenStreetMap</option>
-              <option value="blank_dark">纯色极简底板 (离线)</option>
+            <button id="btnToggleBasemap" class="dock-btn" title="一键关闭/开启在线底图（关闭后进入零延迟纯色画布）">底图: 开</button>
+            <select id="basemapSelect" class="dock-select" title="切换高速缓存学术底图">
+              <option value="esri_dark_gray">Esri 深灰学术 (缓存)</option>
+              <option value="amap_light">高德浅色矢量 (国内高速)</option>
+              <option value="esri_light_gray">Esri 浅灰学术 (缓存)</option>
+              <option value="amap_sat">高德高清影像 (国内高速)</option>
+              <option value="esri_sat">Esri 卫星影像 (缓存)</option>
+              <option value="osm">OpenStreetMap (缓存)</option>
             </select>
             <button id="btnFitBounds" class="dock-btn">缩放至图层</button>
             <button id="btnGoPub" class="dock-btn accent">导出科研图 →</button>

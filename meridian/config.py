@@ -14,7 +14,7 @@ if getattr(sys, "frozen", False):
     PROJECT_ROOT = Path(sys.executable).resolve().parent
 else:
     PROJECT_ROOT = Path(__file__).resolve().parent.parent
-STATE_DIR = PROJECT_ROOT / ".meridian"
+STATE_DIR = Path.home() / ".meridian"
 CONFIG_PATH = STATE_DIR / "config.json"
 
 

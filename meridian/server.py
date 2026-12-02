@@ -5,9 +5,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+import httpx
 from pydantic import BaseModel, Field
 
 from .config import (
@@ -295,6 +296,62 @@ async def api_raster_overlay_file(filename: str) -> FileResponse:
 @app.get("/api/map/catalog")
 async def api_map_catalog() -> dict[str, Any]:
     return get_map_catalog()
+
+
+_TILE_UPSTREAMS: dict[str, str] = {
+    "amap_light": "https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}",
+    "amap_sat": "https://webst01.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}",
+    "esri_dark_gray": "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    "esri_light_gray": "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    "esri_sat": "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    "osm": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+}
+
+_TRANSPARENT_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+    b"\x00\x00\x00\rIDATx\x9cc`\x00\x00\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+_TILE_HTTP: httpx.AsyncClient | None = None
+
+
+def _get_tile_http() -> httpx.AsyncClient:
+    global _TILE_HTTP
+    if _TILE_HTTP is None or _TILE_HTTP.is_closed:
+        _TILE_HTTP = httpx.AsyncClient(
+            timeout=httpx.Timeout(8.0, connect=4.0),
+            headers={"User-Agent": "Meridian-GIS/2.2"},
+            follow_redirects=True,
+        )
+    return _TILE_HTTP
+
+
+@app.get("/api/tiles/{style}/{z}/{x}/{y}.png")
+async def api_tile_proxy(style: str, z: int, x: int, y: int) -> Response:
+    """本地磁盘缓存瓦片代理：命中缓存毫秒级返回，彻底消除海外底图反复卡顿与缺块。"""
+    tpl = _TILE_UPSTREAMS.get(style)
+    if not tpl:
+        raise HTTPException(status_code=404, detail="未知底图样式")
+    cache_dir = STATE_DIR / "tile_cache" / style
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_file = cache_dir / f"{z}_{x}_{y}.png"
+    if cache_file.exists():
+        return Response(
+            content=cache_file.read_bytes(),
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=604800"},
+        )
+    try:
+        resp = await _get_tile_http().get(tpl.format(z=z, x=x, y=y))
+        if resp.status_code == 200 and len(resp.content) > 100:
+            cache_file.write_bytes(resp.content)
+            return Response(
+                content=resp.content,
+                media_type=resp.headers.get("content-type", "image/png"),
+                headers={"Cache-Control": "public, max-age=604800"},
+            )
+    except Exception:
+        pass
+    return Response(content=_TRANSPARENT_PNG, media_type="image/png", headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/api/map/render")

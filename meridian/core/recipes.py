@@ -203,10 +203,21 @@ m = maps[0] if maps else aprx.createMap("MeridianMap")
 
 for lp in layers:
     real_p = lp.replace("|layername=", "\\\\") if "|layername=" in lp else lp
-    try:
-        m.addDataFromPath(real_p)
-    except Exception as e:
-        print("WARN_ADD_LAYER:", real_p, e)
+    targets = [real_p]
+    if real_p.lower().endswith(".gpkg"):
+        import sqlite3
+        try:
+            with sqlite3.connect(real_p) as conn:
+                rows = conn.execute("SELECT table_name FROM gpkg_contents WHERE data_type='features'").fetchall()
+                if rows:
+                    targets = [f"{real_p}\\\\main.{r[0]}" for r in rows]
+        except Exception:
+            pass
+    for tp in targets:
+        try:
+            m.addDataFromPath(tp)
+        except Exception as e:
+            print("WARN_ADD_LAYER:", tp, e)
 
 try:
     lyt = aprx.createLayout({width_mm}, {height_mm}, "MILLIMETER", "Meridian_Layout")
