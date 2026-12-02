@@ -5,6 +5,7 @@ __pycache__/
 .venv/
 venv/
 .gis_advisor/
+.meridian/
 outputs/
 sandbox_runs/
 *.log
