@@ -253,6 +253,7 @@ async def api_scan_workspace(req: ScanRequest) -> dict[str, Any]:
         cfg = load_config()
         cfg.last_workspace = res["root"]
         save_config(cfg)
+        control_bus.update_ui_state({"workspace": res["root"]})
         return res
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -388,7 +389,9 @@ async def api_qgis_describe(alg_id: str) -> dict[str, Any]:
 @app.post("/api/qgis/run")
 async def api_qgis_run(req: QgisRunRequest) -> dict[str, Any]:
     try:
-        return await asyncio.to_thread(run_qgis_algorithm, req.alg_id, req.params)
+        res = await asyncio.to_thread(run_qgis_algorithm, req.alg_id, req.params)
+        await control_bus.dispatch("refresh_pipeline", {})
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -417,9 +420,11 @@ async def api_open_folder(req: PathRequest) -> dict[str, Any]:
 @app.post("/api/recipes/buffer-coverage")
 async def api_recipe_buffer_coverage(req: BufferCoverageRecipeRequest) -> dict[str, Any]:
     try:
-        return await asyncio.to_thread(
+        res = await asyncio.to_thread(
             recipe_buffer_coverage, req.facility_layer, req.boundary_layer, req.distance_m, req.demand_points_layer
         )
+        await control_bus.dispatch("refresh_pipeline", {})
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -427,7 +432,9 @@ async def api_recipe_buffer_coverage(req: BufferCoverageRecipeRequest) -> dict[s
 @app.post("/api/recipes/entropy-weight")
 async def api_recipe_entropy_weight(req: EntropyRecipeRequest) -> dict[str, Any]:
     try:
-        return await asyncio.to_thread(recipe_entropy_weight, req.table_path, req.indicator_cols)
+        res = await asyncio.to_thread(recipe_entropy_weight, req.table_path, req.indicator_cols)
+        await control_bus.dispatch("refresh_pipeline", {})
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

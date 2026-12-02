@@ -11,27 +11,61 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 import httpx
 
+from .config import STATE_DIR, load_config, save_config
 from .core.map_engine import MapLayerSpec, MapRenderSpec, render_real_map
 from .core.qgis_bridge import describe_qgis_algorithm, run_qgis_algorithm, search_qgis_algorithms
 from .core.recipes import build_real_aprx_project, recipe_buffer_coverage, recipe_entropy_weight, set_interactive_plan
 from .core.workspace import read_attribute_table, scan_workspace
 
 
+def _resolve_desktop_url() -> str:
+    env_url = os.environ.get("MERIDIAN_DESKTOP_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    rt_file = STATE_DIR / "runtime.json"
+    if rt_file.exists():
+        try:
+            data = json.loads(rt_file.read_text(encoding="utf-8"))
+            if data.get("url"):
+                return str(data["url"]).rstrip("/")
+        except Exception:
+            pass
+    return "http://127.0.0.1:8766"
+
+
 def _notify_desktop(action: str, payload: dict[str, Any]) -> None:
     """向正在运行的 Meridian 桌面窗口推送实时动作事件，实现无虚拟桌面的视窗直播联动。"""
-    base = os.environ.get("MERIDIAN_DESKTOP_URL", "http://127.0.0.1:8766").rstrip("/")
+    base = _resolve_desktop_url()
     try:
-        with httpx.Client(timeout=0.8) as client:
+        with httpx.Client(timeout=1.5, trust_env=False) as client:
             client.post(f"{base}/api/control/dispatch", json={"action": action, "payload": payload})
     except Exception:
         pass
 
 
+def _fetch_desktop_ui_state() -> dict[str, Any]:
+    base = _resolve_desktop_url()
+    try:
+        with httpx.Client(timeout=1.5, trust_env=False) as client:
+            resp = client.get(f"{base}/api/control/state")
+            if resp.status_code == 200:
+                return {"ok": True, "desktop_url": base, "state": resp.json()}
+            return {"ok": False, "desktop_url": base, "error": f"HTTP {resp.status_code}"}
+    except Exception as exc:
+        return {"ok": False, "desktop_url": base, "error": f"未检测到运行中的桌面窗口: {exc}"}
+
+
 MCP_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "meridian_get_ui_state",
+        "description": "获取 Meridian 桌面端当前的实时界面状态（工作目录、已勾选图层与样式、协作模式、当前视图、前端异常）。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
     {
         "name": "meridian_scan_workspace",
         "description": "扫描本地 GIS 项目目录（自动展开 .gdb 内部图层，过滤杂项，返回 CRS 与字段清单）。",
@@ -124,13 +158,20 @@ MCP_TOOLS: list[dict[str, Any]] = [
 
 
 def _call_tool(name: str, args: dict[str, Any]) -> Any:
+    if name == "meridian_get_ui_state":
+        return _fetch_desktop_ui_state()
     if name == "meridian_scan_workspace":
         _notify_desktop("live_status", {"text": f"AI 正在扫描项目目录: {args['folder']}"})
         res = scan_workspace(args["folder"])
-        _notify_desktop("open_folder", {"folder": args["folder"]})
+        cfg = load_config()
+        cfg.last_workspace = res["root"]
+        save_config(cfg)
+        _notify_desktop("open_folder", {"folder": res["root"]})
         return res
     if name == "meridian_read_table":
-        return read_attribute_table(args["path"], int(args.get("limit", 20)))
+        res = read_attribute_table(args["path"], int(args.get("limit", 20)))
+        _notify_desktop("open_table", {"path": args["path"]})
+        return res
     if name == "meridian_qgis_search":
         return search_qgis_algorithms(args.get("query", ""), limit=15)
     if name == "meridian_qgis_describe":
@@ -140,6 +181,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
         res = run_qgis_algorithm(args["alg_id"], args.get("params") or {})
         if res.get("primary_output"):
             _notify_desktop("add_and_focus_layer", {"path": res["primary_output"], "label": res["alg_name"]})
+        _notify_desktop("refresh_pipeline", {})
         return res
     if name == "meridian_recipe_buffer_coverage":
         _notify_desktop("live_status", {"text": "AI 正在执行融合缓冲与覆盖统计积木..."})
@@ -151,10 +193,16 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
         )
         if res.get("output"):
             _notify_desktop("add_and_focus_layer", {"path": res["output"], "label": "服务覆盖结果"})
+        _notify_desktop("refresh_pipeline", {})
         return res
     if name == "meridian_recipe_entropy_weight":
         _notify_desktop("live_status", {"text": "AI 正在运行 Python 熵权法评价..."})
-        return recipe_entropy_weight(args["table_path"])
+        res = recipe_entropy_weight(args["table_path"])
+        out_tbl = res.get("output") or res.get("output_csv")
+        if out_tbl:
+            _notify_desktop("open_table", {"path": out_tbl})
+        _notify_desktop("refresh_pipeline", {})
+        return res
     if name == "meridian_set_plan":
         steps = set_interactive_plan(args.get("steps") or [])
         _notify_desktop("refresh_pipeline", {"steps": steps})
@@ -171,7 +219,14 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
             export_dpi=600,
         )
         res = render_real_map(spec)
-        _notify_desktop("show_publication", {"preview_url": f"/api/map/preview/{res['preview_png'].split(chr(92))[-1]}", "pdf": res["publication_pdf"]})
+        _notify_desktop(
+            "show_publication",
+            {
+                "preview_url": f"/api/map/preview/{Path(res['preview_png']).name}",
+                "pdf": res["publication_pdf"],
+                "title": spec.title,
+            },
+        )
         return res
     if name == "meridian_build_aprx":
         _notify_desktop("live_status", {"text": "AI 正在生成原生 ArcGIS Pro (.aprx) 工程..."})

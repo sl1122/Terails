@@ -12,7 +12,7 @@ from typing import Any, Iterator
 
 import httpx
 
-from ..config import load_config
+from ..config import load_config, save_config
 from .proc import run_silent
 from .qgis_bridge import describe_qgis_algorithm, run_qgis_algorithm, search_qgis_algorithms
 from .workspace import read_attribute_table, scan_workspace
@@ -191,35 +191,49 @@ def _fetch_web_resource(url: str) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
-def _execute_tool(name: str, args: dict[str, Any], side_effects: dict[str, Any]) -> dict[str, Any]:
+def _execute_tool(name: str, args: dict[str, Any], side_effects: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    actions: list[dict[str, Any]] = []
     try:
         if name == "inspect_workspace":
             data = scan_workspace(args["folder"])
-            return {"count": data["count"], "crs_list": data["crs_list"], "items": data["items"][:25]}
+            cfg = load_config()
+            cfg.last_workspace = data["root"]
+            save_config(cfg)
+            side_effects["workspace_folder"] = data["root"]
+            actions.append({"action": "open_folder", "payload": {"folder": data["root"]}})
+            return {"count": data["count"], "crs_list": data["crs_list"], "items": data["items"][:25]}, actions
         if name == "read_layer_table":
-            return read_attribute_table(args["path"], limit=15)
+            res = read_attribute_table(args["path"], limit=15)
+            actions.append({"action": "open_table", "payload": {"path": args["path"]}})
+            return res, actions
         if name == "fetch_web_resource":
-            return _fetch_web_resource(args["url"])
+            return _fetch_web_resource(args["url"]), actions
         if name == "update_map_style":
             side_effects["map_patch"] = args
-            return {"ok": True, "applied": args}
+            actions.append({"action": "update_map_style", "payload": args})
+            return {"ok": True, "applied": args}, actions
         if name == "qgis_search_algorithms":
             res = search_qgis_algorithms(args.get("query", ""), limit=12)
-            return {"ok": True, "total": res["total"], "items": [{"id": a["id"], "name": a["name"], "group": a["group"]} for a in res["items"]]}
+            return {"ok": True, "total": res["total"], "items": [{"id": a["id"], "name": a["name"], "group": a["group"]} for a in res["items"]]}, actions
         if name == "qgis_describe_algorithm":
-            return {"ok": True, **describe_qgis_algorithm(args["alg_id"])}
+            return {"ok": True, **describe_qgis_algorithm(args["alg_id"])}, actions
         if name == "qgis_run_algorithm":
             out = run_qgis_algorithm(args["alg_id"], args.get("params") or {})
-            side_effects.setdefault("produced_layers", []).extend(out.get("outputs") or [])
-            return out
+            outputs = out.get("outputs") or []
+            side_effects.setdefault("produced_layers", []).extend(outputs)
+            for out_path in outputs:
+                actions.append({"action": "add_and_focus_layer", "payload": {"path": out_path, "label": out.get("alg_name", "")}})
+            actions.append({"action": "refresh_pipeline", "payload": {}})
+            return out, actions
         if name == "run_python_sandbox":
             out = _run_python_sandbox(args["code"])
             side_effects["last_script"] = args["code"]
             side_effects["last_terminal"] = out
-            return out
-        return {"ok": False, "error": f"未知工具: {name}"}
+            actions.append({"action": "update_script_terminal", "payload": {"code": args["code"], "terminal": out}})
+            return out, actions
+        return {"ok": False, "error": f"未知工具: {name}"}, actions
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": str(exc)}, actions
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
@@ -249,9 +263,12 @@ def stream_chat_with_copilot(
 
     ctx_text = ""
     if workspace_context:
+        checked_layers = workspace_context.get("checked_layers") or []
         ctx_text = (
             f"\n当前打开的工作区目录: {workspace_context.get('root', '未打开')}\n"
+            f"当前协作模式: {workspace_context.get('active_mode', 'assist')} | 当前视图: {workspace_context.get('active_tab', 'interactive')}\n"
             f"坐标系: {', '.join(workspace_context.get('crs_list') or []) or '未知'}\n"
+            f"用户当前勾选图层({len(checked_layers)}个): {json.dumps(checked_layers[:15], ensure_ascii=False)}\n"
             f"图层清单(前20项): {json.dumps((workspace_context.get('items') or [])[:20], ensure_ascii=False)}"
         )
 
@@ -395,7 +412,9 @@ def stream_chat_with_copilot(
                         )
                         continue
 
-                result = _execute_tool(fn_name, fn_args, side_effects)
+                result, ui_actions = _execute_tool(fn_name, fn_args, side_effects)
+                for act in ui_actions:
+                    yield _sse("ui_action", act)
                 yield _sse("tool_result", {"tool": fn_name, "ok": bool(result.get("ok", True)), "denied": False})
                 conv.append(
                     {

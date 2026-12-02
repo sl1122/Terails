@@ -1,16 +1,44 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import ctypes
+import json
+import os
 import platform
 import socket
 import sys
 import threading
 import time
+from datetime import datetime
 
 import uvicorn
 
 from .config import STATE_DIR
+
+RUNTIME_FILE = STATE_DIR / "runtime.json"
+
+
+def _write_runtime_info(port: int) -> None:
+    """将当前桌面实例的真实监听地址写入 .meridian/runtime.json，供 MCP Server 自动发现。"""
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "url": f"http://127.0.0.1:{port}",
+        "port": port,
+        "pid": os.getpid(),
+        "updated_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    RUNTIME_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _cleanup_runtime_info() -> None:
+    try:
+        if RUNTIME_FILE.exists():
+            data = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
+            if data.get("pid") == os.getpid():
+                RUNTIME_FILE.unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 def _ensure_std_streams() -> None:
@@ -40,6 +68,9 @@ def _apply_windows_dark_titlebar(window_title: str = "Meridian") -> None:
                 # 35 = DWMWA_CAPTION_COLOR -> #111113 (BGR: 0x00131111)
                 cap_color = ctypes.c_int(0x00131111)
                 dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(cap_color), ctypes.sizeof(cap_color))
+                # 确保窗口正常恢复并置前显示
+                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(hwnd)
                 return
             time.sleep(0.15)
     except Exception:
@@ -79,7 +110,8 @@ class DesktopBridge:
             return ""
         import webview
 
-        result = self._window.create_file_dialog(webview.FOLDER_DIALOG)
+        dialog_type = webview.FileDialog.FOLDER if hasattr(webview, "FileDialog") else webview.FOLDER_DIALOG
+        result = self._window.create_file_dialog(dialog_type)
         if result and len(result) > 0:
             return str(result[0])
         return ""
@@ -102,6 +134,8 @@ def main(argv: list[str] | None = None) -> int:
 
     port = _find_free_port(args.port)
     url = f"http://127.0.0.1:{port}/"
+    _write_runtime_info(port)
+    atexit.register(_cleanup_runtime_info)
 
     if args.web_only:
         print(f"Meridian running at {url}")

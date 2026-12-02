@@ -64,12 +64,17 @@ const state = {
   checkedPaths: new Set(),
   layerStyles: new Map(), // path -> { label, color, label_field }
   geojsonCache: new Map(),
+  rasterBoundsCache: new Map(), // path -> [[lng, lat], ...]
   map: null,
   config: null,
   chatHistory: [],
   activeTab: "interactive",
+  activeMode: "assist",
+  selectedTable: "",
+  lastOutput: "",
   uiErrors: [],
   ws: null,
+  wsRetryMs: 1000,
   currentQgisSchema: null,
   lastPubPdf: "",
 };
@@ -131,19 +136,34 @@ function registerProducedLayer(filePath, labelHint = "") {
   const exists = state.producedItems.some((i) => i.path === filePath);
   const name = labelHint || filePath.split(/[\\/]/).pop();
   const isRaster = /\.(tif|tiff|img)$/i.test(filePath);
+  const isTable = /\.(csv|xlsx|xls|dbf)$/i.test(filePath);
   if (!exists) {
     state.producedItems.unshift({
       id: `out_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name,
       path: filePath,
-      kind: isRaster ? "raster" : "vector",
-      geom_type: isRaster ? "Raster" : "Output",
+      kind: isRaster ? "raster" : isTable ? "table" : "vector",
+      geom_type: isRaster ? "Raster" : isTable ? "Table" : "Output",
     });
   }
-  if (!isRaster) state.checkedPaths.add(filePath);
+  if (!isTable) state.checkedPaths.add(filePath);
+  state.lastOutput = filePath;
   renderLayerTree();
   renderLayerStyleEditor();
   if (state.currentQgisSchema) renderQgisParamForm(state.currentQgisSchema);
+  reportUiState();
+}
+
+function getCheckedLayersSnapshot() {
+  return [...state.checkedPaths].map((p) => {
+    const st = state.layerStyles.get(p) || {};
+    return {
+      path: p,
+      label: st.label || "",
+      color: st.color || "",
+      label_field: st.label_field || "",
+    };
+  });
 }
 
 function reportUiState() {
@@ -153,8 +173,12 @@ function reportUiState() {
       type: "state",
       payload: {
         active_tab: state.activeTab,
+        active_mode: state.activeMode,
         workspace: state.workspace?.root || "",
         checked_layer_count: state.checkedPaths.size,
+        checked_layers: getCheckedLayersSnapshot(),
+        selected_table: state.selectedTable,
+        last_output: state.lastOutput,
         basemap: $("basemapSelect").value,
         ui_errors: state.uiErrors.slice(-10),
       },
@@ -186,56 +210,97 @@ function formatRichStepContext(step) {
     .join("\n");
 }
 
+async function handleUiAction(action, payload = {}) {
+  const p = payload || {};
+  if (action === "live_status" && p.text) {
+    showLiveBanner(p.text, 5500);
+    setStatus(p.text);
+  } else if (action === "add_and_focus_layer" && p.path) {
+    registerProducedLayer(p.path, p.label || "");
+    if (/\.(csv|xlsx|xls|dbf)$/i.test(p.path)) {
+      await openTable(p.path);
+    } else {
+      switchTopTab("interactive");
+      await syncMapLayers();
+    }
+    showLiveBanner(`+ 新增图层：${p.label || p.path.split(/[\\/]/).pop()}`);
+  } else if (action === "show_publication" && p.preview_url) {
+    if (p.title) $("mapTitle").value = p.title;
+    switchTopTab("publication");
+    const img = $("pubMapImg");
+    img.src = `${p.preview_url}?t=${Date.now()}`;
+    img.hidden = false;
+    $("pubEmpty").hidden = true;
+    if (p.pdf) {
+      state.lastPubPdf = p.pdf;
+      $("btnOpenPubDir").hidden = false;
+    }
+    showLiveBanner("✓ 600 DPI 科研成图已生成");
+  } else if (action === "refresh_pipeline") {
+    refreshPipelineView();
+  } else if (action === "open_folder" && p.folder) {
+    $("folderInput").value = p.folder;
+    await loadWorkspace(p.folder);
+    showLiveBanner(`已同步工作区：${p.folder}`);
+  } else if (action === "switch_tab" && p.tab) {
+    switchTopTab(p.tab);
+  } else if (action === "set_mode" && p.mode) {
+    setCollabMode(p.mode);
+  } else if (action === "set_basemap" && p.basemap) {
+    $("basemapSelect").value = p.basemap;
+    applyBasemap(p.basemap);
+  } else if (action === "set_layer_style" && p.path) {
+    const cur = state.layerStyles.get(p.path) || {};
+    if (p.label !== undefined) cur.label = p.label;
+    if (p.color !== undefined) cur.color = p.color;
+    if (p.label_field !== undefined) cur.label_field = p.label_field;
+    state.layerStyles.set(p.path, cur);
+    renderLayerStyleEditor();
+    await syncMapLayers();
+  } else if (action === "update_map_style") {
+    if (p.title) $("mapTitle").value = p.title;
+    if (p.subtitle !== undefined) $("mapSubtitle").value = p.subtitle;
+    if (p.preset_id) $("mapPreset").value = p.preset_id;
+    if (p.palette_id) $("mapPalette").value = p.palette_id;
+    await renderPublicationMap();
+  } else if (action === "render_publication") {
+    await renderPublicationMap();
+  } else if (action === "open_table" && p.path) {
+    await openTable(p.path);
+  } else if (action === "update_script_terminal") {
+    if (p.code) $("scriptEditor").value = p.code;
+    if (p.terminal) {
+      $("terminalOut").textContent = (p.terminal.stdout || "") + (p.terminal.stderr ? `\n[STDERR]\n${p.terminal.stderr}` : "");
+    }
+  } else if (action === "toggle_copilot") {
+    toggleCopilot();
+  }
+  reportUiState();
+}
+
 function connectControlBus() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   try {
     const ws = new WebSocket(`${proto}://${location.host}/ws/control`);
     state.ws = ws;
-    ws.onopen = () => reportUiState();
+    ws.onopen = () => {
+      state.wsRetryMs = 1000;
+      reportUiState();
+    };
     ws.onmessage = async (ev) => {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type !== "action") return;
-        const p = msg.payload || {};
-        if (msg.action === "live_status" && p.text) {
-          showLiveBanner(p.text, 5500);
-          setStatus(p.text);
-        } else if (msg.action === "add_and_focus_layer" && p.path) {
-          registerProducedLayer(p.path, p.label || "");
-          switchTopTab("interactive");
-          await syncMapLayers();
-          showLiveBanner(`+ 新增图层：${p.label || p.path.split(/[\\/]/).pop()}`);
-        } else if (msg.action === "show_publication" && p.preview_url) {
-          switchTopTab("publication");
-          const img = $("pubMapImg");
-          img.src = `${p.preview_url}?t=${Date.now()}`;
-          img.hidden = false;
-          $("pubEmpty").hidden = true;
-          if (p.pdf) {
-            state.lastPubPdf = p.pdf;
-            $("btnOpenPubDir").hidden = false;
-          }
-          showLiveBanner("✓ 600 DPI 科研成图已生成");
-        } else if (msg.action === "refresh_pipeline") {
-          refreshPipelineView();
-        } else if (msg.action === "open_folder" && p.folder) {
-          await loadWorkspace(p.folder);
-        } else if (msg.action === "switch_tab" && p.tab) {
-          switchTopTab(p.tab);
-        } else if (msg.action === "set_basemap" && p.basemap) {
-          $("basemapSelect").value = p.basemap;
-          applyBasemap(p.basemap);
-        } else if (msg.action === "render_publication") {
-          await renderPublicationMap();
-        } else if (msg.action === "open_table" && p.path) {
-          await openTable(p.path);
-        } else if (msg.action === "toggle_copilot") {
-          toggleCopilot();
-        }
-        reportUiState();
+        await handleUiAction(msg.action, msg.payload || {});
       } catch (err) {
         state.uiErrors.push(String(err));
+        reportUiState();
       }
+    };
+    ws.onclose = () => {
+      const wait = state.wsRetryMs;
+      state.wsRetryMs = Math.min(state.wsRetryMs * 2, 8000);
+      setTimeout(connectControlBus, wait);
     };
   } catch (_) {}
 }
@@ -299,6 +364,7 @@ function switchTopTab(name) {
 }
 
 function setCollabMode(mode) {
+  state.activeMode = mode;
   const modes = { manual: "modeManual", assist: "modeAssist", auto: "modeAuto" };
   Object.entries(modes).forEach(([k, id]) => $(id).classList.toggle("active", k === mode));
 
@@ -319,6 +385,7 @@ function setCollabMode(mode) {
     setStatus("已切换至 AI 接管模式（自动推进流水线）");
   }
   if (state.map) setTimeout(() => state.map.resize(), 60);
+  reportUiState();
 }
 
 async function refreshPipelineView() {
@@ -417,6 +484,7 @@ async function syncMapLayers() {
       const srcId = `meridian_src_${idx}`;
       if (/\.(tif|tiff|img)$/i.test(path)) {
         const ov = await api("/api/map/raster", { method: "POST", body: JSON.stringify({ path, cmap: "viridis" }) });
+        state.rasterBoundsCache.set(path, ov.coordinates);
         state.map.addSource(srcId, { type: "image", url: `${ov.image_url}?t=${Date.now()}`, coordinates: ov.coordinates });
         state.map.addLayer({ id: `meridian_lyr_ras_${idx}`, type: "raster", source: srcId, paint: { "raster-opacity": 0.82 } });
         idx += 1;
@@ -478,6 +546,15 @@ function fitMapToLoadedLayers() {
   const bounds = new maplibregl.LngLatBounds();
   let hasAny = false;
   for (const path of state.checkedPaths) {
+    const rCoords = state.rasterBoundsCache.get(path);
+    if (Array.isArray(rCoords)) {
+      for (const pt of rCoords) {
+        if (Array.isArray(pt) && Math.abs(pt[0]) <= 180 && Math.abs(pt[1]) <= 90) {
+          bounds.extend([pt[0], pt[1]]);
+          hasAny = true;
+        }
+      }
+    }
     const gj = state.geojsonCache.get(path);
     if (!gj?.features) continue;
     for (const f of gj.features.slice(0, 400)) {
@@ -517,6 +594,7 @@ async function loadWorkspace(folder) {
     const data = await api("/api/workspace/scan", { method: "POST", body: JSON.stringify({ folder }) });
     state.workspace = data;
     state.checkedPaths.clear();
+    $("folderInput").value = data.root;
     $("workspaceBadge").textContent = data.root;
     $("sbCrs").textContent = data.crs_list.length ? `CRS: ${data.crs_list[0]}` : "CRS: —";
 
@@ -624,6 +702,7 @@ function renderLayerStyleEditor() {
         cur[key] = el.value.trim();
         state.layerStyles.set(p, cur);
         if (key === "color") syncMapLayers();
+        else reportUiState();
       });
     });
   };
@@ -720,6 +799,7 @@ async function runCurrentQgisAlgorithm() {
 }
 
 async function openTable(path) {
+  state.selectedTable = path;
   switchTopTab("table");
   setStatus("正在读取属性表...");
   try {
@@ -814,6 +894,11 @@ async function loadConfigUI() {
     const cat = await api("/api/map/catalog");
     $("mapPreset").innerHTML = cat.presets.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
     $("mapPalette").innerHTML = cat.palettes.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
+
+    if (!state.workspace && cfg.last_workspace) {
+      $("folderInput").value = cfg.last_workspace;
+      loadWorkspace(cfg.last_workspace);
+    }
   } catch (_) {}
 }
 
@@ -860,7 +945,14 @@ async function sendChatStream() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         messages: state.chatHistory,
-        workspace_context: { ...(state.workspace || {}), produced_items: state.producedItems },
+        workspace_context: {
+          ...(state.workspace || {}),
+          produced_items: state.producedItems,
+          checked_layers: getCheckedLayersSnapshot(),
+          active_mode: state.activeMode,
+          active_tab: state.activeTab,
+          selected_table: state.selectedTable,
+        },
         auto_approve: $("chkAutoApprove").checked,
       }),
     });
@@ -915,6 +1007,8 @@ async function sendChatStream() {
             });
           });
           permSlot.appendChild(card);
+        } else if (evName === "ui_action") {
+          await handleUiAction(data.action, data.payload || {});
         } else if (evName === "tool_result") {
           const b = document.createElement("span");
           b.className = "tool-badge";
@@ -926,21 +1020,6 @@ async function sendChatStream() {
           if (m.model) {
             metricsBar.hidden = false;
             metricsBar.textContent = `${m.model} · 首字 ${m.ttft_ms ?? "-"}ms · ${m.tokens_per_sec ?? "-"} tok/s · ${m.elapsed_s ?? "-"}s`;
-          }
-          const fx = data.side_effects || {};
-          if (fx.produced_layers?.length) {
-            fx.produced_layers.forEach((p) => registerProducedLayer(p));
-            await syncMapLayers();
-          }
-          if (fx.map_patch) {
-            if (fx.map_patch.title) $("mapTitle").value = fx.map_patch.title;
-            if (fx.map_patch.preset_id) $("mapPreset").value = fx.map_patch.preset_id;
-            if (fx.map_patch.palette_id) $("mapPalette").value = fx.map_patch.palette_id;
-            await renderPublicationMap();
-          }
-          if (fx.last_script) {
-            $("scriptEditor").value = fx.last_script;
-            $("terminalOut").textContent = (fx.last_terminal?.stdout || "") + (fx.last_terminal?.stderr || "");
           }
         }
         $("chatMessages").scrollTop = $("chatMessages").scrollHeight;

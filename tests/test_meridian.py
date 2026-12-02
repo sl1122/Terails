@@ -152,3 +152,36 @@ def test_mcp_server_and_entropy_recipe(tmp_path: Path):
     assert r_ent.status_code == 200
     assert r_ent.json()["ok"] is True
     assert Path(r_ent.json()["output"]).exists()
+
+
+def test_bidirectional_sync_actions_and_ui_state(tmp_path: Path):
+    from meridian.core.control_bus import control_bus
+    from meridian.core.copilot import _execute_tool
+    from meridian.mcp_server import handle_rpc
+
+    (tmp_path / "demo.csv").write_text("id,val\n1,42\n", encoding="utf-8")
+    fx: dict = {}
+    res, actions = _execute_tool("inspect_workspace", {"folder": str(tmp_path)}, fx)
+    assert res["count"] >= 1
+    assert any(a["action"] == "open_folder" and a["payload"]["folder"] == str(tmp_path.resolve()) for a in actions)
+
+    tbl_res, tbl_actions = _execute_tool("read_layer_table", {"path": str(tmp_path / "demo.csv")}, fx)
+    assert tbl_res["columns"] == ["id", "val"]
+    assert any(a["action"] == "open_table" for a in tbl_actions)
+
+    control_bus.update_ui_state(
+        {
+            "workspace": str(tmp_path),
+            "active_mode": "auto",
+            "checked_layers": [{"path": str(tmp_path / "demo.csv"), "label": "示例表", "color": "#64b587", "label_field": ""}],
+            "selected_table": str(tmp_path / "demo.csv"),
+        }
+    )
+    st = client.get("/api/control/state").json()
+    assert st["active_mode"] == "auto"
+    assert st["checked_layer_count"] == 1
+    assert len(st["checked_layers"]) == 1
+
+    tools_resp = handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+    tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
+    assert "meridian_get_ui_state" in tool_names

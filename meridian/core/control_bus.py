@@ -18,8 +18,12 @@ class ControlBus:
         self.ui_state: dict[str, Any] = {
             "connected_clients": 0,
             "active_tab": "interactive",
+            "active_mode": "assist",
             "workspace": "",
             "checked_layer_count": 0,
+            "checked_layers": [],
+            "selected_table": "",
+            "last_output": "",
             "basemap": "esri_dark_gray",
             "ui_errors": [],
             "updated_at": "",
@@ -35,9 +39,22 @@ class ControlBus:
         self.ui_state["connected_clients"] = len(self._clients)
 
     def update_ui_state(self, patch: dict[str, Any]) -> None:
-        for k in ("active_tab", "workspace", "checked_layer_count", "basemap", "ui_errors"):
+        allowed = (
+            "active_tab",
+            "active_mode",
+            "workspace",
+            "checked_layer_count",
+            "checked_layers",
+            "selected_table",
+            "last_output",
+            "basemap",
+            "ui_errors",
+        )
+        for k in allowed:
             if k in patch:
                 self.ui_state[k] = patch[k]
+        if "checked_layers" in patch and isinstance(patch["checked_layers"], list):
+            self.ui_state["checked_layer_count"] = len(patch["checked_layers"])
         self.ui_state["connected_clients"] = len(self._clients)
         self.ui_state["updated_at"] = datetime.now().isoformat(timespec="seconds")
 
