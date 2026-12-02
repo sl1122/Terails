@@ -23,11 +23,12 @@ class EngineInfo:
         return asdict(self)
 
 
+from .proc import run_silent
+
+
 def _probe_ver(cmd: list[str], timeout: int = 10) -> str | None:
     try:
-        res = subprocess.run(
-            cmd, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
-        )
+        res = run_silent(cmd, timeout=timeout)
         out = (res.stdout or res.stderr or "").strip()
         return out.splitlines()[0].strip()[:100] if out else None
     except (OSError, subprocess.TimeoutExpired):

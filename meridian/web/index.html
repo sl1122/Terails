@@ -50,7 +50,7 @@
             <path d="m2 12 10 5 10-5" />
           </svg>
         </button>
-        <button id="actToolbox" class="rail-btn" title="确定性空间工具箱（无需大模型）">
+        <button id="actToolbox" class="rail-btn" title="空间工具箱（本地与联网）">
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6">
             <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" />
           </svg>
@@ -72,21 +72,22 @@
 
       <!-- Left Inspector -->
       <aside class="inspector">
-        <!-- 1. 图层与文件 -->
+        <!-- 1. 图层与文件（可搜索 + 分类折叠） -->
         <div id="paneExplorer" class="pane active">
           <div class="pane-head">
             <span>图层与文件</span>
             <button id="btnOpenFolder" class="btn-primary-xs">打开文件夹</button>
           </div>
-          <div class="pad-sm">
+          <div class="pad-sm stack-xs">
             <input id="folderInput" type="text" placeholder="输入目录路径并回车..." />
+            <input id="layerFilterInput" type="text" placeholder="筛选图层名称..." />
           </div>
           <div id="layerTree" class="tree-scroll">
-            <div class="empty-tip">打开本地 GIS 目录，勾选矢量或点位表即实时叠加至交互地图与出版画布。</div>
+            <div class="empty-tip">点击「打开文件夹」加载本地项目，图层将按类型自动分组折叠，勾选即实时渲染。</div>
           </div>
         </div>
 
-        <!-- 2. 空间工具箱（本地 + 联网公共服务，不依赖大模型） -->
+        <!-- 2. 空间工具箱 -->
         <div id="paneToolbox" class="pane" hidden>
           <div class="pane-head"><span>空间工具箱</span></div>
           <div class="scroll-stack">
@@ -99,7 +100,7 @@
                   <option value="water">水系水体 (Water)</option>
                   <option value="buildings">建筑轮廓 (Buildings)</option>
                 </select>
-                <button id="btnFetchOsm" class="btn-outline">按当前视口拉取</button>
+                <button id="btnFetchOsm" class="btn-outline">按视口拉取</button>
               </div>
             </div>
 
@@ -141,7 +142,7 @@
               </div>
             </div>
 
-            <div id="toolboxLog" class="mono-log">工具箱就绪（完全独立于大模型运行）。</div>
+            <div id="toolboxLog" class="mono-log">工具箱就绪，无需大模型即可独立运行。</div>
           </div>
         </div>
 
@@ -177,7 +178,7 @@
         <div id="paneSettings" class="pane" hidden>
           <div class="pane-head">
             <span>模型 API 中心</span>
-            <button id="btnImportEnv" class="btn-outline-xs" title="自动读取系统环境变量中的 API Key">环境变量导入</button>
+            <button id="btnImportEnv" class="btn-outline-xs">环境变量导入</button>
           </div>
           <div class="scroll-stack">
             <div class="group-title">已配置服务商（点击切换激活）</div>
@@ -188,7 +189,7 @@
               <label class="fld">快捷预设<select id="presetProviderSelect"></select></label>
               <label class="fld">Base URL<input id="cfgBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" /></label>
               <label class="fld">模型名称<input id="cfgModel" type="text" placeholder="deepseek-chat" /></label>
-              <label class="fld">API Key (仅本地保存)<input id="cfgApiKey" type="password" placeholder="sk-..." /></label>
+              <label class="fld">API Key (仅存本地)<input id="cfgApiKey" type="password" placeholder="sk-..." /></label>
               <div class="row-gap">
                 <button id="btnSaveProvider" class="btn-primary-xs" style="flex:1">保存并激活</button>
                 <button id="btnTestProvider" class="btn-outline">测速连通</button>
@@ -196,52 +197,49 @@
             </div>
 
             <div class="tool-group">
-              <div class="group-title">批量导入 API（支持 JSON 或 .env）</div>
+              <div class="group-title">批量导入 API（JSON 或 .env）</div>
               <textarea id="importApiText" rows="3" placeholder="粘贴 DEEPSEEK_API_KEY=sk-... 或 JSON 数组..."></textarea>
               <button id="btnImportText" class="btn-outline full">一键解析导入</button>
             </div>
 
-            <div id="cfgStatus" class="mono-log">未配置 API 时，所有本地与联网 GIS 工具仍可 100% 独立使用。</div>
+            <div id="cfgStatus" class="mono-log">未配置 API 时，所有本地与联网 GIS 工具仍可独立使用。</div>
           </div>
         </div>
       </aside>
 
       <!-- Main Stage -->
       <main class="stage">
-        <!-- View 1: MapLibre GL JS 交互地图 -->
         <section id="viewInteractive" class="view active">
           <div id="maplibreCanvas" class="maplibre-canvas"></div>
           <div class="floating-dock">
-            <select id="basemapSelect" class="dock-select" title="切换在线学术底图">
-              <option value="carto_dark">Carto Dark Matter</option>
-              <option value="carto_light">Carto Positron (科研浅灰)</option>
+            <select id="basemapSelect" class="dock-select" title="切换无水印学术底图">
+              <option value="esri_dark_gray">Esri 深灰学术底图</option>
+              <option value="esri_light_gray">Esri 浅灰学术底图</option>
               <option value="esri_sat">Esri 卫星影像</option>
               <option value="osm">OpenStreetMap</option>
+              <option value="blank_dark">纯色极简底板 (离线)</option>
             </select>
             <button id="btnFitBounds" class="dock-btn">缩放至图层</button>
             <button id="btnGoPub" class="dock-btn accent">导出科研图 →</button>
           </div>
         </section>
 
-        <!-- View 2: 科研出版布局画布 -->
         <section id="viewPublication" class="view" hidden>
           <div class="pub-stage">
             <img id="pubMapImg" class="pub-img" alt="出版级科研地图" hidden />
             <div id="pubEmpty" class="empty-tip">
-              勾选左侧图层后，点击左侧「科研出版布局 → 生成出版图」或右上角「导出科研图」，即可产出 600 DPI 矢量 PDF 与可编辑 ArcGIS Pro `.aprx` 脚本。
+              勾选左侧图层后，点击「导出科研图」或左侧「生成出版图」，产出 600 DPI 矢量 PDF 与可编辑 ArcGIS Pro `.aprx` 脚本。
             </div>
           </div>
         </section>
 
-        <!-- View 3: 属性表透视 -->
         <section id="viewTable" class="view" hidden>
-          <div class="subbar"><span id="tableMeta" class="mono-dim">点击左侧矢量或表格查看属性表</span></div>
+          <div class="subbar"><span id="tableMeta" class="mono-dim">点击左侧任意矢量或表格查看属性表</span></div>
           <div id="tableScroll" class="table-scroll">
             <div class="empty-tip">尚未选择图层。</div>
           </div>
         </section>
 
-        <!-- View 4: Python 沙箱脚本终端 -->
         <section id="viewScript" class="view" hidden>
           <div class="subbar">
             <span class="mono-dim">Python 沙箱（60s 超时保护）</span>
@@ -252,19 +250,29 @@
         </section>
       </main>
 
-      <!-- Right Optional AI Copilot (默认折叠) -->
+      <!-- Right Optional AI Copilot -->
       <aside id="copilotPane" class="copilot" hidden>
         <div class="pane-head">
-          <span id="copilotModelLabel">AI 辅助</span>
-          <button id="btnClearChat" class="btn-text">清空</button>
+          <span>AI 助手</span>
+          <div class="row-gap">
+            <label class="auto-perm-chk" title="开启后本会话不再弹出工具执行许可卡片">
+              <input id="chkAutoApprove" type="checkbox" /> 自动许可
+            </label>
+            <button id="btnClearChat" class="btn-text">清空</button>
+          </div>
         </div>
         <div id="chatMessages" class="chat-scroll">
-          <div class="msg assistant">右侧 AI 仅作可选辅助。配置任意一家大模型 API 后，可协助查公式、写脚本或对话调整科研出图参数。</div>
+          <div class="msg assistant">
+            <div class="md-body">你好。你可以在下方直接切换模型或导入 API；需要查公式、写脚本或对话微调科研出图时随时告诉我。执行脚本或外部操作前我会先征求你的许可。</div>
+          </div>
         </div>
         <div class="chat-box">
-          <textarea id="chatInput" rows="3" placeholder="输入问题或指令，Enter 发送..."></textarea>
+          <textarea id="chatInput" rows="3" placeholder="输入问题或指令，Enter 发送，Shift+Enter 换行..."></textarea>
           <div class="chat-foot">
-            <span id="chatHint" class="mono-dim">待命</span>
+            <div class="row-gap">
+              <select id="quickModelSelect" class="quick-model-select" title="快速切换当前模型"></select>
+              <button id="btnOpenApiCenter" class="btn-outline-xs" title="配置或批量导入 API">+ API</button>
+            </div>
             <button id="btnSendChat" class="btn-primary-xs">发送</button>
           </div>
         </div>

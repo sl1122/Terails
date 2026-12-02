@@ -11,6 +11,7 @@ import pandas as pd
 
 from ..config import STATE_DIR, load_config
 from .capabilities import detect_toolchain
+from .proc import run_silent
 
 
 def _ensure_out_dir() -> Path:
@@ -69,10 +70,7 @@ def layer_to_wgs84_geojson(file_path: str | Path) -> dict[str, Any]:
             tmp_gj.write_text(json.dumps({"type": "FeatureCollection", "features": feats}, ensure_ascii=False), encoding="utf-8")
             out_wgs = tmp_gj.with_name(f"{src.stem}_wgs84.geojson")
             ogr2ogr = _get_bin("ogr2ogr")
-            res = subprocess.run(
-                [ogr2ogr, "-f", "GeoJSON", "-s_srs", "EPSG:4547", "-t_srs", "EPSG:4326", str(out_wgs), str(tmp_gj)],
-                check=False, capture_output=True, text=True, timeout=30,
-            )
+            res = run_silent([ogr2ogr, "-f", "GeoJSON", "-s_srs", "EPSG:4547", "-t_srs", "EPSG:4326", str(out_wgs), str(tmp_gj)], timeout=30)
             if res.returncode == 0 and out_wgs.exists():
                 return json.loads(out_wgs.read_text(encoding="utf-8", errors="replace"))
         feats = []
@@ -93,15 +91,7 @@ def layer_to_wgs84_geojson(file_path: str | Path) -> dict[str, Any]:
     dst = cache_dir / f"{src.stem}_{sig}_4326.geojson"
     if not dst.exists():
         ogr2ogr = _get_bin("ogr2ogr")
-        res = subprocess.run(
-            [ogr2ogr, "-f", "GeoJSON", "-t_srs", "EPSG:4326", str(dst), str(src)],
-            check=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=45,
-        )
+        res = run_silent([ogr2ogr, "-f", "GeoJSON", "-t_srs", "EPSG:4326", str(dst), str(src)], timeout=45)
         if res.returncode != 0 or not dst.exists():
             raise RuntimeError(f"矢量转 WGS84 GeoJSON 失败: {res.stderr}")
     return json.loads(dst.read_text(encoding="utf-8", errors="replace"))
@@ -121,7 +111,7 @@ def run_reproject(input_path: str, target_epsg: str = "EPSG:4547") -> dict[str, 
     else:
         dst = out_dir / f"{src.stem}_{code}.gpkg"
         cmd = [_get_bin("ogr2ogr"), "-overwrite", "-t_srs", target_epsg, str(dst), str(src)]
-    res = subprocess.run(cmd, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    res = run_silent(cmd, timeout=180)
     if res.returncode != 0:
         raise RuntimeError(f"重投影失败: {res.stderr or res.stdout}")
     return {"ok": True, "tool": "reproject", "output": str(dst), "target_epsg": target_epsg}
@@ -136,7 +126,7 @@ def run_buffer(input_path: str, distance_m: float = 500.0) -> dict[str, Any]:
     dst = out_dir / f"{src.stem}_buf_{int(distance_m)}m.gpkg"
     sql = f'SELECT ST_Buffer(geometry, {float(distance_m)}) AS geometry, * FROM "{src.stem}"'
     cmd = [_get_bin("ogr2ogr"), "-overwrite", "-dialect", "sqlite", "-sql", sql, str(dst), str(src)]
-    res = subprocess.run(cmd, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    res = run_silent(cmd, timeout=180)
     if res.returncode != 0:
         raise RuntimeError(f"缓冲区分析失败: {res.stderr or res.stdout}")
     return {"ok": True, "tool": "buffer", "output": str(dst), "distance_m": distance_m}
@@ -155,7 +145,7 @@ def run_clip(input_path: str, clip_mask_path: str) -> dict[str, Any]:
     else:
         dst = out_dir / f"{src.stem}_clipped.gpkg"
         cmd = [_get_bin("ogr2ogr"), "-overwrite", "-clipsrc", str(mask), str(dst), str(src)]
-    res = subprocess.run(cmd, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    res = run_silent(cmd, timeout=180)
     if res.returncode != 0:
         raise RuntimeError(f"空间裁剪失败: {res.stderr or res.stdout}")
     return {"ok": True, "tool": "clip", "output": str(dst)}
@@ -171,7 +161,7 @@ def run_dem_terrain(dem_path: str, mode: str = "slope") -> dict[str, Any]:
     out_dir = _ensure_out_dir()
     dst = out_dir / f"{src.stem}_{mode}.tif"
     cmd = [_get_bin("gdaldem"), mode, str(src), str(dst)]
-    res = subprocess.run(cmd, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    res = run_silent(cmd, timeout=180)
     if res.returncode != 0:
         raise RuntimeError(f"DEM {mode} 分析失败: {res.stderr or res.stdout}")
     return {"ok": True, "tool": f"dem_{mode}", "output": str(dst)}

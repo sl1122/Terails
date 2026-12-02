@@ -2,16 +2,51 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import sys
 import tempfile
+import threading
+import time
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 
 from ..config import load_config
+from .proc import run_silent
 from .workspace import read_attribute_table, scan_workspace
+
+
+# 需要用户明确点击许可审批的工具（Human-in-the-Loop）
+GATED_TOOLS: dict[str, str] = {
+    "run_python_sandbox": "在本地隔离沙箱中执行 Python 数据分析脚本",
+    "fetch_web_resource": "访问外部网页 URL 获取公开资料",
+    "update_map_style": "直接修改中央科研地图画布的样式与排版",
+}
+
+_PENDING_PERMS: dict[str, dict[str, Any]] = {}
+_PERM_LOCK = threading.Lock()
+
+
+def resolve_permission(request_id: str, decision: str) -> dict[str, Any]:
+    """接收前端用户点击的许可决策：allow_once | allow_session | deny。"""
+    with _PERM_LOCK:
+        slot = _PENDING_PERMS.get(request_id)
+        if not slot:
+            return {"ok": False, "error": "许可请求不存在或已超时"}
+        slot["decision"] = decision
+        slot["event"].set()
+        return {"ok": True, "request_id": request_id, "decision": decision}
+
+
+def _wait_for_permission(request_id: str, timeout: float = 120.0) -> str:
+    ev = threading.Event()
+    with _PERM_LOCK:
+        _PENDING_PERMS[request_id] = {"event": ev, "decision": "deny"}
+    ev.wait(timeout=timeout)
+    with _PERM_LOCK:
+        slot = _PENDING_PERMS.pop(request_id, {"decision": "deny"})
+    return str(slot.get("decision") or "deny")
 
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
@@ -19,10 +54,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "inspect_workspace",
-            "description": "扫描当前打开的 GIS 项目目录，返回所有矢量、栅格、表格、CRS 和告警信息。",
+            "description": "扫描指定 GIS 项目目录，返回矢量、栅格、表格、CRS 与告警。",
             "parameters": {
                 "type": "object",
-                "properties": {"folder": {"type": "string", "description": "项目目录路径"}},
+                "properties": {"folder": {"type": "string"}},
                 "required": ["folder"],
             },
         },
@@ -31,10 +66,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read_layer_table",
-            "description": "读取指定矢量图层(.shp/.geojson)或表格(.csv/.xlsx)的前 15 行属性表，查看真实字段与数值。",
+            "description": "读取矢量图层或表格的前 15 行属性表，核查字段名与数值。",
             "parameters": {
                 "type": "object",
-                "properties": {"path": {"type": "string", "description": "文件绝对路径"}},
+                "properties": {"path": {"type": "string"}},
                 "required": ["path"],
             },
         },
@@ -43,10 +78,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "fetch_web_resource",
-            "description": "访问公开网页 URL 获取 GIS 资料、EPSG 坐标说明或官方文档摘要。",
+            "description": "访问公开网页 URL 获取 GIS 资料、EPSG 说明或官方文档摘要。",
             "parameters": {
                 "type": "object",
-                "properties": {"url": {"type": "string", "description": "要读取的 https URL"}},
+                "properties": {"url": {"type": "string"}},
                 "required": ["url"],
             },
         },
@@ -55,7 +90,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "update_map_style",
-            "description": "直接修改中央科研地图画布的标题、期刊尺寸预设、学术色带或制图要素开关，前端将自动重绘真实地图。",
+            "description": "直接修改中央地图画布的标题、期刊尺寸、色板或制图要素开关。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -75,10 +110,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_python_sandbox",
-            "description": "在带 60 秒超时熔断的隔离沙箱中运行 Python 数据分析或 GIS 处理脚本，返回标准输出与错误。",
+            "description": "在 60 秒超时隔离沙箱中运行 Python 分析脚本，返回输出与错误。",
             "parameters": {
                 "type": "object",
-                "properties": {"code": {"type": "string", "description": "要执行的 Python 代码"}},
+                "properties": {"code": {"type": "string"}},
                 "required": ["code"],
             },
         },
@@ -91,24 +126,15 @@ def _run_python_sandbox(code: str, timeout: int = 60) -> dict[str, Any]:
         script = Path(td) / "task.py"
         script.write_text(code, encoding="utf-8")
         try:
-            res = subprocess.run(
-                [sys.executable, str(script)],
-                cwd=td,
-                check=False,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-            )
+            res = run_silent([sys.executable, str(script)], timeout=timeout, cwd=td)
             return {
                 "ok": res.returncode == 0,
                 "returncode": res.returncode,
                 "stdout": (res.stdout or "")[-3000:],
                 "stderr": (res.stderr or "")[-2000:],
             }
-        except subprocess.TimeoutExpired:
-            return {"ok": False, "returncode": -1, "stdout": "", "stderr": f"脚本执行超过 {timeout}s 已自动熔断。"}
+        except Exception as exc:
+            return {"ok": False, "returncode": -1, "stdout": "", "stderr": str(exc)}
 
 
 def _fetch_web_resource(url: str) -> dict[str, Any]:
@@ -116,7 +142,7 @@ def _fetch_web_resource(url: str) -> dict[str, Any]:
         return {"ok": False, "error": "仅允许 http/https URL"}
     try:
         with httpx.Client(timeout=15.0, follow_redirects=True) as client:
-            r = client.get(url, headers={"User-Agent": "Meridian-GIS/1.0"})
+            r = client.get(url, headers={"User-Agent": "Meridian-GIS/1.1"})
             text = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>|<[^>]+>", " ", r.text)
             text = re.sub(r"\s+", " ", text).strip()
             return {"ok": r.status_code == 200, "status": r.status_code, "url": str(r.url), "excerpt": text[:2400]}
@@ -146,23 +172,30 @@ def _execute_tool(name: str, args: dict[str, Any], side_effects: dict[str, Any])
         return {"ok": False, "error": str(exc)}
 
 
-def chat_with_copilot(
+def _sse(event: str, payload: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+def stream_chat_with_copilot(
     messages: list[dict[str, Any]],
     workspace_context: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+    auto_approve: bool = False,
+) -> Iterator[str]:
     """
-    真实大模型实时对话 + 多轮 Tool Calling 循环（支持任意 OpenAI 兼容 API）。
+    真实 SSE 流式对话引擎：
+    - 逐字流式输出内容与推理思考过程 (reasoning_content)
+    - 实时统计首字延迟 (TTFT) 与推理速度 (tok/s)
+    - 高危/外部工具触发 Human-in-the-Loop 许可审批卡片
     """
     cfg = load_config()
     api_key = cfg.effective_api_key()
     if not api_key:
-        return {
-            "ok": False,
-            "need_config": True,
-            "reply": "尚未配置大模型 API Key。请点击左下角设置图标，填入你的 DeepSeek / OpenAI / Gemini 兼容 API Key、Base URL 与模型名称即可开始实时对话。",
-            "tool_events": [],
-            "side_effects": {},
-        }
+        yield _sse(
+            "delta",
+            {"content": "尚未配置大模型 API Key。请点击下方模型切换胶囊 → **「+ 管理 / 导入 API」** 配置或从环境变量一键导入。"},
+        )
+        yield _sse("done", {"ok": False, "metrics": {}, "side_effects": {}})
+        return
 
     ctx_text = ""
     if workspace_context:
@@ -175,8 +208,8 @@ def chat_with_copilot(
     system_prompt = (
         "你是 Meridian 桌面 GIS 工作台的内置空间分析与科研制图助手。"
         "你擅长 ArcGIS Pro (arcpy)、QGIS、GDAL、空间统计、科研专题制图与 Python 数据处理。"
-        "请直接、专业、简洁地使用中文回答。不要编造不存在的字段名或文件路径；"
-        "需要查看数据、联网获取资料、运行 Python 分析或修改中央地图画布样式时，直接调用相应工具。"
+        "请使用清晰的 Markdown（标题、列表、代码块）简洁专业地用中文回答。"
+        "严禁编造不存在的字段名或文件路径；需要查看数据、联网检索、运行脚本或修改出图样式时，直接调用对应工具。"
         + ctx_text
     )
 
@@ -184,10 +217,13 @@ def chat_with_copilot(
     url = cfg.llm_base_url.rstrip("/") + "/chat/completions"
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
-    tool_events: list[dict[str, Any]] = []
+    session_auto = auto_approve
     side_effects: dict[str, Any] = {}
+    t_start = time.monotonic()
+    first_token_at: float | None = None
+    char_count = 0
 
-    with httpx.Client(timeout=90.0) as client:
+    with httpx.Client(timeout=120.0) as client:
         for _ in range(4):
             body: dict[str, Any] = {
                 "model": cfg.llm_model,
@@ -195,35 +231,120 @@ def chat_with_copilot(
                 "tools": TOOL_DEFINITIONS,
                 "tool_choice": "auto",
                 "temperature": 0.2,
+                "stream": True,
             }
-            resp = client.post(url, headers=headers, json=body)
-            if resp.status_code >= 400:
-                return {
-                    "ok": False,
-                    "reply": f"模型接口返回错误 ({resp.status_code}): {resp.text[:400]}",
-                    "tool_events": tool_events,
-                    "side_effects": side_effects,
-                }
-            data = resp.json()
-            msg = data["choices"][0]["message"]
-            tool_calls = msg.get("tool_calls") or []
-            if not tool_calls:
-                return {
-                    "ok": True,
-                    "reply": msg.get("content") or "",
-                    "tool_events": tool_events,
-                    "side_effects": side_effects,
-                }
+            full_content = ""
+            full_reasoning = ""
+            tool_calls_acc: dict[int, dict[str, Any]] = {}
 
-            conv.append(msg)
-            for tc in tool_calls:
+            try:
+                with client.stream("POST", url, headers=headers, json=body) as resp:
+                    if resp.status_code >= 400:
+                        err_body = resp.read().decode("utf-8", errors="replace")[:400]
+                        yield _sse("delta", {"content": f"\n\n> 模型接口错误 ({resp.status_code}): `{err_body}`"})
+                        yield _sse("done", {"ok": False, "metrics": {}, "side_effects": side_effects})
+                        return
+
+                    for raw_line in resp.iter_lines():
+                        if not raw_line or not raw_line.startswith("data:"):
+                            continue
+                        chunk_str = raw_line[5:].strip()
+                        if chunk_str == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(chunk_str)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+
+                        r_piece = delta.get("reasoning_content") or ""
+                        if r_piece:
+                            if first_token_at is None:
+                                first_token_at = time.monotonic()
+                            full_reasoning += r_piece
+                            char_count += len(r_piece)
+                            yield _sse("reasoning", {"content": r_piece})
+
+                        c_piece = delta.get("content") or ""
+                        if c_piece:
+                            if first_token_at is None:
+                                first_token_at = time.monotonic()
+                            full_content += c_piece
+                            char_count += len(c_piece)
+                            yield _sse("delta", {"content": c_piece})
+
+                        for tc in delta.get("tool_calls") or []:
+                            idx = int(tc.get("index", 0))
+                            slot = tool_calls_acc.setdefault(
+                                idx, {"id": tc.get("id") or f"tc_{idx}", "type": "function", "function": {"name": "", "arguments": ""}}
+                            )
+                            if tc.get("id"):
+                                slot["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                slot["function"]["name"] += fn["name"]
+                            if fn.get("arguments"):
+                                slot["function"]["arguments"] += fn["arguments"]
+            except Exception as exc:
+                yield _sse("delta", {"content": f"\n\n> 流式连接中断: `{exc}`"})
+                yield _sse("done", {"ok": False, "metrics": {}, "side_effects": side_effects})
+                return
+
+            if not tool_calls_acc:
+                elapsed = max(0.05, time.monotonic() - t_start)
+                ttft_ms = int(((first_token_at or time.monotonic()) - t_start) * 1000)
+                approx_tokens = max(1, int(char_count / 1.6))
+                metrics = {
+                    "model": cfg.llm_model,
+                    "ttft_ms": ttft_ms,
+                    "elapsed_s": round(elapsed, 2),
+                    "approx_tokens": approx_tokens,
+                    "tokens_per_sec": round(approx_tokens / elapsed, 1),
+                }
+                yield _sse("done", {"ok": True, "metrics": metrics, "side_effects": side_effects})
+                return
+
+            ordered_tcs = [tool_calls_acc[k] for k in sorted(tool_calls_acc.keys())]
+            conv.append({"role": "assistant", "content": full_content, "tool_calls": ordered_tcs})
+
+            for tc in ordered_tcs:
                 fn_name = tc["function"]["name"]
                 try:
-                    fn_args = json.loads(tc["function"].get("arguments") or "{}")
+                    fn_args = json.loads(tc["function"]["arguments"] or "{}")
                 except json.JSONDecodeError:
                     fn_args = {}
+
+                # 权限审批拦截
+                if fn_name in GATED_TOOLS and not session_auto:
+                    req_id = f"perm_{uuid.uuid4().hex[:8]}"
+                    yield _sse(
+                        "permission_request",
+                        {
+                            "request_id": req_id,
+                            "tool": fn_name,
+                            "description": GATED_TOOLS[fn_name],
+                            "args": fn_args,
+                        },
+                    )
+                    decision = _wait_for_permission(req_id, timeout=120.0)
+                    if decision == "allow_session":
+                        session_auto = True
+                    if decision == "deny":
+                        yield _sse("tool_result", {"tool": fn_name, "ok": False, "denied": True})
+                        conv.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tc["id"],
+                                "content": json.dumps({"ok": False, "error": "用户拒绝执行此操作"}, ensure_ascii=False),
+                            }
+                        )
+                        continue
+
                 result = _execute_tool(fn_name, fn_args, side_effects)
-                tool_events.append({"tool": fn_name, "args": fn_args, "ok": result.get("ok", True)})
+                yield _sse("tool_result", {"tool": fn_name, "ok": bool(result.get("ok", True)), "denied": False})
                 conv.append(
                     {
                         "role": "tool",
@@ -232,9 +353,24 @@ def chat_with_copilot(
                     }
                 )
 
-    return {
-        "ok": True,
-        "reply": "已完成工具调用，但模型未生成最终总结，请继续追问。",
-        "tool_events": tool_events,
-        "side_effects": side_effects,
-    }
+    elapsed = max(0.05, time.monotonic() - t_start)
+    yield _sse("done", {"ok": True, "metrics": {"model": cfg.llm_model, "elapsed_s": round(elapsed, 2)}, "side_effects": side_effects})
+
+
+def chat_with_copilot(
+    messages: list[dict[str, Any]],
+    workspace_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """兼容非流式调用接口。"""
+    reply = ""
+    side_effects: dict[str, Any] = {}
+    metrics: dict[str, Any] = {}
+    for raw in stream_chat_with_copilot(messages, workspace_context, auto_approve=True):
+        if raw.startswith("event: delta"):
+            data = json.loads(raw.split("data: ", 1)[1])
+            reply += data.get("content", "")
+        elif raw.startswith("event: done"):
+            data = json.loads(raw.split("data: ", 1)[1])
+            side_effects = data.get("side_effects") or {}
+            metrics = data.get("metrics") or {}
+    return {"ok": True, "reply": reply, "metrics": metrics, "side_effects": side_effects}

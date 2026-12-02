@@ -20,6 +20,7 @@ import pandas as pd
 
 from ..config import STATE_DIR, load_config
 from .capabilities import detect_toolchain
+from .proc import run_silent
 
 
 JOURNAL_PRESETS: dict[str, dict[str, Any]] = {
@@ -148,13 +149,7 @@ def _to_cached_geojson(src_path: Path, ogr2ogr: str) -> Path:
     sig = hashlib.md5(f"{src_path.resolve()}|{src_path.stat().st_mtime_ns}".encode("utf-8")).hexdigest()[:12]
     dst = cache_dir / f"{src_path.stem}_{sig}.geojson"
     if not dst.exists():
-        res = subprocess.run(
-            [ogr2ogr, "-f", "GeoJSON", str(dst), str(src_path)],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=45,
-        )
+        res = run_silent([ogr2ogr, "-f", "GeoJSON", str(dst), str(src_path)], timeout=45)
         if res.returncode != 0 or not dst.exists():
             raise RuntimeError(f"ogr2ogr 转换 {src_path.name} 失败: {res.stderr}")
     return dst

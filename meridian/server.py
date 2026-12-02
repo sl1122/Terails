@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -17,7 +18,13 @@ from .config import (
     upsert_provider,
 )
 from .core.capabilities import detect_toolchain
-from .core.copilot import _run_python_sandbox, chat_with_copilot
+from .core.control_bus import control_bus
+from .core.copilot import (
+    _run_python_sandbox,
+    chat_with_copilot,
+    resolve_permission,
+    stream_chat_with_copilot,
+)
 from .core.map_engine import MapLayerSpec, MapRenderSpec, get_map_catalog, render_real_map
 from .core.toolbox import (
     fetch_osm_features,
@@ -31,14 +38,12 @@ from .core.toolbox import (
 from .core.workspace import read_attribute_table, scan_workspace
 
 
-import sys
-
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
     WEB_DIR = Path(sys._MEIPASS) / "meridian" / "web"
 else:
     WEB_DIR = Path(__file__).resolve().parent / "web"
 
-app = FastAPI(title="Meridian", version="1.1.0")
+app = FastAPI(title="Meridian", version="2.0.0")
 
 
 class ScanRequest(BaseModel):
@@ -124,6 +129,17 @@ class OsmFetchRequest(BaseModel):
 class ChatRequest(BaseModel):
     messages: list[dict[str, Any]]
     workspace_context: dict[str, Any] | None = None
+    auto_approve: bool = False
+
+
+class PermissionDecisionRequest(BaseModel):
+    request_id: str
+    decision: str = Field(..., pattern="^(allow_once|allow_session|deny)$")
+
+
+class ControlDispatchRequest(BaseModel):
+    action: str = Field(..., min_length=1)
+    payload: dict[str, Any] = Field(default_factory=dict)
 
 
 class ScriptRunRequest(BaseModel):
@@ -132,7 +148,7 @@ class ScriptRunRequest(BaseModel):
 
 @app.get("/api/health")
 async def api_health() -> dict[str, Any]:
-    return {"ok": True, "app": "Meridian", "version": "1.1.0"}
+    return {"ok": True, "app": "Meridian", "version": "2.0.0"}
 
 
 @app.get("/api/toolchain")
@@ -285,9 +301,47 @@ async def api_copilot_chat(req: ChatRequest) -> dict[str, Any]:
     return await asyncio.to_thread(chat_with_copilot, req.messages, req.workspace_context)
 
 
+@app.post("/api/copilot/stream")
+def api_copilot_stream(req: ChatRequest) -> StreamingResponse:
+    return StreamingResponse(
+        stream_chat_with_copilot(req.messages, req.workspace_context, req.auto_approve),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/copilot/permission")
+async def api_copilot_permission(req: PermissionDecisionRequest) -> dict[str, Any]:
+    return resolve_permission(req.request_id, req.decision)
+
+
 @app.post("/api/script/run")
 async def api_script_run(req: ScriptRunRequest) -> dict[str, Any]:
     return await asyncio.to_thread(_run_python_sandbox, req.code, 60)
+
+
+@app.get("/api/control/state")
+async def api_control_state() -> dict[str, Any]:
+    return control_bus.ui_state
+
+
+@app.post("/api/control/dispatch")
+async def api_control_dispatch(req: ControlDispatchRequest) -> dict[str, Any]:
+    return await control_bus.dispatch(req.action, req.payload)
+
+
+@app.websocket("/ws/control")
+async def ws_control(ws: WebSocket) -> None:
+    await control_bus.connect(ws)
+    try:
+        while True:
+            msg = await ws.receive_json()
+            if isinstance(msg, dict) and msg.get("type") == "state":
+                control_bus.update_ui_state(msg.get("payload") or {})
+    except WebSocketDisconnect:
+        control_bus.disconnect(ws)
+    except Exception:
+        control_bus.disconnect(ws)
 
 
 if WEB_DIR.exists():

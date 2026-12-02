@@ -117,3 +117,17 @@ def test_attribute_table_and_script_sandbox(tmp_path: Path):
     assert r_py.status_code == 200
     assert r_py.json()["ok"] is True
     assert "meridian-ok 5" in r_py.json()["stdout"]
+
+
+def test_control_bus_and_permission_gate():
+    r_state = client.get("/api/control/state")
+    assert r_state.status_code == 200
+    assert "active_tab" in r_state.json()
+
+    r_disp = client.post("/api/control/dispatch", json={"action": "switch_tab", "payload": {"tab": "table"}})
+    assert r_disp.status_code == 200
+    assert r_disp.json()["ok"] is True
+
+    r_perm = client.post("/api/copilot/permission", json={"request_id": "nonexistent", "decision": "deny"})
+    assert r_perm.status_code == 200
+    assert r_perm.json()["ok"] is False

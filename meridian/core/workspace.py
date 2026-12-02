@@ -10,6 +10,7 @@ from typing import Any
 import pandas as pd
 
 from .capabilities import detect_toolchain
+from .proc import run_silent
 
 
 RASTER_EXTS = {".tif", ".tiff", ".img", ".vrt", ".asc", ".jp2"}
@@ -42,9 +43,7 @@ class LayerItem:
 
 def _run_json(exe: str, args: list[str], timeout: int = 18) -> dict[str, Any] | None:
     try:
-        res = subprocess.run(
-            [exe, *args], check=False, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
-        )
+        res = run_silent([exe, *args], timeout=timeout)
         if res.returncode != 0 or not res.stdout.strip():
             return None
         return json.loads(res.stdout)
@@ -177,13 +176,7 @@ def read_attribute_table(file_path: str | Path, limit: int = 100) -> dict[str, A
 
         with tempfile.TemporaryDirectory() as td:
             out_gj = Path(td) / "preview.geojson"
-            res = subprocess.run(
-                [ogr2ogr, "-f", "GeoJSON", "-limit", str(limit), str(out_gj), str(p)],
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
+            res = run_silent([ogr2ogr, "-f", "GeoJSON", "-limit", str(limit), str(out_gj), str(p)], timeout=30)
             if res.returncode != 0 or not out_gj.exists():
                 raise RuntimeError(f"读取矢量属性失败: {res.stderr}")
             gj = json.loads(out_gj.read_text(encoding="utf-8", errors="replace"))
