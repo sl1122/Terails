@@ -210,7 +210,7 @@ for lp in layers:
             with sqlite3.connect(real_p) as conn:
                 rows = conn.execute("SELECT table_name FROM gpkg_contents WHERE data_type='features'").fetchall()
                 if rows:
-                    targets = [f"{real_p}\\\\main.{r[0]}" for r in rows]
+                    targets = [f"{{real_p}}\\\\main.{{r[0]}}" for r in rows]
         except Exception:
             pass
     for tp in targets:
