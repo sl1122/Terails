@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        document.querySelector('meta[name="color-scheme"]').content =
+          localStorage.getItem("color-scheme") ?? "light dark";
+      } catch (_) {}
+    </script>
+    <title>GIS Advisor v2 — 科研与日常 GIS 全流程工作台</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="atlas-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">⌖</span>
+        <div>
+          <h1>GIS Advisor <span class="ver-tag">v2.0</span></h1>
+          <p class="subtitle">Local-First 空间体检 · 证据回溯分析 · 原生科研出图工坊</p>
+        </div>
+      </div>
+
+      <nav class="cabin-tabs" role="tablist" aria-label="核心工作舱">
+        <button id="tabCheckup" class="cabin-tab active" data-cabin="checkup" role="tab" aria-selected="true">
+          <span class="tab-idx">01</span> 数据体检舱
+        </button>
+        <button id="tabAnalyze" class="cabin-tab" data-cabin="analyze" role="tab" aria-selected="false">
+          <span class="tab-idx">02</span> 分析与记忆回溯
+        </button>
+        <button id="tabCarto" class="cabin-tab" data-cabin="carto" role="tab" aria-selected="false">
+          <span class="tab-idx">03</span> 科研出图工坊
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <button id="btnProbeCaps" class="btn-ghost" title="重新探测本机 ArcGIS Pro / QGIS / GDAL 能力">
+          引擎探测
+        </button>
+        <button id="btnThemeToggle" class="btn-ghost" title="切换暖纸学术浅色 / 暗室深色模式">
+          切换主题
+        </button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <!-- 01 数据体检舱 -->
+      <section id="cabinCheckup" class="cabin active" role="tabpanel">
+        <div class="grid-two">
+          <div class="card">
+            <div class="card-head">
+              <h2>本地项目空间体检</h2>
+              <span class="badge">只读安全扫描</span>
+            </div>
+            <p class="muted">
+              输入任意课程实验、竞赛或科研项目文件夹路径，系统将自动识别矢量、栅格、GDB、表格与原生工程，并诊断坐标系冲突与 NoData 隐患。
+            </p>
+            <div class="field-row">
+              <label for="inputFolder">项目文件夹路径</label>
+              <input id="inputFolder" type="text" placeholder="例如：D:\桌面\gis综合案例\exp9-区域食品荒漠识别" />
+            </div>
+            <div class="actions">
+              <button id="btnRunCheckup" class="btn-primary">开始空间体检</button>
+              <button id="btnSendToAnalyze" class="btn-secondary">带入分析舱 →</button>
+            </div>
+
+            <div class="divider"></div>
+            <h3>结果比对校验（Benchmark Diff）</h3>
+            <p class="muted">提供你已完成的标准成果与新产出结果，逐项比对 CRS、要素数、像元分辨率或统计均值，并自动写入记忆库。</p>
+            <div class="field-row">
+              <label for="inputRefPath">已完成基准文件路径（.csv / .xlsx / .tif / .shp）</label>
+              <input id="inputRefPath" type="text" placeholder="标准基准成果路径" />
+            </div>
+            <div class="field-row">
+              <label for="inputCandPath">待校验新成果路径</label>
+              <input id="inputCandPath" type="text" placeholder="系统或脚本新产出成果路径" />
+            </div>
+            <div class="actions">
+              <button id="btnRunDiff" class="btn-secondary">运行结果比对校验</button>
+            </div>
+            <div id="diffOutput" class="result-box"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>体检诊断报告</h2>
+              <span id="checkupStatsBadge" class="mono-badge">等待扫描</span>
+            </div>
+            <div id="checkupAlerts" class="alert-list"></div>
+            <div id="checkupAssets" class="asset-list">
+              <div class="empty-state">尚未扫描项目目录。请在左侧输入本地路径开始体检。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 02 分析与记忆回溯舱 -->
+      <section id="cabinAnalyze" class="cabin" role="tabpanel" hidden>
+        <div class="grid-two">
+          <div class="card">
+            <div class="card-head">
+              <h2>任务拆解与防幻觉分析</h2>
+              <span class="badge accent-green">证据链强绑定</span>
+            </div>
+            <div class="field-row">
+              <label for="inputQuery">研究目标 / 作业题面 / 论文方法描述</label>
+              <textarea id="inputQuery" rows="6" placeholder="例如：利用 DEM 与土地利用数据开展生态系统服务测度，构建阻力面并提取生态廊道，输出 600 DPI 科研专题图..."></textarea>
+            </div>
+            <div class="actions">
+              <button id="btnRunAnalyze" class="btn-primary">生成可回溯方案</button>
+              <button id="btnExportArcPy" class="btn-secondary">导出 ArcPy 脚本</button>
+            </div>
+
+            <div class="divider"></div>
+            <h3>挂载本地训练反思 / 笔记库</h3>
+            <div class="field-row">
+              <label for="inputReflectionDir">Markdown 反思目录路径（只读索引）</label>
+              <input id="inputReflectionDir" type="text" placeholder="例如：D:\桌面\训练反思\source" />
+            </div>
+            <div class="actions">
+              <button id="btnIndexReflections" class="btn-secondary">索引反思文档</button>
+              <span id="reflectionIndexStatus" class="mono-text"></span>
+            </div>
+
+            <div class="divider"></div>
+            <h3>导出的可复现 ArcPy 脚本</h3>
+            <pre id="arcpyCodeBox" class="code-box">点击「导出 ArcPy 脚本」自动生成锁定环境变量的脚本模板。</pre>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>双路线指导与记忆回溯</h2>
+              <span id="analyzeGuardBadge" class="mono-badge">Provenance Ready</span>
+            </div>
+            <div id="analyzeGuardBanner" class="guard-banner"></div>
+            <div id="antiPatternBox" class="alert-list"></div>
+            <div id="stepsBox" class="steps-list">
+              <div class="empty-state">输入分析任务后，此处将展示 ArcGIS Pro / QGIS 双路线、避坑清单与证据回溯链。</div>
+            </div>
+            <div id="confirmBox" class="confirm-box"></div>
+            <div id="evidenceBox" class="evidence-box"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 03 科研出图工坊 -->
+      <section id="cabinCarto" class="cabin" role="tabpanel" hidden>
+        <div class="grid-carto">
+          <div class="card">
+            <div class="card-head">
+              <h2>科研原生布局快捷调节</h2>
+              <span class="badge">ArcPy CIM / PDF</span>
+            </div>
+            <div class="field-row">
+              <label for="cartoTitle">主图标题</label>
+              <input id="cartoTitle" type="text" value="研究区空间格局与生态特征专题图" />
+            </div>
+            <div class="field-row">
+              <label for="cartoSubtitle">副标题 / 英文图注</label>
+              <input id="cartoSubtitle" type="text" value="Spatial Pattern & Quantitative Verification" />
+            </div>
+            <div class="field-row">
+              <label for="cartoPreset">期刊 / 规划物理版面预设</label>
+              <select id="cartoPreset"></select>
+            </div>
+            <div class="field-row">
+              <label for="cartoPalette">学术克制色带（色盲友好）</label>
+              <select id="cartoPalette"></select>
+            </div>
+            <div class="field-grid-2">
+              <div class="field-row">
+                <label for="cartoClasses">分级数</label>
+                <input id="cartoClasses" type="number" min="3" max="9" value="5" />
+              </div>
+              <div class="field-row">
+                <label for="cartoDpi">导出分辨率 (DPI)</label>
+                <select id="cartoDpi">
+                  <option value="300">300 DPI (规划/汇报)</option>
+                  <option value="600" selected>600 DPI (SCI/顶刊)</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-row">
+              <label for="cartoLayerPath">绑定真实图层路径（可选，写入原生 .aprx 脚本）</label>
+              <input id="cartoLayerPath" type="text" placeholder="可选：本地 .tif / .shp / .gdb 图层路径" />
+            </div>
+            <div class="toggle-group">
+              <label class="chk"><input id="chkGraticule" type="checkbox" checked /> 外向经纬网</label>
+              <label class="chk"><input id="chkNorth" type="checkbox" checked /> 极简指北针</label>
+              <label class="chk"><input id="chkScale" type="checkbox" checked /> 整数比例尺</label>
+              <label class="chk"><input id="chkInsetHist" type="checkbox" checked /> 嵌套统计分布直方图</label>
+            </div>
+            <div class="actions">
+              <button id="btnRenderCarto" class="btn-primary">刷新预览 &amp; 生成原生布局脚本</button>
+            </div>
+            <div id="cartoArtifacts" class="result-box"></div>
+          </div>
+
+          <div class="card preview-card">
+            <div class="card-head">
+              <h2>出版级实时预览画布（白底所见即所得）</h2>
+              <span id="cartoMetaBadge" class="mono-badge">150 × 115 mm</span>
+            </div>
+            <div class="canvas-stage">
+              <img id="cartoPreviewImg" alt="科研专题图实时预览" class="preview-img" hidden />
+              <div id="cartoPlaceholder" class="empty-state">
+                点击左侧「刷新预览 &amp; 生成原生布局脚本」，秒级渲染期刊物理尺寸样图并同步产出可编辑 ArcGIS Pro `.aprx` CIM 脚本与 600 DPI 矢量 PDF。
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 底部精密地学仪器状态读数条 -->
+    <footer class="instrument-bar">
+      <div class="bar-group">
+        <span class="dot" id="dotArcpy"></span>
+        <span id="statusArcpy" class="mono-text">ArcGIS Pro: 探测中...</span>
+        <span class="sep">|</span>
+        <span class="dot" id="dotQgis"></span>
+        <span id="statusQgis" class="mono-text">QGIS: 探测中...</span>
+        <span class="sep">|</span>
+        <span id="statusGdal" class="mono-text">GDAL: 探测中...</span>
+      </div>
+      <div class="bar-group">
+        <span id="statusCrs" class="mono-text">CRS: 未加载工作区</span>
+        <span class="sep">|</span>
+        <span id="statusGlobal" class="mono-text">就绪</span>
+      </div>
+    </footer>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
