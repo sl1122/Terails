@@ -248,6 +248,9 @@ def run_workspace_checkup(folder: str | Path, max_files: int = 300, deep_limit: 
         suffix = path.suffix.lower()
         if suffix in IGNORE_EXTS or path.name.lower().endswith((".aux.xml", ".shp.xml", ".tif.xml")):
             continue
+        # 忽略 Shapefile 同名伴随 .dbf，避免重复识别为独立表格
+        if suffix == ".dbf" and path.with_suffix(".shp").exists():
+            continue
 
         scanned_count += 1
         size_bytes = path.stat().st_size if path.exists() else 0
@@ -313,10 +316,12 @@ def run_workspace_checkup(folder: str | Path, max_files: int = 300, deep_limit: 
 
         elif suffix in DOC_EXTS:
             counts["document"] += 1
-            preview = _extract_doc_preview(path, max_chars=800) if not best_doc_preview else ""
-            if preview and len(preview) > len(best_doc_preview):
+            name_low = path.name.lower()
+            is_task_doc = any(k in name_low for k in ("实验", "题目", "任务", "指南", "提示词", "说明", "readme", "task", "question"))
+            preview = _extract_doc_preview(path, max_chars=900)
+            if preview and (not best_doc_preview or (is_task_doc and len(preview) >= 60)):
                 best_doc_preview = preview
-            assets.append(ScannedAsset(str(path), path.name, "document", size_bytes, None, None, {"has_preview": bool(preview)}))
+            assets.append(ScannedAsset(str(path), path.name, "document", size_bytes, None, None, {"has_preview": bool(preview), "is_task_doc": is_task_doc}))
 
     if len(crs_set) > 1:
         alerts.append(
