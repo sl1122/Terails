@@ -87,10 +87,23 @@
           </div>
         </div>
 
-        <!-- 2. 空间工具箱 -->
+        <!-- 2. QGIS 733 动态空间工具箱（人机共用的完整 QGIS Processing） -->
         <div id="paneToolbox" class="pane" hidden>
-          <div class="pane-head"><span>空间工具箱</span></div>
+          <div class="pane-head">
+            <span>QGIS 工具箱</span>
+            <span id="qgisTotalBadge" class="mono-dim">加载中...</span>
+          </div>
+          <div class="pad-sm stack-xs">
+            <input id="qgisSearchInput" type="text" placeholder="搜索 733 个算法（如 缓冲/融合/裁剪/核密度/坡度）..." />
+          </div>
           <div class="scroll-stack">
+            <div id="qgisAlgList" class="provider-list"></div>
+            <div id="qgisParamPanel" class="tool-group" hidden>
+              <div id="qgisSelectedTitle" class="group-title">参数配置</div>
+              <div id="qgisParamFields" class="stack-xs"></div>
+              <button id="btnRunQgisAlg" class="btn-primary-xs" style="width:100%">运行算法并加载结果</button>
+            </div>
+
             <div class="tool-group">
               <div class="group-title">在线开放地理数据（OSM Overpass）</div>
               <div class="row-gap">
@@ -104,49 +117,11 @@
               </div>
             </div>
 
-            <div class="tool-group">
-              <div class="group-title">坐标系重投影 (GDAL/OGR)</div>
-              <select id="toolReprojInput"></select>
-              <div class="row-gap">
-                <input id="toolReprojEpsg" type="text" value="EPSG:4547" placeholder="如 EPSG:4547" />
-                <button id="btnToolReproj" class="btn-outline">执行</button>
-              </div>
-            </div>
-
-            <div class="tool-group">
-              <div class="group-title">矢量缓冲区 (Buffer)</div>
-              <select id="toolBufInput"></select>
-              <div class="row-gap">
-                <input id="toolBufDist" type="number" value="500" placeholder="缓冲距离 (m)" />
-                <button id="btnToolBuffer" class="btn-outline">执行</button>
-              </div>
-            </div>
-
-            <div class="tool-group">
-              <div class="group-title">按边界裁剪 (Clip / Mask)</div>
-              <select id="toolClipInput"></select>
-              <select id="toolClipMask"></select>
-              <button id="btnToolClip" class="btn-outline full">执行空间裁剪</button>
-            </div>
-
-            <div class="tool-group">
-              <div class="group-title">DEM 地形分析 (gdaldem)</div>
-              <select id="toolDemInput"></select>
-              <div class="row-gap">
-                <select id="toolDemMode">
-                  <option value="slope">坡度 (Slope)</option>
-                  <option value="aspect">坡向 (Aspect)</option>
-                  <option value="hillshade">山体阴影 (Hillshade)</option>
-                </select>
-                <button id="btnToolDem" class="btn-outline">执行</button>
-              </div>
-            </div>
-
-            <div id="toolboxLog" class="mono-log">工具箱就绪，无需大模型即可独立运行。</div>
+            <div id="toolboxLog" class="mono-log">点击上方任意 QGIS 算法即可动态生成参数表单，产物将自动回流至左侧图层树。</div>
           </div>
         </div>
 
-        <!-- 3. 科研出版参数 -->
+        <!-- 3. 科研出版参数（含单图层中文图例名/颜色/字段标注） -->
         <div id="paneCarto" class="pane" hidden>
           <div class="pane-head">
             <span>科研出版布局</span>
@@ -170,6 +145,13 @@
               <label><input id="optScale" type="checkbox" checked /> 比例尺</label>
               <label><input id="optLegend" type="checkbox" checked /> 图例</label>
             </div>
+            <div class="tool-group">
+              <div class="group-title">单图层样式与标注（中文图例 / 颜色 / 标注字段）</div>
+              <div id="layerStyleEditor" class="stack-xs">
+                <div class="mono-dim">勾选左侧图层后在此自定义中文图例名与颜色。</div>
+              </div>
+            </div>
+            <button id="btnOpenPubDir" class="btn-outline full" hidden>打开成图输出文件夹</button>
             <div id="pubOutputPaths" class="mono-log">勾选左侧图层后点击「生成出版图」产出 600 DPI 矢量 PDF 与原生 .aprx 脚本。</div>
           </div>
         </div>

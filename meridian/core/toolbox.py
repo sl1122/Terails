@@ -12,6 +12,7 @@ import pandas as pd
 from ..config import STATE_DIR, load_config
 from .capabilities import detect_toolchain
 from .proc import run_silent
+from .workspace import split_layer_spec
 
 
 def _ensure_out_dir() -> Path:
@@ -34,10 +35,10 @@ def _get_bin(name: str) -> str:
 
 def layer_to_wgs84_geojson(file_path: str | Path) -> dict[str, Any]:
     """
-    将任意本地矢量(.shp/.gpkg/.geojson)或含 X/Y 列的表格(.csv/.xlsx)实时转为 WGS84 (EPSG:4326) GeoJSON，
-    供中央 MapLibre GL JS 交互地图画布无级缩放、悬停高亮与点击查属性。
+    将任意本地矢量(.shp/.gpkg/.geojson)、.gdb|layername=xxx 子图层或含 X/Y 列的表格(.csv/.xlsx)
+    实时转为 WGS84 (EPSG:4326) GeoJSON，供中央 MapLibre GL JS 交互地图画布渲染。
     """
-    src = Path(file_path)
+    src, gdb_layer = split_layer_spec(str(file_path))
     if not src.exists():
         raise FileNotFoundError(f"文件不存在: {file_path}")
 
@@ -87,11 +88,15 @@ def layer_to_wgs84_geojson(file_path: str | Path) -> dict[str, Any]:
 
     cache_dir = STATE_DIR / "wgs84_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    sig = hashlib.md5(f"{src.resolve()}|{src.stat().st_mtime_ns}".encode("utf-8")).hexdigest()[:12]
+    sig_key = f"{src.resolve()}|{gdb_layer or ''}|{src.stat().st_mtime_ns}"
+    sig = hashlib.md5(sig_key.encode("utf-8")).hexdigest()[:12]
     dst = cache_dir / f"{src.stem}_{sig}_4326.geojson"
     if not dst.exists():
         ogr2ogr = _get_bin("ogr2ogr")
-        res = run_silent([ogr2ogr, "-f", "GeoJSON", "-t_srs", "EPSG:4326", str(dst), str(src)], timeout=45)
+        cmd = [ogr2ogr, "-f", "GeoJSON", "-t_srs", "EPSG:4326", str(dst), str(src)]
+        if gdb_layer:
+            cmd.append(gdb_layer)
+        res = run_silent(cmd, timeout=45)
         if res.returncode != 0 or not dst.exists():
             raise RuntimeError(f"矢量转 WGS84 GeoJSON 失败: {res.stderr}")
     return json.loads(dst.read_text(encoding="utf-8", errors="replace"))

@@ -14,6 +14,7 @@ import httpx
 
 from ..config import load_config
 from .proc import run_silent
+from .qgis_bridge import describe_qgis_algorithm, run_qgis_algorithm, search_qgis_algorithms
 from .workspace import read_attribute_table, scan_workspace
 
 
@@ -22,6 +23,7 @@ GATED_TOOLS: dict[str, str] = {
     "run_python_sandbox": "在本地隔离沙箱中执行 Python 数据分析脚本",
     "fetch_web_resource": "访问外部网页 URL 获取公开资料",
     "update_map_style": "直接修改中央科研地图画布的样式与排版",
+    "qgis_run_algorithm": "调用本机 QGIS Processing 运行空间分析算法并生成新图层",
 }
 
 _PENDING_PERMS: dict[str, dict[str, Any]] = {}
@@ -109,6 +111,45 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "qgis_search_algorithms",
+            "description": "搜索本机 QGIS Processing 全部 733 个工业级空间算法（支持中英文如 缓冲/融合/裁剪/核密度/坡度/分区统计/空间连接/重分类/水文）。",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string", "description": "搜索关键词"}},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "qgis_describe_algorithm",
+            "description": "查询指定 QGIS 算法（如 native:buffer、native:dissolve）的精确参数名称与类型，运行算法前必须先调用此工具核对参数。",
+            "parameters": {
+                "type": "object",
+                "properties": {"alg_id": {"type": "string"}},
+                "required": ["alg_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "qgis_run_algorithm",
+            "description": "调用本机 QGIS Processing 运行任意算法（支持 .shp/.gpkg/.tif 与 .gdb|layername=xxx），产出的新图层将自动挂载到界面图层树与地图画布。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "alg_id": {"type": "string"},
+                    "params": {"type": "object", "description": "与 qgis_describe_algorithm 一致的参数键值对"},
+                },
+                "required": ["alg_id", "params"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "run_python_sandbox",
             "description": "在 60 秒超时隔离沙箱中运行 Python 分析脚本，返回输出与错误。",
             "parameters": {
@@ -162,6 +203,15 @@ def _execute_tool(name: str, args: dict[str, Any], side_effects: dict[str, Any])
         if name == "update_map_style":
             side_effects["map_patch"] = args
             return {"ok": True, "applied": args}
+        if name == "qgis_search_algorithms":
+            res = search_qgis_algorithms(args.get("query", ""), limit=12)
+            return {"ok": True, "total": res["total"], "items": [{"id": a["id"], "name": a["name"], "group": a["group"]} for a in res["items"]]}
+        if name == "qgis_describe_algorithm":
+            return {"ok": True, **describe_qgis_algorithm(args["alg_id"])}
+        if name == "qgis_run_algorithm":
+            out = run_qgis_algorithm(args["alg_id"], args.get("params") or {})
+            side_effects.setdefault("produced_layers", []).extend(out.get("outputs") or [])
+            return out
         if name == "run_python_sandbox":
             out = _run_python_sandbox(args["code"])
             side_effects["last_script"] = args["code"]
@@ -224,12 +274,14 @@ def stream_chat_with_copilot(
     char_count = 0
 
     with httpx.Client(timeout=120.0) as client:
-        for _ in range(4):
+        max_rounds = 8
+        for round_idx in range(max_rounds):
+            is_final_round = round_idx == max_rounds - 1
             body: dict[str, Any] = {
                 "model": cfg.llm_model,
                 "messages": conv,
                 "tools": TOOL_DEFINITIONS,
-                "tool_choice": "auto",
+                "tool_choice": "none" if is_final_round else "auto",
                 "temperature": 0.2,
                 "stream": True,
             }

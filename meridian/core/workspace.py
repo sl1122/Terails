@@ -30,12 +30,13 @@ class LayerItem:
     name: str
     path: str
     kind: str  # vector | raster | table | project | gdb | document
-    geom_type: str | None = None  # Polygon | LineString | Point | Raster | Table
+    geom_type: str | None = None
     crs_name: str | None = None
     is_geographic: bool | None = None
     feature_count: int | None = None
     fields: list[dict[str, str]] = field(default_factory=list)
     alerts: list[str] = field(default_factory=list)
+    source_group: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -51,6 +52,15 @@ def _run_json(exe: str, args: list[str], timeout: int = 18) -> dict[str, Any] | 
         return None
 
 
+def _clean_crs_name(name: str | None) -> str | None:
+    if not name:
+        return None
+    # 修复老旧国产 .prj GBK 编码在 UTF-8 读取时产生的  乱码
+    if "\ufffd" in name:
+        return "未知/旧版中文自定义坐标系 (建议重投影至 EPSG:4547)"
+    return name.strip()
+
+
 def _extract_crs(coord: dict[str, Any]) -> tuple[str | None, bool | None]:
     wkt = (coord.get("wkt") or "").strip()
     projjson = coord.get("projjson") or {}
@@ -61,7 +71,44 @@ def _extract_crs(coord: dict[str, Any]) -> tuple[str | None, bool | None]:
     is_geo = None
     if wkt:
         is_geo = ("GEOGCS[" in wkt or "GEOGCRS[" in wkt) and ("PROJCS[" not in wkt and "PROJCRS[" not in wkt)
-    return name, is_geo
+    return _clean_crs_name(name), is_geo
+
+
+def _expand_gdb_layers(gdb_path: Path, ogrinfo: str | None, start_idx: int) -> list[LayerItem]:
+    """直接展开 .gdb 文件地理数据库内部的所有要素类，使用标准 `gdb|layername=name` 路径语法。"""
+    if not ogrinfo:
+        return [LayerItem(f"gdb_{start_idx}", gdb_path.name, str(gdb_path), "gdb", "GDB")]
+    raw = _run_json(ogrinfo, ["-json", "-so", str(gdb_path)], timeout=25)
+    layers = (raw or {}).get("layers") or []
+    if not layers:
+        return [LayerItem(f"gdb_{start_idx}", gdb_path.name, str(gdb_path), "gdb", "GDB")]
+
+    out: list[LayerItem] = []
+    for j, lyr in enumerate(layers[:40]):
+        lname = str(lyr.get("name") or f"layer_{j}")
+        fcount = lyr.get("featureCount")
+        gfs = lyr.get("geometryFields") or []
+        gtype, crs_name, is_geo = None, None, None
+        if gfs:
+            gtype = gfs[0].get("type")
+            crs_name, is_geo = _extract_crs(gfs[0].get("coordinateSystem") or {})
+        fields = [{"name": str(f.get("name")), "type": str(f.get("type"))} for f in (lyr.get("fields") or [])[:30]]
+        kind = "vector" if gtype else "table"
+        out.append(
+            LayerItem(
+                id=f"gdb_{start_idx}_{j}",
+                name=f"{gdb_path.stem}/{lname}",
+                path=f"{gdb_path}|layername={lname}",
+                kind=kind,
+                geom_type=gtype or "Table",
+                crs_name=crs_name,
+                is_geographic=is_geo,
+                feature_count=fcount,
+                fields=fields,
+                source_group=gdb_path.name,
+            )
+        )
+    return out
 
 
 def scan_workspace(folder: str | Path, max_files: int = 300) -> dict[str, Any]:
@@ -77,10 +124,15 @@ def scan_workspace(folder: str | Path, max_files: int = 300) -> dict[str, Any]:
     crs_set: set[str] = set()
     gdb_dirs: set[Path] = set()
 
-    for gdb in sorted(root.rglob("*.gdb")):
+    # 展开所有 .gdb 内部图层，彻底解决实验七等纯 GDB 项目加载为空的问题
+    for g_idx, gdb in enumerate(sorted(root.rglob("*.gdb"))):
         if gdb.is_dir():
             gdb_dirs.add(gdb)
-            items.append(LayerItem(id=f"gdb_{len(items)}", name=gdb.name, path=str(gdb), kind="gdb", geom_type="GDB"))
+            expanded = _expand_gdb_layers(gdb, ogrinfo, g_idx)
+            for it in expanded:
+                if it.crs_name:
+                    crs_set.add(it.crs_name)
+                items.append(it)
 
     idx = 0
     deep_count = 0
@@ -92,7 +144,6 @@ def scan_workspace(folder: str | Path, max_files: int = 300) -> dict[str, Any]:
 
         low = path.name.lower()
         suffix = path.suffix.lower()
-        # 彻底过滤 Shapefile 伴随文件与栅格 .vat.dbf / .aux.xml 杂项
         if suffix in IGNORE_EXTS or low.endswith((".aux.xml", ".shp.xml", ".tif.xml", ".vat.dbf", ".vat.cpg")):
             continue
         if suffix == ".dbf":
@@ -101,7 +152,7 @@ def scan_workspace(folder: str | Path, max_files: int = 300) -> dict[str, Any]:
         idx += 1
         if suffix in VECTOR_EXTS:
             crs_name, is_geo, gtype, fcount, fields, alerts = None, None, None, None, [], []
-            if ogrinfo and deep_count < 25:
+            if ogrinfo and deep_count < 30:
                 raw = _run_json(ogrinfo, ["-json", "-so", str(path)])
                 deep_count += 1
                 if raw and raw.get("layers"):
@@ -121,7 +172,7 @@ def scan_workspace(folder: str | Path, max_files: int = 300) -> dict[str, Any]:
             )
         elif suffix in RASTER_EXTS:
             crs_name, is_geo, alerts = None, None, []
-            if gdalinfo and deep_count < 25:
+            if gdalinfo and deep_count < 30:
                 raw = _run_json(gdalinfo, ["-json", str(path)])
                 deep_count += 1
                 if raw:
@@ -138,7 +189,6 @@ def scan_workspace(folder: str | Path, max_files: int = 300) -> dict[str, Any]:
         elif suffix in DOC_EXTS:
             items.append(LayerItem(f"doc_{idx}", path.name, str(path), "document", suffix.upper()))
 
-    # 排序：矢量、栅格、表格优先展示在资源树顶部
     order = {"vector": 0, "raster": 1, "table": 2, "gdb": 3, "project": 4, "document": 5}
     items.sort(key=lambda x: (order.get(x.kind, 9), x.name.lower()))
 
@@ -151,9 +201,17 @@ def scan_workspace(folder: str | Path, max_files: int = 300) -> dict[str, Any]:
     }
 
 
+def split_layer_spec(spec_path: str) -> tuple[Path, str | None]:
+    """拆分 `xxx.gdb|layername=foo` 为 `(Path(xxx.gdb), 'foo')`。"""
+    if "|layername=" in spec_path:
+        base, lname = spec_path.split("|layername=", 1)
+        return Path(base), lname.strip()
+    return Path(spec_path), None
+
+
 def read_attribute_table(file_path: str | Path, limit: int = 100) -> dict[str, Any]:
-    """透视任意表格（.csv/.xlsx）或矢量图层（通过 ogr2ogr 导出 GeoJSON 属性）的前 N 行属性表。"""
-    p = Path(file_path)
+    """透视任意表格、矢量图层或 `.gdb|layername=xxx` 子图层的前 N 行属性表。"""
+    p, layer_name = split_layer_spec(str(file_path))
     if not p.exists():
         raise FileNotFoundError(f"文件不存在: {file_path}")
 
@@ -167,7 +225,7 @@ def read_attribute_table(file_path: str | Path, limit: int = 100) -> dict[str, A
             "rows": df.fillna("").astype(str).to_dict(orient="records"),
         }
 
-    if ext in VECTOR_EXTS:
+    if ext in VECTOR_EXTS or ext == ".gdb":
         bins = detect_toolchain(fast=True)["binaries"]
         ogr2ogr = bins.get("ogr2ogr")
         if not ogr2ogr:
@@ -176,13 +234,16 @@ def read_attribute_table(file_path: str | Path, limit: int = 100) -> dict[str, A
 
         with tempfile.TemporaryDirectory() as td:
             out_gj = Path(td) / "preview.geojson"
-            res = run_silent([ogr2ogr, "-f", "GeoJSON", "-limit", str(limit), str(out_gj), str(p)], timeout=30)
+            cmd = [ogr2ogr, "-f", "GeoJSON", "-limit", str(limit), str(out_gj), str(p)]
+            if layer_name:
+                cmd.append(layer_name)
+            res = run_silent(cmd, timeout=30)
             if res.returncode != 0 or not out_gj.exists():
                 raise RuntimeError(f"读取矢量属性失败: {res.stderr}")
             gj = json.loads(out_gj.read_text(encoding="utf-8", errors="replace"))
             feats = gj.get("features") or []
             rows = [f.get("properties") or {} for f in feats]
             cols = list(rows[0].keys()) if rows else []
-            return {"name": p.name, "columns": cols, "row_count": len(rows), "rows": rows}
+            return {"name": f"{p.stem}/{layer_name}" if layer_name else p.name, "columns": cols, "row_count": len(rows), "rows": rows}
 
     raise ValueError(f"暂不支持属性表透视的文件类型: {ext}")

@@ -1,6 +1,5 @@
 const $ = (id) => document.getElementById(id);
 
-// 全部采用免费无水印底图源（彻底淘汰会弹 API KEY REQUIRED 水印的 Carto 瓦片）
 const BASEMAPS = {
   esri_dark_gray: {
     version: 8,
@@ -57,11 +56,13 @@ const BASEMAPS = {
   },
 };
 
-const LAYER_COLORS = ["#64b587", "#60a5fa", "#e07a5f", "#eab308", "#a78bfa", "#2dd4bf"];
+const LAYER_COLORS = ["#64b587", "#e07a5f", "#60a5fa", "#eab308", "#a78bfa", "#2dd4bf"];
 
 const state = {
   workspace: null,
+  producedItems: [],
   checkedPaths: new Set(),
+  layerStyles: new Map(), // path -> { label, color, label_field }
   geojsonCache: new Map(),
   map: null,
   config: null,
@@ -69,6 +70,8 @@ const state = {
   activeTab: "interactive",
   uiErrors: [],
   ws: null,
+  currentQgisSchema: null,
+  lastPubPdf: "",
 };
 
 async function api(url, opts = {}) {
@@ -92,7 +95,6 @@ function escapeHtml(s) {
     .replaceAll(">", "&gt;");
 }
 
-// 轻量且可靠的 Markdown 渲染器（彻底告别满屏 ** 星号）
 function renderMarkdown(md) {
   const text = String(md || "");
   const codeBlocks = [];
@@ -117,6 +119,31 @@ function renderMarkdown(md) {
     safe = safe.replace(`@@CODEBLOCK_${i}@@`, html);
   });
   return safe;
+}
+
+function allAvailableLayers() {
+  const base = state.workspace?.items || [];
+  return [...state.producedItems, ...base];
+}
+
+function registerProducedLayer(filePath, labelHint = "") {
+  if (!filePath) return;
+  const exists = state.producedItems.some((i) => i.path === filePath);
+  const name = labelHint || filePath.split(/[\\/]/).pop();
+  const isRaster = /\.(tif|tiff|img)$/i.test(filePath);
+  if (!exists) {
+    state.producedItems.unshift({
+      id: `out_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      path: filePath,
+      kind: isRaster ? "raster" : "vector",
+      geom_type: isRaster ? "Raster" : "Output",
+    });
+  }
+  if (!isRaster) state.checkedPaths.add(filePath);
+  renderLayerTree();
+  renderLayerStyleEditor();
+  if (state.currentQgisSchema) renderQgisParamForm(state.currentQgisSchema);
 }
 
 function reportUiState() {
@@ -195,6 +222,10 @@ function switchRail(name) {
     $(btn).classList.toggle("active", on);
     $(pane).hidden = !on;
   });
+  if (name === "toolbox" && !$("qgisAlgList").children.length) {
+    loadQgisAlgorithms("");
+  }
+  if (name === "carto") renderLayerStyleEditor();
 }
 
 function switchTopTab(name) {
@@ -249,30 +280,30 @@ async function syncMapLayers() {
         state.geojsonCache.set(path, gj);
       }
       const srcId = `meridian_src_${idx}`;
-      const color = LAYER_COLORS[idx % LAYER_COLORS.length];
+      const custom = state.layerStyles.get(path) || {};
+      const color = custom.color || LAYER_COLORS[idx % LAYER_COLORS.length];
       state.map.addSource(srcId, { type: "geojson", data: gj });
 
       const firstType = gj.features?.[0]?.geometry?.type || "";
       if (firstType.includes("Polygon")) {
-        // 精致克制半透明面 + 清晰边界描边，绝不糊成土黄大块
         state.map.addLayer({
           id: `meridian_lyr_fill_${idx}`,
           type: "fill",
           source: srcId,
-          paint: { "fill-color": color, "fill-opacity": 0.22 },
+          paint: { "fill-color": color, "fill-opacity": 0.24 },
         });
         state.map.addLayer({
           id: `meridian_lyr_line_${idx}`,
           type: "line",
           source: srcId,
-          paint: { "line-color": color, "line-width": 1.6, "line-opacity": 0.9 },
+          paint: { "line-color": color, "line-width": 1.5, "line-opacity": 0.9 },
         });
       } else if (firstType.includes("Line")) {
         state.map.addLayer({
           id: `meridian_lyr_line_${idx}`,
           type: "line",
           source: srcId,
-          paint: { "line-color": "#cbd5e1", "line-width": 1.1, "line-opacity": 0.78 },
+          paint: { "line-color": custom.color || "#cbd5e1", "line-width": 1.1, "line-opacity": 0.78 },
         });
       } else {
         state.map.addLayer({
@@ -333,7 +364,7 @@ async function openFolder() {
 }
 
 async function loadWorkspace(folder) {
-  setStatus("正在静默扫描工作区...");
+  setStatus("正在静默扫描工作区（含 .gdb 展开）...");
   try {
     const data = await api("/api/workspace/scan", { method: "POST", body: JSON.stringify({ folder }) });
     state.workspace = data;
@@ -343,7 +374,8 @@ async function loadWorkspace(folder) {
 
     data.items.filter((i) => i.kind === "vector").slice(0, 3).forEach((v) => state.checkedPaths.add(v.path));
     renderLayerTree();
-    populateToolboxSelectors();
+    renderLayerStyleEditor();
+    if (state.currentQgisSchema) renderQgisParamForm(state.currentQgisSchema);
     await syncMapLayers();
     setStatus(`已加载 ${data.count} 项空间数据`);
   } catch (err) {
@@ -354,18 +386,21 @@ async function loadWorkspace(folder) {
 function renderLayerTree() {
   const box = $("layerTree");
   const filter = ($("layerFilterInput").value || "").trim().toLowerCase();
-  const items = (state.workspace?.items || []).filter((i) => !filter || i.name.toLowerCase().includes(filter));
-  if (!items.length) {
+  const baseItems = (state.workspace?.items || []).filter((i) => !filter || i.name.toLowerCase().includes(filter));
+  const outItems = state.producedItems.filter((i) => !filter || i.name.toLowerCase().includes(filter));
+
+  const groups = [
+    { key: "produced", label: "分析产出图层", open: true, list: outItems },
+    { key: "vector", label: "矢量图层 (含 GDB)", open: true, list: baseItems.filter((i) => i.kind === "vector") },
+    { key: "table", label: "表格与点位", open: true, list: baseItems.filter((i) => i.kind === "table") },
+    { key: "raster", label: "栅格与 DEM", open: Boolean(filter), list: baseItems.filter((i) => i.kind === "raster") },
+    { key: "other", label: "工程与文档", open: false, list: baseItems.filter((i) => !["vector", "table", "raster"].includes(i.kind)) },
+  ].filter((g) => g.list.length > 0);
+
+  if (!groups.length) {
     box.innerHTML = `<div class="empty-tip">未匹配到图层文件。</div>`;
     return;
   }
-
-  const groups = [
-    { key: "vector", label: "矢量图层", open: true, list: items.filter((i) => i.kind === "vector") },
-    { key: "table", label: "表格与点位", open: true, list: items.filter((i) => i.kind === "table") },
-    { key: "raster", label: "栅格与 DEM", open: Boolean(filter), list: items.filter((i) => i.kind === "raster") },
-    { key: "other", label: "工程 / GDB / 文档", open: false, list: items.filter((i) => !["vector", "table", "raster"].includes(i.kind)) },
-  ].filter((g) => g.list.length > 0);
 
   box.innerHTML = groups
     .map(
@@ -396,6 +431,7 @@ function renderLayerTree() {
       const p = el.getAttribute("data-path");
       if (el.checked) state.checkedPaths.add(p);
       else state.checkedPaths.delete(p);
+      renderLayerStyleEditor();
       syncMapLayers();
     });
   });
@@ -409,21 +445,130 @@ function renderLayerTree() {
   });
 }
 
-function populateToolboxSelectors() {
-  const items = state.workspace?.items || [];
-  const vecs = items.filter((i) => i.kind === "vector");
-  const rasts = items.filter((i) => i.kind === "raster");
-  const spatial = [...vecs, ...rasts];
-  const optHtml = (list, empty) =>
-    list.length
-      ? list.map((i) => `<option value="${escapeHtml(i.path)}">${escapeHtml(i.name)}</option>`).join("")
-      : `<option value="">${empty}</option>`;
+function renderLayerStyleEditor() {
+  const box = $("layerStyleEditor");
+  const paths = [...state.checkedPaths];
+  if (!paths.length) {
+    box.innerHTML = `<div class="mono-dim">勾选左侧图层后在此自定义中文图例名、颜色与标注字段。</div>`;
+    return;
+  }
+  box.innerHTML = paths
+    .map((p, idx) => {
+      const st = state.layerStyles.get(p) || {};
+      const defaultName = p.includes("|layername=") ? p.split("|layername=")[1] : p.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
+      const defColor = st.color || LAYER_COLORS[idx % LAYER_COLORS.length];
+      return `
+        <div class="tool-group" style="padding:7px;">
+          <div class="row-gap">
+            <input type="color" class="st-color" data-path="${escapeHtml(p)}" value="${escapeHtml(defColor)}" style="width:32px;height:26px;padding:1px;" />
+            <input type="text" class="st-label" data-path="${escapeHtml(p)}" value="${escapeHtml(st.label || defaultName)}" placeholder="中文图例名" />
+          </div>
+          <input type="text" class="st-lfield" data-path="${escapeHtml(p)}" value="${escapeHtml(st.label_field || "")}" placeholder="可选标注字段（如：街道 / NAME）" />
+        </div>`;
+    })
+    .join("");
 
-  $("toolReprojInput").innerHTML = optHtml(spatial, "请先打开目录");
-  $("toolBufInput").innerHTML = optHtml(vecs, "无矢量图层");
-  $("toolClipInput").innerHTML = optHtml(spatial, "无待裁剪图层");
-  $("toolClipMask").innerHTML = optHtml(vecs, "无边界矢量");
-  $("toolDemInput").innerHTML = optHtml(rasts, "无 DEM 栅格");
+  const bind = (cls, key) => {
+    box.querySelectorAll(`.${cls}`).forEach((el) => {
+      el.addEventListener("change", () => {
+        const p = el.getAttribute("data-path");
+        const cur = state.layerStyles.get(p) || {};
+        cur[key] = el.value.trim();
+        state.layerStyles.set(p, cur);
+        if (key === "color") syncMapLayers();
+      });
+    });
+  };
+  bind("st-color", "color");
+  bind("st-label", "label");
+  bind("st-lfield", "label_field");
+}
+
+// QGIS 733 动态算法目录与自动参数表单
+async function loadQgisAlgorithms(query) {
+  try {
+    const res = await api(`/api/qgis/algorithms?q=${encodeURIComponent(query)}&limit=30`);
+    $("qgisTotalBadge").textContent = `${res.total} 个算法`;
+    $("qgisAlgList").innerHTML = res.items
+      .map(
+        (a) => `
+        <div class="prov-card qgis-alg-row" data-id="${escapeHtml(a.id)}" title="${escapeHtml(a.short_description)}">
+          <span>${escapeHtml(a.name)}</span>
+          <span class="mono-dim">${escapeHtml(a.provider)}</span>
+        </div>`
+      )
+      .join("");
+    $("qgisAlgList").querySelectorAll(".qgis-alg-row").forEach((row) => {
+      row.addEventListener("click", async () => {
+        const aid = row.getAttribute("data-id");
+        $("toolboxLog").textContent = `正在读取 ${aid} 参数定义...`;
+        try {
+          const schema = await api(`/api/qgis/describe/${encodeURIComponent(aid)}`);
+          state.currentQgisSchema = schema;
+          renderQgisParamForm(schema);
+          $("toolboxLog").textContent = `${schema.id}: ${schema.description || "参数表单已就绪"}`;
+        } catch (err) {
+          $("toolboxLog").textContent = `读取失败: ${err.message}`;
+        }
+      });
+    });
+  } catch (err) {
+    $("qgisTotalBadge").textContent = "QGIS 不可用";
+    $("toolboxLog").textContent = err.message;
+  }
+}
+
+function renderQgisParamForm(schema) {
+  $("qgisParamPanel").hidden = false;
+  $("qgisSelectedTitle").textContent = `${schema.name} (${schema.id})`;
+  const layers = allAvailableLayers().filter((i) => ["vector", "raster", "table"].includes(i.kind));
+
+  const fieldsHtml = schema.parameters
+    .filter((p) => !p.is_destination)
+    .slice(0, 8)
+    .map((p) => {
+      const isLayerType = ["source", "vector", "raster", "layer", "multilayer"].includes(p.type);
+      if (isLayerType) {
+        const opts = layers.length
+          ? layers.map((l) => `<option value="${escapeHtml(l.path)}">${escapeHtml(l.name)}</option>`).join("")
+          : `<option value="">请先打开项目文件夹</option>`;
+        return `<label class="fld">${escapeHtml(p.description)} (${escapeHtml(p.name)})<select class="qgis-param-input" data-name="${escapeHtml(p.name)}" data-type="${escapeHtml(p.type)}">${p.optional ? '<option value="">(留空可选)</option>' : ""}${opts}</select></label>`;
+      }
+      if (p.type === "boolean") {
+        return `<label class="chk-row"><input type="checkbox" class="qgis-param-input" data-name="${escapeHtml(p.name)}" data-type="boolean" ${p.default ? "checked" : ""} /> ${escapeHtml(p.description)} (${escapeHtml(p.name)})</label>`;
+      }
+      const defVal = p.default !== null && p.default !== undefined ? String(p.default) : "";
+      return `<label class="fld">${escapeHtml(p.description)} (${escapeHtml(p.name)})<input type="text" class="qgis-param-input" data-name="${escapeHtml(p.name)}" data-type="${escapeHtml(p.type)}" value="${escapeHtml(defVal)}" placeholder="${p.optional ? "可选" : "必填"}" /></label>`;
+    })
+    .join("");
+  $("qgisParamFields").innerHTML = fieldsHtml;
+}
+
+async function runCurrentQgisAlgorithm() {
+  if (!state.currentQgisSchema) return;
+  const params = {};
+  $("qgisParamFields").querySelectorAll(".qgis-param-input").forEach((el) => {
+    const name = el.getAttribute("data-name");
+    const type = el.getAttribute("data-type");
+    if (type === "boolean") params[name] = el.checked;
+    else if (el.value.trim() !== "") params[name] = el.value.trim();
+  });
+
+  $("toolboxLog").textContent = `正在静默执行 QGIS 算法 ${state.currentQgisSchema.id}...`;
+  setStatus(`运行 ${state.currentQgisSchema.name}...`);
+  try {
+    const res = await api("/api/qgis/run", {
+      method: "POST",
+      body: JSON.stringify({ alg_id: state.currentQgisSchema.id, params }),
+    });
+    (res.outputs || []).forEach((outPath) => registerProducedLayer(outPath));
+    await syncMapLayers();
+    $("toolboxLog").textContent = `✓ ${res.alg_name} 完成，已自动加入左侧「分析产出图层」:\n${(res.outputs || []).join("\n")}`;
+    setStatus(`${res.alg_name} 完成`);
+  } catch (err) {
+    $("toolboxLog").textContent = `✕ 执行失败: ${err.message}`;
+    setStatus("算法执行失败");
+  }
 }
 
 async function openTable(path) {
@@ -442,7 +587,10 @@ async function openTable(path) {
 }
 
 async function renderPublicationMap() {
-  const layers = [...state.checkedPaths].map((p) => ({ path: p, visible: true }));
+  const layers = [...state.checkedPaths].map((p) => {
+    const st = state.layerStyles.get(p) || {};
+    return { path: p, label: st.label || "", color: st.color || "", label_field: st.label_field || "", visible: true };
+  });
   if (!layers.length) {
     setStatus("请先在左侧勾选至少一个图层");
     return;
@@ -469,26 +617,12 @@ async function renderPublicationMap() {
     img.src = `${res.preview_url}?t=${Date.now()}`;
     img.hidden = false;
     $("pubEmpty").hidden = true;
+    state.lastPubPdf = res.publication_pdf;
+    $("btnOpenPubDir").hidden = false;
     $("pubOutputPaths").innerHTML = `PDF: ${escapeHtml(res.publication_pdf)}<br/>ArcPy: ${escapeHtml(res.native_aprx_script)}`;
     setStatus("出版级地图与原生 .aprx 脚本已生成");
   } catch (err) {
     setStatus(`生成失败: ${err.message}`);
-  }
-}
-
-async function runToolboxAction(endpoint, payload, label) {
-  $("toolboxLog").textContent = `正在执行 ${label}...`;
-  try {
-    const res = await api(endpoint, { method: "POST", body: JSON.stringify(payload) });
-    $("toolboxLog").textContent = `✓ ${label} 完成\n输出: ${res.output || ""}`;
-    if (res.output && (res.output.endsWith(".gpkg") || res.output.endsWith(".geojson"))) {
-      state.checkedPaths.add(res.output);
-      if (res.geojson) state.geojsonCache.set(res.output, res.geojson);
-      await syncMapLayers();
-    }
-    setStatus(`${label} 完成`);
-  } catch (err) {
-    $("toolboxLog").textContent = `✕ ${label} 失败: ${err.message}`;
   }
 }
 
@@ -497,7 +631,6 @@ async function loadConfigUI() {
     const cfg = await api("/api/config");
     state.config = cfg;
 
-    // 同步输入框下方的快捷模型切换下拉框
     $("quickModelSelect").innerHTML = cfg.providers
       .map(
         (p) =>
@@ -523,8 +656,7 @@ async function loadConfigUI() {
       card.addEventListener("click", async () => {
         const pid = card.getAttribute("data-id");
         const found = cfg.providers.find((x) => x.id === pid);
-        if (!found) return;
-        await activateProvider(found);
+        if (found) await activateProvider(found);
       });
     });
 
@@ -548,7 +680,6 @@ async function activateProvider(found) {
   await loadConfigUI();
 }
 
-// 真正的 SSE 流式对话 + Markdown 渲染 + 思考折叠 + 推理速度 + 权限许可卡片
 async function sendChatStream() {
   const text = $("chatInput").value.trim();
   if (!text) return;
@@ -581,7 +712,7 @@ async function sendChatStream() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         messages: state.chatHistory,
-        workspace_context: state.workspace,
+        workspace_context: { ...(state.workspace || {}), produced_items: state.producedItems },
         auto_approve: $("chkAutoApprove").checked,
       }),
     });
@@ -649,6 +780,10 @@ async function sendChatStream() {
             metricsBar.textContent = `${m.model} · 首字 ${m.ttft_ms ?? "-"}ms · ${m.tokens_per_sec ?? "-"} tok/s · ${m.elapsed_s ?? "-"}s`;
           }
           const fx = data.side_effects || {};
+          if (fx.produced_layers?.length) {
+            fx.produced_layers.forEach((p) => registerProducedLayer(p));
+            await syncMapLayers();
+          }
           if (fx.map_patch) {
             if (fx.map_patch.title) $("mapTitle").value = fx.map_patch.title;
             if (fx.map_patch.preset_id) $("mapPreset").value = fx.map_patch.preset_id;
@@ -695,30 +830,37 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("layerFilterInput").addEventListener("input", renderLayerTree);
 
+  $("qgisSearchInput").addEventListener("input", (e) => loadQgisAlgorithms(e.target.value));
+  $("btnRunQgisAlg").addEventListener("click", runCurrentQgisAlgorithm);
+
   $("basemapSelect").addEventListener("change", (e) => applyBasemap(e.target.value));
   $("btnFitBounds").addEventListener("click", fitMapToLoadedLayers);
   $("btnGoPub").addEventListener("click", renderPublicationMap);
   $("btnRenderPub").addEventListener("click", renderPublicationMap);
+  $("btnOpenPubDir").addEventListener("click", () => {
+    if (state.lastPubPdf) api("/api/system/open-folder", { method: "POST", body: JSON.stringify({ path: state.lastPubPdf }) });
+  });
 
-  $("btnFetchOsm").addEventListener("click", () => {
+  $("btnFetchOsm").addEventListener("click", async () => {
     if (!state.map) return;
     const b = state.map.getBounds();
-    runToolboxAction("/api/toolbox/osm", { bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], category: $("osmCategory").value }, "拉取 OSM 数据");
+    $("toolboxLog").textContent = "正在拉取 OSM 数据...";
+    try {
+      const res = await api("/api/toolbox/osm", {
+        method: "POST",
+        body: JSON.stringify({ bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], category: $("osmCategory").value }),
+      });
+      if (res.output) {
+        if (res.geojson) state.geojsonCache.set(res.output, res.geojson);
+        registerProducedLayer(res.output, `OSM_${res.category}`);
+        await syncMapLayers();
+      }
+      $("toolboxLog").textContent = `✓ 拉取完成 (${res.feature_count} 个要素): ${res.output}`;
+    } catch (err) {
+      $("toolboxLog").textContent = `✕ 拉取失败: ${err.message}`;
+    }
   });
-  $("btnToolReproj").addEventListener("click", () =>
-    runToolboxAction("/api/toolbox/reproject", { input_path: $("toolReprojInput").value, target_epsg: $("toolReprojEpsg").value.trim() }, "重投影")
-  );
-  $("btnToolBuffer").addEventListener("click", () =>
-    runToolboxAction("/api/toolbox/buffer", { input_path: $("toolBufInput").value, distance_m: Number($("toolBufDist").value) || 500 }, "缓冲区分析")
-  );
-  $("btnToolClip").addEventListener("click", () =>
-    runToolboxAction("/api/toolbox/clip", { input_path: $("toolClipInput").value, clip_mask_path: $("toolClipMask").value }, "空间裁剪")
-  );
-  $("btnToolDem").addEventListener("click", () =>
-    runToolboxAction("/api/toolbox/dem", { dem_path: $("toolDemInput").value, mode: $("toolDemMode").value }, "DEM 地形分析")
-  );
 
-  // 输入框下方直接切换模型或跳转 API 导入中心
   $("quickModelSelect").addEventListener("change", async (e) => {
     const found = state.config?.providers?.find((x) => x.id === e.target.value);
     if (found) await activateProvider(found);

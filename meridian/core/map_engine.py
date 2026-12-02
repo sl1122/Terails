@@ -21,6 +21,7 @@ import pandas as pd
 from ..config import STATE_DIR, load_config
 from .capabilities import detect_toolchain
 from .proc import run_silent
+from .workspace import split_layer_spec
 
 
 JOURNAL_PRESETS: dict[str, dict[str, Any]] = {
@@ -109,8 +110,9 @@ class MapLayerSpec:
     color: str = ""
     marker: str = "o"
     size: float = 24.0
-    alpha: float = 0.88
+    alpha: float = 0.85
     visible: bool = True
+    label_field: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -143,37 +145,31 @@ def get_map_catalog() -> dict[str, Any]:
     }
 
 
-def _to_cached_geojson(src_path: Path, ogr2ogr: str) -> Path:
+def _to_cached_geojson(spec_path: str, ogr2ogr: str) -> Path:
+    src_path, gdb_layer = split_layer_spec(spec_path)
     cache_dir = STATE_DIR / "geojson_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    sig = hashlib.md5(f"{src_path.resolve()}|{src_path.stat().st_mtime_ns}".encode("utf-8")).hexdigest()[:12]
+    sig = hashlib.md5(f"{src_path.resolve()}|{gdb_layer or ''}|{src_path.stat().st_mtime_ns}".encode("utf-8")).hexdigest()[:12]
     dst = cache_dir / f"{src_path.stem}_{sig}.geojson"
     if not dst.exists():
-        res = run_silent([ogr2ogr, "-f", "GeoJSON", str(dst), str(src_path)], timeout=45)
+        cmd = [ogr2ogr, "-f", "GeoJSON", str(dst), str(src_path)]
+        if gdb_layer:
+            cmd.append(gdb_layer)
+        res = run_silent(cmd, timeout=45)
         if res.returncode != 0 or not dst.exists():
             raise RuntimeError(f"ogr2ogr 转换 {src_path.name} 失败: {res.stderr}")
     return dst
 
 
-def _nice_scale_length(span_m: float) -> tuple[float, str]:
-    """按地图真实跨度自动计算整洁的整数比例尺长度（如 1/2/5/10/20/50 km 或 500 m）。"""
-    target = max(span_m * 0.22, 100.0)
-    exp = 10 ** math.floor(math.log10(target))
-    norm = target / exp
-    if norm < 1.5:
-        val = 1 * exp
-    elif norm < 3.5:
-        val = 2 * exp
-    elif norm < 7.5:
-        val = 5 * exp
-    else:
-        val = 10 * exp
-    if val >= 1000:
-        half = val / 2
-        if half >= 1000 and half % 1000 == 0:
-            return val, f"{int(val // 1000)} km"
-        return val, f"{val / 1000:.1f} km"
-    return val, f"{int(val)} m"
+def _nice_scale_length(span_m: float) -> tuple[float, str, str]:
+    """按地图真实跨度严格计算偶数整刻度比例尺（如 0-1-2 km、0-2-4 km、0-5-10 km），绝不出现 0-2-5 km 错误。"""
+    target = max(span_m * 0.22, 200.0)
+    nice_meters = [200, 400, 1000, 2000, 4000, 10000, 20000, 40000, 100000, 200000]
+    val = min(nice_meters, key=lambda x: abs(x - target))
+    half = val // 2
+    if val >= 2000:
+        return float(val), f"{half // 1000}", f"{val // 1000} km"
+    return float(val), f"{half}", f"{val} m"
 
 
 def _write_native_aprx_script(spec: MapRenderSpec, out_dir: Path) -> Path:
@@ -240,7 +236,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     bins = detect_toolchain(fast=True)["binaries"]
     ogr2ogr = bins.get("ogr2ogr")
 
-    visible_layers = [l for l in spec.layers if l.visible and Path(l.path).exists()]
+    visible_layers = [l for l in spec.layers if l.visible and split_layer_spec(l.path)[0].exists()]
     if not visible_layers:
         raise ValueError("请先在左侧资源树中勾选至少一个真实矢量或点位图层。")
 
@@ -250,7 +246,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     w_in = preset["width_mm"] / 25.4
     h_in = preset["height_mm"] / 25.4
     fig = plt.figure(figsize=(w_in, h_in), dpi=220, facecolor="#FFFFFF")
-    ax_w = 0.68 if spec.show_legend else 0.84
+    ax_w = 0.63 if spec.show_legend else 0.84
     ax = fig.add_axes([0.10, 0.12, ax_w, 0.75])
     ax.set_facecolor("#FAF9F5")
 
@@ -258,11 +254,12 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     poly_count = 0
     point_count = 0
     rendered_names: list[str] = []
+    # 多专题面自动循环学术对比色，避免所有专题面糊成同一种颜色
+    accent_cycle = [pal["polygon_accent"], "#E07A5F", "#5B8FB9", "#D4A373", "#8E7DBE"]
 
-    # 分类加载图层，保证面在底层、线在中层、点在顶层
     parsed_layers: list[tuple[int, MapLayerSpec, str, Any]] = []
     for lyr in visible_layers:
-        p = Path(lyr.path)
+        p, gdb_layer = split_layer_spec(lyr.path)
         ext = p.suffix.lower()
         if ext in {".csv", ".xlsx", ".xls"}:
             df = pd.read_csv(p) if ext == ".csv" else pd.read_excel(p)
@@ -272,15 +269,14 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                 continue
             pts = df[[x_cands[0], y_cands[0]]].dropna().values.astype(float)
             parsed_layers.append((3, lyr, "PointTable", (pts, df)))
-        elif ext in {".shp", ".gpkg", ".geojson", ".kml"}:
-            gj_path = p if ext == ".geojson" else _to_cached_geojson(p, ogr2ogr or "ogr2ogr")
+        elif ext in {".shp", ".gpkg", ".geojson", ".kml", ".gdb"}:
+            gj_path = p if (ext == ".geojson" and not gdb_layer) else _to_cached_geojson(lyr.path, ogr2ogr or "ogr2ogr")
             gj = json.loads(gj_path.read_text(encoding="utf-8", errors="replace"))
             feats = gj.get("features") or []
             if not feats:
                 continue
             gtype = (feats[0].get("geometry") or {}).get("type", "")
             if "Polygon" in gtype:
-                # 要素数少的行政底图排最底（0），要素数多的专题面排其上（1）
                 z_rank = 0 if len(feats) <= 10 else 1
                 parsed_layers.append((z_rank, lyr, "Polygon", feats))
             elif "Line" in gtype:
@@ -295,27 +291,46 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     parsed_layers.sort(key=lambda x: x[0])
 
     for z_idx, (rank, lyr, kind, data) in enumerate(parsed_layers, start=1):
-        label = lyr.label.strip() or Path(lyr.path).stem
-        rendered_names.append(label)
+        p_obj, gdb_lyr = split_layer_spec(lyr.path)
+        raw_name = lyr.label.strip() or (gdb_lyr or p_obj.stem)
+        short_label = raw_name if len(raw_name) <= 16 else f"{raw_name[:15]}…"
+        rendered_names.append(raw_name)
 
         if kind == "Polygon":
             patches = []
+            label_anchors = []
             for feat in data:
                 geom = feat.get("geometry")
                 if not geom:
                     continue
                 polys = [geom["coordinates"]] if geom["type"] == "Polygon" else geom["coordinates"]
+                all_pts = []
                 for poly in polys:
                     if poly and len(poly[0]) >= 3:
-                        patches.append(MplPolygon(np.array(poly[0])[:, :2], closed=True))
+                        arr = np.array(poly[0])[:, :2]
+                        patches.append(MplPolygon(arr, closed=True))
+                        all_pts.append(arr)
+                if lyr.label_field and all_pts:
+                    val = (feat.get("properties") or {}).get(lyr.label_field)
+                    if val:
+                        cat = np.vstack(all_pts)
+                        label_anchors.append((float(cat[:, 0].mean()), float(cat[:, 1].mean()), str(val)))
             if not patches:
                 continue
             is_base = (poly_count == 0 and rank == 0)
-            face = lyr.color or (pal["polygon_base"] if is_base else pal["polygon_accent"])
-            edge = "#4A5568" if is_base else pal["polygon_edge"]
+            face = lyr.color or (pal["polygon_base"] if is_base else accent_cycle[(poly_count - (1 if poly_count > 0 else 0)) % len(accent_cycle)])
+            edge = "#4A5568" if is_base else "#2D3748"
             lw = 0.85 if is_base else 0.5
-            ax.add_collection(PatchCollection(patches, facecolor=face, edgecolor=edge, linewidths=lw, alpha=lyr.alpha, zorder=z_idx))
-            legend_handles.append(Patch(facecolor=face, edgecolor=edge, linewidth=0.7, label=f"{label} ({len(data)})"))
+            alpha_val = 0.92 if is_base else (min(lyr.alpha, 0.55) if poly_count >= 2 else lyr.alpha)
+            ax.add_collection(PatchCollection(patches, facecolor=face, edgecolor=edge, linewidths=lw, alpha=alpha_val, zorder=z_idx))
+            for lx, ly, ltxt in label_anchors[:25]:
+                ax.text(
+                    lx, ly, ltxt, fontsize=preset["label_pt"] + 1.0, fontweight="bold", color="#1E3A5F",
+                    ha="center", va="center",
+                    bbox=dict(boxstyle="round,pad=0.15", facecolor="#FAF9F5", edgecolor="none", alpha=0.72),
+                    zorder=z_idx + 12,
+                )
+            legend_handles.append(Patch(facecolor=face, edgecolor=edge, linewidth=0.7, alpha=alpha_val, label=f"{short_label} ({len(data)})"))
             poly_count += 1
 
         elif kind == "Line":
@@ -333,7 +348,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                 continue
             color = lyr.color or pal["line"]
             ax.add_collection(LineCollection(lines, colors=color, linewidths=0.45, alpha=lyr.alpha, zorder=z_idx + 1))
-            legend_handles.append(Line2D([0], [0], color=color, lw=1.1, label=f"{label} ({len(data)})"))
+            legend_handles.append(Line2D([0], [0], color=color, lw=1.1, label=f"{short_label} ({len(data)})"))
 
         elif kind == "Point":
             coords = []
@@ -354,7 +369,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             sz = lyr.size if lyr.size else (16 if point_count == 0 else 70)
             ax.scatter(arr[:, 0], arr[:, 1], s=sz, marker=mk, facecolor=color, edgecolor="#FFFFFF", linewidths=0.5, alpha=lyr.alpha, zorder=z_idx + 3)
             legend_handles.append(
-                Line2D([0], [0], marker=mk, color="w", markerfacecolor=color, markeredgecolor="#FFFFFF", markersize=6.5, label=f"{label} ({len(arr)})")
+                Line2D([0], [0], marker=mk, color="w", markerfacecolor=color, markeredgecolor="#FFFFFF", markersize=6.5, label=f"{short_label} ({len(arr)})")
             )
             point_count += 1
 
@@ -373,7 +388,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                         zorder=z_idx + 6,
                     )
             legend_handles.append(
-                Line2D([0], [0], marker=mk, color="w", markerfacecolor=color, markeredgecolor="#FFFFFF", markersize=7.5, label=f"{label} ({len(pts)})")
+                Line2D([0], [0], marker=mk, color="w", markerfacecolor=color, markeredgecolor="#FFFFFF", markersize=7.5, label=f"{short_label} ({len(pts)})")
             )
             point_count += 1
 
@@ -410,13 +425,12 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         )
 
     if spec.show_scalebar and not is_deg:
-        total_len, unit_label = _nice_scale_length(xmax - xmin)
+        total_len, mid_lbl, unit_label = _nice_scale_length(xmax - xmin)
         bx = xmin
         by = ymin - dy * 0.15
         half = total_len / 2.0
         ax.plot([bx, bx + half], [by, by], color="#1E293B", lw=2.2, zorder=20)
         ax.plot([bx + half, bx + total_len], [by, by], color="#94A3B8", lw=2.2, zorder=20)
-        mid_lbl = f"{int(half // 1000)}" if total_len >= 2000 else f"{int(half)}"
         for off, txt in [(0, "0"), (half, mid_lbl), (total_len, unit_label)]:
             ax.plot([bx + off, bx + off], [by - dy * 0.12, by + dy * 0.12], color="#1E293B", lw=0.7, zorder=20)
             ax.text(bx + off, by + dy * 0.28, txt, ha="center", fontsize=preset["label_pt"], color="#1E293B", zorder=20)
@@ -426,7 +440,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         fig.text(0.10, 0.892, spec.subtitle, fontsize=preset["label_pt"], color="#4B5563")
 
     if spec.show_legend and legend_handles:
-        lax = fig.add_axes([0.795, 0.18, 0.19, 0.69])
+        lax = fig.add_axes([0.745, 0.18, 0.24, 0.69])
         lax.axis("off")
         lax.legend(
             handles=legend_handles,
@@ -434,10 +448,10 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             frameon=True,
             facecolor="#FAF9F5",
             edgecolor="#E2DFD7",
-            fontsize=preset["label_pt"],
+            fontsize=preset["label_pt"] - 0.3,
             title="图例 / Legend",
-            title_fontsize=preset["label_pt"] + 0.6,
-            labelspacing=0.8,
+            title_fontsize=preset["label_pt"] + 0.4,
+            labelspacing=0.78,
         )
 
     out_png = out_dir / "meridian_live_map.png"

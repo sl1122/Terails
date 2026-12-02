@@ -26,6 +26,12 @@ from .core.copilot import (
     stream_chat_with_copilot,
 )
 from .core.map_engine import MapLayerSpec, MapRenderSpec, get_map_catalog, render_real_map
+from .core.qgis_bridge import (
+    describe_qgis_algorithm,
+    load_processing_history,
+    run_qgis_algorithm,
+    search_qgis_algorithms,
+)
 from .core.toolbox import (
     fetch_osm_features,
     layer_to_wgs84_geojson,
@@ -65,8 +71,14 @@ class LayerPayload(BaseModel):
     color: str = ""
     marker: str = "o"
     size: float = 24.0
-    alpha: float = 0.88
+    alpha: float = 0.85
     visible: bool = True
+    label_field: str = ""
+
+
+class QgisRunRequest(BaseModel):
+    alg_id: str = Field(..., min_length=1)
+    params: dict[str, Any] = Field(default_factory=dict)
 
 
 class RenderMapRequest(BaseModel):
@@ -294,6 +306,51 @@ async def api_tool_osm(req: OsmFetchRequest) -> dict[str, Any]:
         return await asyncio.to_thread(fetch_osm_features, req.bbox, req.category)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/qgis/algorithms")
+async def api_qgis_algorithms(q: str = "", provider: str = "", limit: int = 35) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(search_qgis_algorithms, q, provider, limit)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/qgis/describe/{alg_id:path}")
+async def api_qgis_describe(alg_id: str) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(describe_qgis_algorithm, alg_id)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/qgis/run")
+async def api_qgis_run(req: QgisRunRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(run_qgis_algorithm, req.alg_id, req.params)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/qgis/history")
+async def api_qgis_history(limit: int = 30) -> dict[str, Any]:
+    items = await asyncio.to_thread(load_processing_history, limit)
+    return {"ok": True, "items": items}
+
+
+@app.post("/api/system/open-folder")
+async def api_open_folder(req: PathRequest) -> dict[str, Any]:
+    import os
+
+    target = Path(req.path)
+    folder = target if target.is_dir() else target.parent
+    if not folder.exists():
+        raise HTTPException(status_code=404, detail="目录不存在")
+    try:
+        os.startfile(str(folder))  # type: ignore[attr-defined]
+        return {"ok": True, "opened": str(folder)}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @app.post("/api/copilot/chat")
