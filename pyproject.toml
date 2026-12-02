@@ -3,32 +3,33 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "gis-advisor-v2"
-version = "0.2.0"
-description = "Local-First GIS Scientific Analysis, Provenance-Tracked Memory, and Native Cartography Workbench."
+name = "meridian-gis"
+version = "1.0.0"
+description = "Desktop GIS studio for spatial analysis, scientific cartography, and AI-assisted workflows."
 requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
     "pydantic>=2.9.0",
+    "pywebview>=5.0.0",
     "pandas>=2.2.0",
     "numpy>=1.26.0",
     "matplotlib>=3.8.0",
-    "pdfplumber>=0.11.0",
+    "openpyxl>=3.1.0",
+    "httpx>=0.27.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
-    "httpx>=0.27.0",
 ]
 
 [project.scripts]
-gis-advisor = "gis_advisor.cli:main"
+meridian = "meridian.desktop:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["gis_advisor*"]
+include = ["meridian*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

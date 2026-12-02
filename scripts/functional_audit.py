@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-PKG_DIR = ROOT / "gis_advisor"
+PKG_DIR = ROOT / "meridian"
 WEB_DIR = PKG_DIR / "web"
 
 HARDCODED_PATH_RE = re.compile(

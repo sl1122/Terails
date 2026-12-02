@@ -1,0 +1,9 @@
+{
+  "last_workspace": "C:\\Users\\SL\\AppData\\Local\\Temp\\pytest-of-SL\\pytest-3\\test_workspace_scan_filters_si0",
+  "knowledge_dirs": [],
+  "output_root": "D:\\桌面\\AutoGIS工作文档\\gis-advisor-v2\\outputs",
+  "theme": "dark",
+  "llm_base_url": "https://api.deepseek.com/v1",
+  "llm_model": "deepseek-chat",
+  "llm_api_key": ""
+}
