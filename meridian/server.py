@@ -9,20 +9,44 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import load_config, save_config
+from .config import (
+    import_providers_from_env,
+    import_providers_from_text,
+    load_config,
+    save_config,
+    upsert_provider,
+)
 from .core.capabilities import detect_toolchain
 from .core.copilot import _run_python_sandbox, chat_with_copilot
 from .core.map_engine import MapLayerSpec, MapRenderSpec, get_map_catalog, render_real_map
+from .core.toolbox import (
+    fetch_osm_features,
+    layer_to_wgs84_geojson,
+    run_buffer,
+    run_clip,
+    run_dem_terrain,
+    run_reproject,
+    test_provider_connection,
+)
 from .core.workspace import read_attribute_table, scan_workspace
 
 
-WEB_DIR = Path(__file__).resolve().parent / "web"
+import sys
 
-app = FastAPI(title="Meridian", version="1.0.0")
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    WEB_DIR = Path(sys._MEIPASS) / "meridian" / "web"
+else:
+    WEB_DIR = Path(__file__).resolve().parent / "web"
+
+app = FastAPI(title="Meridian", version="1.1.0")
 
 
 class ScanRequest(BaseModel):
     folder: str = Field(..., min_length=1)
+
+
+class PathRequest(BaseModel):
+    path: str = Field(..., min_length=1)
 
 
 class TableRequest(BaseModel):
@@ -50,7 +74,51 @@ class RenderMapRequest(BaseModel):
     show_north_arrow: bool = True
     show_scalebar: bool = True
     show_legend: bool = True
-    export_dpi: int = Field(default=300, ge=150, le=600)
+    export_dpi: int = Field(default=600, ge=150, le=600)
+
+
+class ProviderUpsertRequest(BaseModel):
+    id: str = Field(..., min_length=1)
+    name: str = ""
+    base_url: str = ""
+    model: str = ""
+    api_key: str = ""
+    activate: bool = True
+
+
+class ProviderImportTextRequest(BaseModel):
+    raw_text: str = Field(..., min_length=1)
+
+
+class ProviderTestRequest(BaseModel):
+    base_url: str
+    api_key: str = ""
+    provider_id: str = ""
+
+
+class ReprojectRequest(BaseModel):
+    input_path: str
+    target_epsg: str = "EPSG:4547"
+
+
+class BufferRequest(BaseModel):
+    input_path: str
+    distance_m: float = Field(default=500.0, gt=0)
+
+
+class ClipRequest(BaseModel):
+    input_path: str
+    clip_mask_path: str
+
+
+class DemTerrainRequest(BaseModel):
+    dem_path: str
+    mode: str = "slope"
+
+
+class OsmFetchRequest(BaseModel):
+    bbox: list[float]
+    category: str = "parks"
 
 
 class ChatRequest(BaseModel):
@@ -62,17 +130,9 @@ class ScriptRunRequest(BaseModel):
     code: str = Field(..., min_length=1)
 
 
-class ConfigUpdateRequest(BaseModel):
-    last_workspace: str | None = None
-    theme: str | None = None
-    llm_base_url: str | None = None
-    llm_model: str | None = None
-    llm_api_key: str | None = None
-
-
 @app.get("/api/health")
 async def api_health() -> dict[str, Any]:
-    return {"ok": True, "app": "Meridian", "version": "1.0.0"}
+    return {"ok": True, "app": "Meridian", "version": "1.1.0"}
 
 
 @app.get("/api/toolchain")
@@ -85,21 +145,33 @@ async def api_get_config() -> dict[str, Any]:
     return load_config().to_public_dict()
 
 
-@app.post("/api/config")
-async def api_set_config(req: ConfigUpdateRequest) -> dict[str, Any]:
-    cfg = load_config()
-    if req.last_workspace is not None:
-        cfg.last_workspace = req.last_workspace
-    if req.theme is not None:
-        cfg.theme = req.theme
-    if req.llm_base_url is not None and req.llm_base_url.strip():
-        cfg.llm_base_url = req.llm_base_url.strip()
-    if req.llm_model is not None and req.llm_model.strip():
-        cfg.llm_model = req.llm_model.strip()
-    if req.llm_api_key is not None and req.llm_api_key.strip():
-        cfg.llm_api_key = req.llm_api_key.strip()
-    save_config(cfg)
+@app.post("/api/providers/upsert")
+async def api_upsert_provider(req: ProviderUpsertRequest) -> dict[str, Any]:
+    cfg = upsert_provider(req.id, req.name, req.base_url, req.model, req.api_key, req.activate)
     return cfg.to_public_dict()
+
+
+@app.post("/api/providers/import-env")
+async def api_import_env() -> dict[str, Any]:
+    return await asyncio.to_thread(import_providers_from_env)
+
+
+@app.post("/api/providers/import-text")
+async def api_import_text(req: ProviderImportTextRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(import_providers_from_text, req.raw_text)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/providers/test")
+async def api_test_provider(req: ProviderTestRequest) -> dict[str, Any]:
+    key = req.api_key.strip()
+    if not key and req.provider_id:
+        cfg = load_config()
+        cfg.active_provider_id = req.provider_id
+        key = cfg.effective_api_key()
+    return await asyncio.to_thread(test_provider_connection, req.base_url, key)
 
 
 @app.post("/api/workspace/scan")
@@ -118,6 +190,14 @@ async def api_scan_workspace(req: ScanRequest) -> dict[str, Any]:
 async def api_read_table(req: TableRequest) -> dict[str, Any]:
     try:
         return await asyncio.to_thread(read_attribute_table, req.path, req.limit)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/map/geojson")
+async def api_layer_geojson(req: PathRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(layer_to_wgs84_geojson, req.path)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -158,6 +238,46 @@ async def api_map_preview(filename: str) -> FileResponse:
     if not target.exists():
         raise HTTPException(status_code=404, detail="地图预览不存在")
     return FileResponse(target, media_type="image/png")
+
+
+@app.post("/api/toolbox/reproject")
+async def api_tool_reproject(req: ReprojectRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(run_reproject, req.input_path, req.target_epsg)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/toolbox/buffer")
+async def api_tool_buffer(req: BufferRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(run_buffer, req.input_path, req.distance_m)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/toolbox/clip")
+async def api_tool_clip(req: ClipRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(run_clip, req.input_path, req.clip_mask_path)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/toolbox/dem")
+async def api_tool_dem(req: DemTerrainRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(run_dem_terrain, req.dem_path, req.mode)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/toolbox/osm")
+async def api_tool_osm(req: OsmFetchRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(fetch_osm_features, req.bbox, req.category)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/copilot/chat")

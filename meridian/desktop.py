@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import argparse
-import os
+import ctypes
+import platform
 import socket
 import sys
 import threading
@@ -13,7 +14,7 @@ from .config import STATE_DIR
 
 
 def _ensure_std_streams() -> None:
-    """pythonw 无控制台时 stdout/stderr 为 None，重定向到本地日志文件防止 uvicorn 崩溃。"""
+    """pythonw / windowed exe 无控制台时 stdout/stderr 为 None，重定向到本地日志文件防止 uvicorn 崩溃。"""
     if sys.stdout is None or sys.stderr is None:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         log_file = open(STATE_DIR / "desktop.log", "a", encoding="utf-8")
@@ -21,6 +22,28 @@ def _ensure_std_streams() -> None:
             sys.stdout = log_file
         if sys.stderr is None:
             sys.stderr = log_file
+
+
+def _apply_windows_dark_titlebar(window_title: str = "Meridian") -> None:
+    """调用 Windows 10/11 DWM API 开启原生深色标题栏，消除白边割裂感。"""
+    if platform.system() != "Windows":
+        return
+    try:
+        user32 = ctypes.windll.user32
+        dwmapi = ctypes.windll.dwmapi
+        for _ in range(25):
+            hwnd = user32.FindWindowW(None, window_title)
+            if hwnd:
+                dark = ctypes.c_int(1)
+                # 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 & Win10 20H1+)
+                dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+                # 35 = DWMWA_CAPTION_COLOR -> #111113 (BGR: 0x00131111)
+                cap_color = ctypes.c_int(0x00131111)
+                dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(cap_color), ctypes.sizeof(cap_color))
+                return
+            time.sleep(0.15)
+    except Exception:
+        pass
 
 
 def _find_free_port(preferred: int = 8766) -> int:
@@ -98,13 +121,14 @@ def main(argv: list[str] | None = None) -> int:
     win = webview.create_window(
         title="Meridian",
         url=url,
-        width=1440,
-        height=900,
-        min_size=(1080, 680),
+        width=1460,
+        height=920,
+        min_size=(1100, 680),
         js_api=bridge,
-        background_color="#0d1016",
+        background_color="#09090b",
     )
     bridge.attach(win)
+    threading.Thread(target=_apply_windows_dark_titlebar, args=("Meridian",), daemon=True).start()
     webview.start(debug=False)
     return 0
 

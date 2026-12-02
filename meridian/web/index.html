@@ -11,195 +11,279 @@
       } catch (_) {}
     </script>
     <title>Meridian</title>
+    <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <header class="titlebar">
-      <div class="titlebar-left">
-        <svg class="brand-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8">
+    <header class="topbar">
+      <div class="topbar-left">
+        <svg class="logo-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6">
           <circle cx="12" cy="12" r="9" />
           <ellipse cx="12" cy="12" rx="4" ry="9" />
           <line x1="3" y1="12" x2="21" y2="12" />
         </svg>
-        <span class="brand-name">Meridian</span>
+        <span class="logo-text">Meridian</span>
+        <span class="divider-v"></span>
+        <span id="workspaceBadge" class="workspace-crumb">未打开项目</span>
       </div>
-      <div class="titlebar-center">
-        <span id="workspaceBadge" class="path-pill">未打开项目文件夹</span>
+
+      <div class="topbar-tabs">
+        <button id="tabInteractive" class="top-tab active">交互地图</button>
+        <button id="tabPublication" class="top-tab">出版布局</button>
+        <button id="tabTable" class="top-tab">属性表</button>
+        <button id="tabScript" class="top-tab">脚本终端</button>
       </div>
-      <div class="titlebar-right">
-        <span id="apiPill" class="status-pill">API 未配置</span>
-        <button id="btnTheme" class="icon-btn" title="切换深浅主题">◐</button>
+
+      <div class="topbar-right">
+        <button id="btnToggleCopilot" class="btn-outline" title="展开/收起 AI 辅助栏">AI 辅助</button>
+        <button id="btnTheme" class="btn-icon" title="切换浅色 / 深色">◐</button>
       </div>
     </header>
 
-    <div class="ide-shell">
-      <!-- 最左 Activity Bar -->
-      <aside class="activity-bar">
-        <button id="actExplorer" class="act-btn active" title="项目资源与图层">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7">
-            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    <div id="shellGrid" class="shell-grid copilot-collapsed">
+      <!-- Activity Rail -->
+      <aside class="rail">
+        <button id="actExplorer" class="rail-btn active" title="图层与文件">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M12 2 2 7l10 5 10-5-10-5Z" />
+            <path d="m2 17 10 5 10-5" />
+            <path d="m2 12 10 5 10-5" />
           </svg>
         </button>
-        <button id="actMapOpts" class="act-btn" title="制图参数">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7">
-            <polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21" />
-            <line x1="9" y1="3" x2="9" y2="18" />
-            <line x1="15" y1="6" x2="15" y2="21" />
+        <button id="actToolbox" class="rail-btn" title="确定性空间工具箱（无需大模型）">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" />
           </svg>
         </button>
-        <div class="act-spacer"></div>
-        <button id="actSettings" class="act-btn" title="模型 API 设置">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7">
+        <button id="actCarto" class="rail-btn" title="科研出版出图参数">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M3 9h18M9 21V9" />
+          </svg>
+        </button>
+        <div class="rail-spacer"></div>
+        <button id="actSettings" class="rail-btn" title="多模型 API 与导入">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6">
             <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
           </svg>
         </button>
       </aside>
 
-      <!-- 左侧边栏：资源树 / 制图参数 / API设置 -->
-      <aside class="sidebar">
-        <!-- 面板 1：项目资源树 -->
-        <div id="sideExplorer" class="side-pane active">
-          <div class="pane-header">
-            <span>资源管理器</span>
-            <button id="btnOpenFolder" class="btn-accent-sm">打开文件夹</button>
+      <!-- Left Inspector -->
+      <aside class="inspector">
+        <!-- 1. 图层与文件 -->
+        <div id="paneExplorer" class="pane active">
+          <div class="pane-head">
+            <span>图层与文件</span>
+            <button id="btnOpenFolder" class="btn-primary-xs">打开文件夹</button>
           </div>
-          <div class="folder-input-row">
-            <input id="folderPathInput" type="text" placeholder="或输入本地目录回车加载..." />
+          <div class="pad-sm">
+            <input id="folderInput" type="text" placeholder="输入目录路径并回车..." />
           </div>
-          <div id="layerTree" class="layer-tree">
-            <div class="empty-hint">点击「打开文件夹」加载本地矢量、栅格或点位表。勾选图层即可直接渲染至中央画布。</div>
+          <div id="layerTree" class="tree-scroll">
+            <div class="empty-tip">打开本地 GIS 目录，勾选矢量或点位表即实时叠加至交互地图与出版画布。</div>
           </div>
         </div>
 
-        <!-- 面板 2：科研制图参数 -->
-        <div id="sideMapOpts" class="side-pane" hidden>
-          <div class="pane-header">
-            <span>制图参数</span>
-            <button id="btnRenderSide" class="btn-accent-sm">应用重绘</button>
+        <!-- 2. 空间工具箱（本地 + 联网公共服务，不依赖大模型） -->
+        <div id="paneToolbox" class="pane" hidden>
+          <div class="pane-head"><span>空间工具箱</span></div>
+          <div class="scroll-stack">
+            <div class="tool-group">
+              <div class="group-title">在线开放地理数据（OSM Overpass）</div>
+              <div class="row-gap">
+                <select id="osmCategory">
+                  <option value="parks">公园绿地 (Parks)</option>
+                  <option value="roads">城市路网 (Roads)</option>
+                  <option value="water">水系水体 (Water)</option>
+                  <option value="buildings">建筑轮廓 (Buildings)</option>
+                </select>
+                <button id="btnFetchOsm" class="btn-outline">按当前视口拉取</button>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <div class="group-title">坐标系重投影 (GDAL/OGR)</div>
+              <select id="toolReprojInput"></select>
+              <div class="row-gap">
+                <input id="toolReprojEpsg" type="text" value="EPSG:4547" placeholder="如 EPSG:4547" />
+                <button id="btnToolReproj" class="btn-outline">执行</button>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <div class="group-title">矢量缓冲区 (Buffer)</div>
+              <select id="toolBufInput"></select>
+              <div class="row-gap">
+                <input id="toolBufDist" type="number" value="500" placeholder="缓冲距离 (m)" />
+                <button id="btnToolBuffer" class="btn-outline">执行</button>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <div class="group-title">按边界裁剪 (Clip / Mask)</div>
+              <select id="toolClipInput"></select>
+              <select id="toolClipMask"></select>
+              <button id="btnToolClip" class="btn-outline full">执行空间裁剪</button>
+            </div>
+
+            <div class="tool-group">
+              <div class="group-title">DEM 地形分析 (gdaldem)</div>
+              <select id="toolDemInput"></select>
+              <div class="row-gap">
+                <select id="toolDemMode">
+                  <option value="slope">坡度 (Slope)</option>
+                  <option value="aspect">坡向 (Aspect)</option>
+                  <option value="hillshade">山体阴影 (Hillshade)</option>
+                </select>
+                <button id="btnToolDem" class="btn-outline">执行</button>
+              </div>
+            </div>
+
+            <div id="toolboxLog" class="mono-log">工具箱就绪（完全独立于大模型运行）。</div>
           </div>
-          <div class="form-stack">
-            <label>主标题<input id="mapTitle" type="text" value="研究区空间分布专题图" /></label>
-            <label>副标题<input id="mapSubtitle" type="text" placeholder="可选：英文图注或坐标系说明" /></label>
-            <label>出版版面尺寸<select id="mapPreset"></select></label>
-            <label>学术配色方案<select id="mapPalette"></select></label>
-            <label>
+        </div>
+
+        <!-- 3. 科研出版参数 -->
+        <div id="paneCarto" class="pane" hidden>
+          <div class="pane-head">
+            <span>科研出版布局</span>
+            <button id="btnRenderPub" class="btn-primary-xs">生成出版图</button>
+          </div>
+          <div class="scroll-stack">
+            <label class="fld">主标题<input id="mapTitle" type="text" value="研究区空间分布专题图" /></label>
+            <label class="fld">副标题<input id="mapSubtitle" type="text" placeholder="可选：英文图注或 EPSG 说明" /></label>
+            <label class="fld">期刊版面尺寸<select id="mapPreset"></select></label>
+            <label class="fld">学术色板<select id="mapPalette"></select></label>
+            <label class="fld">
               导出分辨率
               <select id="mapDpi">
                 <option value="300">300 DPI</option>
-                <option value="600" selected>600 DPI (出版级)</option>
+                <option value="600" selected>600 DPI (SCI/出版级)</option>
               </select>
             </label>
-            <div class="check-stack">
-              <label class="chk-row"><input id="optGraticule" type="checkbox" checked /> 坐标刻度网</label>
-              <label class="chk-row"><input id="optNorth" type="checkbox" checked /> 指北针</label>
-              <label class="chk-row"><input id="optScale" type="checkbox" checked /> 整数比例尺</label>
-              <label class="chk-row"><input id="optLegend" type="checkbox" checked /> 规范图例</label>
+            <div class="chk-grid">
+              <label><input id="optGraticule" type="checkbox" checked /> 坐标网</label>
+              <label><input id="optNorth" type="checkbox" checked /> 指北针</label>
+              <label><input id="optScale" type="checkbox" checked /> 比例尺</label>
+              <label><input id="optLegend" type="checkbox" checked /> 图例</label>
             </div>
-            <div id="exportPathsBox" class="export-box"></div>
+            <div id="pubOutputPaths" class="mono-log">勾选左侧图层后点击「生成出版图」产出 600 DPI 矢量 PDF 与原生 .aprx 脚本。</div>
           </div>
         </div>
 
-        <!-- 面板 3：模型 API 设置 -->
-        <div id="sideSettings" class="side-pane" hidden>
-          <div class="pane-header">
-            <span>模型与接口配置</span>
+        <!-- 4. 多模型 API 管理与快捷导入 -->
+        <div id="paneSettings" class="pane" hidden>
+          <div class="pane-head">
+            <span>模型 API 中心</span>
+            <button id="btnImportEnv" class="btn-outline-xs" title="自动读取系统环境变量中的 API Key">环境变量导入</button>
           </div>
-          <div class="form-stack">
-            <label>
-              API Base URL (OpenAI 兼容)
-              <input id="cfgBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" />
-            </label>
-            <label>
-              模型名称 (Model)
-              <input id="cfgModel" type="text" placeholder="deepseek-chat" />
-            </label>
-            <label>
-              API Key (仅存本地)
-              <input id="cfgApiKey" type="password" placeholder="sk-..." />
-            </label>
-            <button id="btnSaveConfig" class="btn-primary-full">保存配置</button>
-            <div id="cfgStatus" class="muted-note"></div>
+          <div class="scroll-stack">
+            <div class="group-title">已配置服务商（点击切换激活）</div>
+            <div id="providerList" class="provider-list"></div>
+
+            <div class="tool-group">
+              <div class="group-title">添加 / 编辑服务商</div>
+              <label class="fld">快捷预设<select id="presetProviderSelect"></select></label>
+              <label class="fld">Base URL<input id="cfgBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" /></label>
+              <label class="fld">模型名称<input id="cfgModel" type="text" placeholder="deepseek-chat" /></label>
+              <label class="fld">API Key (仅本地保存)<input id="cfgApiKey" type="password" placeholder="sk-..." /></label>
+              <div class="row-gap">
+                <button id="btnSaveProvider" class="btn-primary-xs" style="flex:1">保存并激活</button>
+                <button id="btnTestProvider" class="btn-outline">测速连通</button>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <div class="group-title">批量导入 API（支持 JSON 或 .env）</div>
+              <textarea id="importApiText" rows="3" placeholder="粘贴 DEEPSEEK_API_KEY=sk-... 或 JSON 数组..."></textarea>
+              <button id="btnImportText" class="btn-outline full">一键解析导入</button>
+            </div>
+
+            <div id="cfgStatus" class="mono-log">未配置 API 时，所有本地与联网 GIS 工具仍可 100% 独立使用。</div>
           </div>
         </div>
       </aside>
 
-      <!-- 中央多标签工作区 -->
-      <main class="main-stage">
-        <div class="editor-tabs">
-          <button id="tabMap" class="ed-tab active">地图画布</button>
-          <button id="tabTable" class="ed-tab">属性表</button>
-          <button id="tabScript" class="ed-tab">脚本与终端</button>
-          <div class="ed-tab-actions">
-            <button id="btnQuickRender" class="btn-subtle-sm">刷新地图</button>
+      <!-- Main Stage -->
+      <main class="stage">
+        <!-- View 1: MapLibre GL JS 交互地图 -->
+        <section id="viewInteractive" class="view active">
+          <div id="maplibreCanvas" class="maplibre-canvas"></div>
+          <div class="floating-dock">
+            <select id="basemapSelect" class="dock-select" title="切换在线学术底图">
+              <option value="carto_dark">Carto Dark Matter</option>
+              <option value="carto_light">Carto Positron (科研浅灰)</option>
+              <option value="esri_sat">Esri 卫星影像</option>
+              <option value="osm">OpenStreetMap</option>
+            </select>
+            <button id="btnFitBounds" class="dock-btn">缩放至图层</button>
+            <button id="btnGoPub" class="dock-btn accent">导出科研图 →</button>
           </div>
-        </div>
+        </section>
 
-        <!-- Tab 1: 真实多图层地图画布 -->
-        <section id="viewMap" class="stage-view active">
-          <div class="map-viewport">
-            <img id="liveMapImg" class="live-map-img" alt="真实图层渲染画布" hidden />
-            <div id="mapEmptyState" class="stage-empty">
-              <div class="empty-title">实时地图画布</div>
-              <p>打开项目文件夹并在左侧勾选 `.shp` / `.geojson` / 点位表，即可在此渲染真实地理数据并一键导出 600 DPI 出版级矢量 PDF 与 `.aprx` 原生脚本。</p>
+        <!-- View 2: 科研出版布局画布 -->
+        <section id="viewPublication" class="view" hidden>
+          <div class="pub-stage">
+            <img id="pubMapImg" class="pub-img" alt="出版级科研地图" hidden />
+            <div id="pubEmpty" class="empty-tip">
+              勾选左侧图层后，点击左侧「科研出版布局 → 生成出版图」或右上角「导出科研图」，即可产出 600 DPI 矢量 PDF 与可编辑 ArcGIS Pro `.aprx` 脚本。
             </div>
           </div>
         </section>
 
-        <!-- Tab 2: 属性表透视 -->
-        <section id="viewTable" class="stage-view" hidden>
-          <div class="table-header-bar">
-            <span id="tableTitle" class="mono-dim">点击左侧任意矢量或表格查看属性表</span>
-          </div>
-          <div id="tableContainer" class="table-scroll">
-            <div class="stage-empty">尚未选中数据表。</div>
+        <!-- View 3: 属性表透视 -->
+        <section id="viewTable" class="view" hidden>
+          <div class="subbar"><span id="tableMeta" class="mono-dim">点击左侧矢量或表格查看属性表</span></div>
+          <div id="tableScroll" class="table-scroll">
+            <div class="empty-tip">尚未选择图层。</div>
           </div>
         </section>
 
-        <!-- Tab 3: Python / ArcPy 脚本与实时终端 -->
-        <section id="viewScript" class="stage-view" hidden>
-          <div class="script-toolbar">
-            <span class="mono-dim">Python 沙箱运行器（60s 超时保护）</span>
-            <button id="btnRunScript" class="btn-accent-sm">运行脚本</button>
+        <!-- View 4: Python 沙箱脚本终端 -->
+        <section id="viewScript" class="view" hidden>
+          <div class="subbar">
+            <span class="mono-dim">Python 沙箱（60s 超时保护）</span>
+            <button id="btnRunScript" class="btn-primary-xs">运行脚本</button>
           </div>
-          <textarea id="scriptEditor" class="script-editor" spellcheck="false" placeholder="# 在此编写或由右侧 AI 生成 Python / 空间分析脚本..."></textarea>
-          <pre id="terminalOut" class="terminal-out">终端就绪。</pre>
+          <textarea id="scriptEditor" class="code-area" spellcheck="false" placeholder="# 编写或执行 Python / ArcPy 空间分析脚本..."></textarea>
+          <pre id="terminalOut" class="term-box">终端就绪。</pre>
         </section>
       </main>
 
-      <!-- 右侧常驻 AI 实时对话面板 -->
-      <aside class="copilot-pane">
-        <div class="pane-header">
-          <span>AI 助手</span>
-          <button id="btnClearChat" class="btn-text-sm">清空</button>
+      <!-- Right Optional AI Copilot (默认折叠) -->
+      <aside id="copilotPane" class="copilot" hidden>
+        <div class="pane-head">
+          <span id="copilotModelLabel">AI 辅助</span>
+          <button id="btnClearChat" class="btn-text">清空</button>
         </div>
-        <div id="chatMessages" class="chat-messages">
-          <div class="msg assistant">
-            <div class="msg-body">你好，打开本地 GIS 项目后，你可以直接让我分析当前图层字段、联网查询坐标系或算法资料、编写运行 Python 脚本，或直接通过对话调整中央画布的科研出图样式。</div>
-          </div>
+        <div id="chatMessages" class="chat-scroll">
+          <div class="msg assistant">右侧 AI 仅作可选辅助。配置任意一家大模型 API 后，可协助查公式、写脚本或对话调整科研出图参数。</div>
         </div>
-        <div class="chat-composer">
-          <textarea id="chatInput" rows="3" placeholder="输入指令，Enter 发送，Shift+Enter 换行..."></textarea>
-          <div class="composer-bar">
-            <span id="chatHint" class="mono-dim">自动感知当前工作区</span>
-            <button id="btnSendChat" class="btn-accent-sm">发送</button>
+        <div class="chat-box">
+          <textarea id="chatInput" rows="3" placeholder="输入问题或指令，Enter 发送..."></textarea>
+          <div class="chat-foot">
+            <span id="chatHint" class="mono-dim">待命</span>
+            <button id="btnSendChat" class="btn-primary-xs">发送</button>
           </div>
         </div>
       </aside>
     </div>
 
     <footer class="statusbar">
-      <div class="sb-left">
-        <span id="sbArcpy" class="sb-item">● ArcGIS Pro</span>
-        <span id="sbQgis" class="sb-item">● QGIS</span>
-        <span id="sbGdal" class="sb-item">● GDAL</span>
+      <div class="sb-grp">
+        <span id="sbArcpy" class="sb-dot">● ArcGIS Pro</span>
+        <span id="sbQgis" class="sb-dot">● QGIS</span>
+        <span id="sbGdal" class="sb-dot">● GDAL</span>
       </div>
-      <div class="sb-right">
-        <span id="sbCrs" class="sb-item">CRS: —</span>
-        <span id="sbMsg" class="sb-item">就绪</span>
+      <div class="sb-grp">
+        <span id="sbCrs">CRS: —</span>
+        <span id="sbMsg">就绪</span>
       </div>
     </footer>
 
+    <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>
