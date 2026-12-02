@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def main() -> int:
-    entry = ROOT / "meridian" / "__main__.py"
+    entry = ROOT / "run_meridian.py"
     web_src = ROOT / "meridian" / "web"
     cmd = [
         sys.executable,
