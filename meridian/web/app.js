@@ -233,6 +233,7 @@ function switchTopTab(name) {
   const map = {
     interactive: ["tabInteractive", "viewInteractive"],
     publication: ["tabPublication", "viewPublication"],
+    pipeline: ["tabPipeline", "viewPipeline"],
     table: ["tabTable", "viewTable"],
     script: ["tabScript", "viewScript"],
   };
@@ -242,14 +243,73 @@ function switchTopTab(name) {
     $(view).hidden = !on;
   });
   if (name === "interactive" && state.map) setTimeout(() => state.map.resize(), 40);
+  if (name === "pipeline") refreshPipelineView();
   reportUiState();
+}
+
+function setCollabMode(mode) {
+  const modes = { manual: "modeManual", assist: "modeAssist", auto: "modeAuto" };
+  Object.entries(modes).forEach(([k, id]) => $(id).classList.toggle("active", k === mode));
+
+  if (mode === "manual") {
+    $("copilotPane").hidden = true;
+    $("shellGrid").classList.add("copilot-collapsed");
+    $("chkAutoApprove").checked = false;
+    setStatus("已切换至纯手工模式");
+  } else if (mode === "assist") {
+    $("copilotPane").hidden = false;
+    $("shellGrid").classList.remove("copilot-collapsed");
+    $("chkAutoApprove").checked = false;
+    setStatus("已切换至 AI 辅助模式（关键操作需许可）");
+  } else if (mode === "auto") {
+    $("copilotPane").hidden = false;
+    $("shellGrid").classList.remove("copilot-collapsed");
+    $("chkAutoApprove").checked = true;
+    setStatus("已切换至 AI 接管模式（自动推进流水线）");
+  }
+  if (state.map) setTimeout(() => state.map.resize(), 60);
+}
+
+async function refreshPipelineView() {
+  try {
+    const res = await api("/api/pipeline/steps");
+    const box = $("pipelineList");
+    if (!res.steps?.length) {
+      box.innerHTML = `<div class="empty-tip">暂无流程步骤记录。运行任意 QGIS 算法、科研积木或 AI 任务后自动生成。</div>`;
+      return;
+    }
+    box.innerHTML = res.steps
+      .map(
+        (s) => `
+        <div class="tool-group pipe-node" data-out="${escapeHtml(s.output || "")}" style="cursor:pointer;">
+          <div class="row-gap" style="justify-content:space-between;">
+            <strong>${escapeHtml(s.title)}</strong>
+            <span class="tree-tag">${escapeHtml(s.engine)} · ${escapeHtml(s.elapsed_s)}s</span>
+          </div>
+          <div class="mono-dim">${escapeHtml(s.output || "")}</div>
+        </div>`
+      )
+      .join("");
+    box.querySelectorAll(".pipe-node").forEach((node) => {
+      node.addEventListener("click", async () => {
+        const out = node.getAttribute("data-out");
+        if (!out) return;
+        if (/\.(gpkg|shp|geojson)$/i.test(out)) {
+          registerProducedLayer(out);
+          switchTopTab("interactive");
+          await syncMapLayers();
+          setStatus(`已聚焦预览步骤产物: ${out.split(/[\\/]/).pop()}`);
+        } else if (/\.(csv|xlsx)$/i.test(out)) {
+          openTable(out);
+        }
+      });
+    });
+  } catch (_) {}
 }
 
 function toggleCopilot() {
   const hidden = $("copilotPane").hidden;
-  $("copilotPane").hidden = !hidden;
-  $("shellGrid").classList.toggle("copilot-collapsed", !hidden);
-  if (state.map) setTimeout(() => state.map.resize(), 60);
+  setCollabMode(hidden ? "assist" : "manual");
 }
 
 function toggleTheme() {
@@ -819,10 +879,67 @@ document.addEventListener("DOMContentLoaded", () => {
 
   $("tabInteractive").addEventListener("click", () => switchTopTab("interactive"));
   $("tabPublication").addEventListener("click", () => switchTopTab("publication"));
+  $("tabPipeline").addEventListener("click", () => switchTopTab("pipeline"));
   $("tabTable").addEventListener("click", () => switchTopTab("table"));
   $("tabScript").addEventListener("click", () => switchTopTab("script"));
 
-  $("btnToggleCopilot").addEventListener("click", toggleCopilot);
+  $("modeManual").addEventListener("click", () => setCollabMode("manual"));
+  $("modeAssist").addEventListener("click", () => setCollabMode("assist"));
+  $("modeAuto").addEventListener("click", () => setCollabMode("auto"));
+
+  $("btnLaunchArcPro").addEventListener("click", async () => {
+    setStatus("正在拉起本机 ArcGIS Pro...");
+    try {
+      await api("/api/system/launch-native", { method: "POST", body: JSON.stringify({ app_name: "arcgis_pro", target_path: "" }) });
+      setStatus("已启动 ArcGIS Pro");
+    } catch (err) {
+      setStatus(`启动失败: ${err.message}`);
+    }
+  });
+  $("btnLaunchQgis").addEventListener("click", async () => {
+    setStatus("正在拉起本机 QGIS...");
+    const first = [...state.checkedPaths][0] || "";
+    try {
+      await api("/api/system/launch-native", { method: "POST", body: JSON.stringify({ app_name: "qgis", target_path: first }) });
+      setStatus("已启动 QGIS");
+    } catch (err) {
+      setStatus(`启动失败: ${err.message}`);
+    }
+  });
+
+  $("btnBuildAprx").addEventListener("click", async () => {
+    const layers = [...state.checkedPaths];
+    if (!layers.length) {
+      setStatus("请先在左侧勾选至少一个图层");
+      return;
+    }
+    setStatus("正在调用本机 ArcPy 生成原生 .aprx 工程...");
+    $("pubOutputPaths").textContent = "正在调用本机 ArcGIS Pro 生成 .aprx，请稍候...";
+    try {
+      const res = await api("/api/aprx/build", {
+        method: "POST",
+        body: JSON.stringify({ layer_paths: layers, project_name: "Meridian_Scientific" }),
+      });
+      if (res.ok) {
+        state.lastPubPdf = res.aprx_path;
+        $("btnOpenPubDir").hidden = false;
+        $("pubOutputPaths").textContent = `✓ 原生 ArcGIS Pro 工程已生成:\n${res.aprx_path}`;
+        setStatus("原生 .aprx 工程已生成");
+      } else {
+        $("pubOutputPaths").textContent = `ℹ ${res.message}`;
+        setStatus("未能直接生成 .aprx，已保留脚本方案");
+      }
+    } catch (err) {
+      $("pubOutputPaths").textContent = `✕ 生成失败: ${err.message}`;
+    }
+  });
+
+  $("btnRefreshPipeline").addEventListener("click", refreshPipelineView);
+  $("btnClearPipeline").addEventListener("click", async () => {
+    await api("/api/pipeline/clear", { method: "POST" });
+    refreshPipelineView();
+  });
+
   $("btnTheme").addEventListener("click", toggleTheme);
   $("btnOpenFolder").addEventListener("click", openFolder);
   $("folderInput").addEventListener("keydown", (e) => {

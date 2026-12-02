@@ -1,0 +1,194 @@
+"""
+Meridian 标准 MCP Server (JSON-RPC 2.0 over stdio)。
+任意具备 MCP 能力的外部 Agent（Antigravity / Claude Code / Cursor / Codex）均可直接配置挂载：
+  command: python
+  args: ["-m", "meridian.mcp_server"]
+无需触发虚拟桌面，即可直接扫描数据、调用 712 个 QGIS 算法、跑科研积木、渲染 600 DPI 科研图与生成 .aprx 工程。
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from typing import Any
+
+from .core.map_engine import MapLayerSpec, MapRenderSpec, render_real_map
+from .core.qgis_bridge import describe_qgis_algorithm, run_qgis_algorithm, search_qgis_algorithms
+from .core.recipes import build_real_aprx_project, recipe_buffer_coverage, recipe_entropy_weight
+from .core.workspace import read_attribute_table, scan_workspace
+
+
+MCP_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "meridian_scan_workspace",
+        "description": "扫描本地 GIS 项目目录（自动展开 .gdb 内部图层，过滤杂项，返回 CRS 与字段清单）。",
+        "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}}, "required": ["folder"]},
+    },
+    {
+        "name": "meridian_read_table",
+        "description": "读取矢量图层、.gdb 子图层或 CSV/Excel 的属性表前 N 行。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}, "limit": {"type": "integer", "default": 20}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "meridian_qgis_search",
+        "description": "中英文搜索本机 QGIS 全部 712+ 空间算法。",
+        "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+    },
+    {
+        "name": "meridian_qgis_describe",
+        "description": "查看指定 QGIS 算法的精确参数 Schema。",
+        "inputSchema": {"type": "object", "properties": {"alg_id": {"type": "string"}}, "required": ["alg_id"]},
+    },
+    {
+        "name": "meridian_qgis_run",
+        "description": "静默执行任意 QGIS 算法并返回真实产出图层路径。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"alg_id": {"type": "string"}, "params": {"type": "object"}},
+            "required": ["alg_id", "params"],
+        },
+    },
+    {
+        "name": "meridian_recipe_buffer_coverage",
+        "description": "一键运行高层科研积木：融合缓冲 → 边界裁剪 → 可选覆盖点统计。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "facility_layer": {"type": "string"},
+                "boundary_layer": {"type": "string"},
+                "distance_m": {"type": "number", "default": 500},
+                "demand_points_layer": {"type": "string", "default": ""},
+            },
+            "required": ["facility_layer", "boundary_layer"],
+        },
+    },
+    {
+        "name": "meridian_recipe_entropy_weight",
+        "description": "一键运行 Python 熵权法综合评价，输出带综合得分的 CSV。",
+        "inputSchema": {"type": "object", "properties": {"table_path": {"type": "string"}}, "required": ["table_path"]},
+    },
+    {
+        "name": "meridian_render_publication_map",
+        "description": "直接用真实图层渲染 600 DPI 出版级科研专题图 (PNG + PDF + ArcPy 脚本)。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "subtitle": {"type": "string", "default": ""},
+                "preset_id": {"type": "string", "default": "nature_double"},
+                "palette_id": {"type": "string", "default": "eco_atlas"},
+                "layers": {"type": "array", "items": {"type": "object"}},
+            },
+            "required": ["title", "layers"],
+        },
+    },
+    {
+        "name": "meridian_build_aprx",
+        "description": "调用本机 ArcGIS Pro arcpy 一键生成原生可编辑 .aprx 工程文件。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "layer_paths": {"type": "array", "items": {"type": "string"}},
+                "project_name": {"type": "string", "default": "Meridian_Project"},
+            },
+            "required": ["layer_paths"],
+        },
+    },
+]
+
+
+def _call_tool(name: str, args: dict[str, Any]) -> Any:
+    if name == "meridian_scan_workspace":
+        return scan_workspace(args["folder"])
+    if name == "meridian_read_table":
+        return read_attribute_table(args["path"], int(args.get("limit", 20)))
+    if name == "meridian_qgis_search":
+        return search_qgis_algorithms(args.get("query", ""), limit=15)
+    if name == "meridian_qgis_describe":
+        return describe_qgis_algorithm(args["alg_id"])
+    if name == "meridian_qgis_run":
+        return run_qgis_algorithm(args["alg_id"], args.get("params") or {})
+    if name == "meridian_recipe_buffer_coverage":
+        return recipe_buffer_coverage(
+            args["facility_layer"],
+            args["boundary_layer"],
+            float(args.get("distance_m", 500)),
+            args.get("demand_points_layer", ""),
+        )
+    if name == "meridian_recipe_entropy_weight":
+        return recipe_entropy_weight(args["table_path"])
+    if name == "meridian_render_publication_map":
+        layers = [MapLayerSpec(**l) for l in args.get("layers", [])]
+        spec = MapRenderSpec(
+            title=args.get("title", "科研专题图"),
+            subtitle=args.get("subtitle", ""),
+            preset_id=args.get("preset_id", "nature_double"),
+            palette_id=args.get("palette_id", "eco_atlas"),
+            layers=layers,
+            export_dpi=600,
+        )
+        return render_real_map(spec)
+    if name == "meridian_build_aprx":
+        return build_real_aprx_project(args.get("layer_paths", []), args.get("project_name", "Meridian_Project"))
+    raise ValueError(f"未知 MCP 工具: {name}")
+
+
+def handle_rpc(req: dict[str, Any]) -> dict[str, Any] | None:
+    req_id = req.get("id")
+    method = req.get("method", "")
+    params = req.get("params") or {}
+
+    if method == "initialize":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "meridian-gis", "version": "2.1.0"},
+            },
+        }
+    if method == "notifications/initialized":
+        return None
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_TOOLS}}
+    if method == "tools/call":
+        try:
+            out = _call_tool(params.get("name", ""), params.get("arguments") or {})
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}]},
+            }
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"isError": True, "content": [{"type": "text", "text": str(exc)}]},
+            }
+    return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+def main() -> int:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+            resp = handle_rpc(req)
+            if resp is not None:
+                sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+        except Exception as exc:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

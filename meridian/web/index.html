@@ -30,12 +30,19 @@
       <div class="topbar-tabs">
         <button id="tabInteractive" class="top-tab active">交互地图</button>
         <button id="tabPublication" class="top-tab">出版布局</button>
+        <button id="tabPipeline" class="top-tab">流程流水线</button>
         <button id="tabTable" class="top-tab">属性表</button>
         <button id="tabScript" class="top-tab">脚本终端</button>
       </div>
 
       <div class="topbar-right">
-        <button id="btnToggleCopilot" class="btn-outline" title="展开/收起 AI 辅助栏">AI 辅助</button>
+        <div class="topbar-tabs" title="切换人机协作模式">
+          <button id="modeManual" class="top-tab active">纯手工</button>
+          <button id="modeAssist" class="top-tab">AI 辅助</button>
+          <button id="modeAuto" class="top-tab">AI 接管</button>
+        </div>
+        <button id="btnLaunchArcPro" class="btn-outline-xs" title="在本机 ArcGIS Pro 中打开当前工程">ArcGIS Pro</button>
+        <button id="btnLaunchQgis" class="btn-outline-xs" title="在本机 QGIS 中打开当前图层">QGIS</button>
         <button id="btnTheme" class="btn-icon" title="切换浅色 / 深色">◐</button>
       </div>
     </header>
@@ -151,8 +158,11 @@
                 <div class="mono-dim">勾选左侧图层后在此自定义中文图例名与颜色。</div>
               </div>
             </div>
-            <button id="btnOpenPubDir" class="btn-outline full" hidden>打开成图输出文件夹</button>
-            <div id="pubOutputPaths" class="mono-log">勾选左侧图层后点击「生成出版图」产出 600 DPI 矢量 PDF 与原生 .aprx 脚本。</div>
+            <div class="row-gap">
+              <button id="btnBuildAprx" class="btn-primary-xs" style="flex:1">一键生成原生 .aprx</button>
+              <button id="btnOpenPubDir" class="btn-outline" hidden>打开目录</button>
+            </div>
+            <div id="pubOutputPaths" class="mono-log">勾选左侧图层后点击「生成出版图」产出 600 DPI 矢量 PDF，或直接生成原生 .aprx 工程文件。</div>
           </div>
         </div>
 
@@ -210,8 +220,21 @@
           <div class="pub-stage">
             <img id="pubMapImg" class="pub-img" alt="出版级科研地图" hidden />
             <div id="pubEmpty" class="empty-tip">
-              勾选左侧图层后，点击「导出科研图」或左侧「生成出版图」，产出 600 DPI 矢量 PDF 与可编辑 ArcGIS Pro `.aprx` 脚本。
+              勾选左侧图层后，点击「导出科研图」或左侧「生成出版图」，产出 600 DPI 矢量 PDF 与原生 `.aprx` 工程文件。
             </div>
+          </div>
+        </section>
+
+        <section id="viewPipeline" class="view" hidden>
+          <div class="subbar">
+            <span class="mono-dim">人机共享步骤流水线（点击任意步骤聚焦预览该步产出图层）</span>
+            <div class="row-gap">
+              <button id="btnRefreshPipeline" class="btn-outline-xs">刷新</button>
+              <button id="btnClearPipeline" class="btn-outline-xs">清空记录</button>
+            </div>
+          </div>
+          <div id="pipelineList" class="scroll-stack">
+            <div class="empty-tip">运行任意 QGIS 算法、科研积木或 AI 接管任务后，全流程步骤节点将在此实时呈现。</div>
           </div>
         </section>
 

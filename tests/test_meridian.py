@@ -13,8 +13,12 @@ from meridian.server import app
 
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """隔离测试配置，避免测试临时路径污染用户真实 .meridian/config.json。"""
-    monkeypatch.setenv("MERIDIAN_CONFIG_PATH", str(tmp_path / "test_config.json"))
+    """隔离测试配置与输出目录，避免单元测试覆盖用户真实成图或污染配置。"""
+    cfg_path = tmp_path / "test_config.json"
+    out_dir = tmp_path / "test_outputs"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(json.dumps({"output_root": str(out_dir)}), encoding="utf-8")
+    monkeypatch.setenv("MERIDIAN_CONFIG_PATH", str(cfg_path))
 
 
 client = TestClient(app)
@@ -131,3 +135,20 @@ def test_control_bus_and_permission_gate():
     r_perm = client.post("/api/copilot/permission", json={"request_id": "nonexistent", "decision": "deny"})
     assert r_perm.status_code == 200
     assert r_perm.json()["ok"] is False
+
+
+def test_mcp_server_and_entropy_recipe(tmp_path: Path):
+    from meridian.mcp_server import handle_rpc
+
+    init_resp = handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert init_resp is not None and init_resp["result"]["serverInfo"]["name"] == "meridian-gis"
+
+    list_resp = handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    assert list_resp is not None and len(list_resp["result"]["tools"]) >= 8
+
+    csv_p = tmp_path / "indicators.csv"
+    csv_p.write_text("region,a,b\nR1,10,100\nR2,20,200\nR3,30,150\n", encoding="utf-8")
+    r_ent = client.post("/api/recipes/entropy-weight", json={"table_path": str(csv_p)})
+    assert r_ent.status_code == 200
+    assert r_ent.json()["ok"] is True
+    assert Path(r_ent.json()["output"]).exists()

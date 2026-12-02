@@ -32,6 +32,14 @@ from .core.qgis_bridge import (
     run_qgis_algorithm,
     search_qgis_algorithms,
 )
+from .core.recipes import (
+    build_real_aprx_project,
+    clear_pipeline_steps,
+    launch_native_gis,
+    load_pipeline_steps,
+    recipe_buffer_coverage,
+    recipe_entropy_weight,
+)
 from .core.toolbox import (
     fetch_osm_features,
     layer_to_wgs84_geojson,
@@ -79,6 +87,30 @@ class LayerPayload(BaseModel):
 class QgisRunRequest(BaseModel):
     alg_id: str = Field(..., min_length=1)
     params: dict[str, Any] = Field(default_factory=dict)
+
+
+class BufferCoverageRecipeRequest(BaseModel):
+    facility_layer: str
+    boundary_layer: str
+    distance_m: float = Field(default=500.0, gt=0)
+    demand_points_layer: str = ""
+
+
+class EntropyRecipeRequest(BaseModel):
+    table_path: str
+    indicator_cols: list[str] | None = None
+
+
+class BuildAprxRequest(BaseModel):
+    layer_paths: list[str] = Field(default_factory=list)
+    project_name: str = "Meridian_Project"
+    width_mm: float = 175.0
+    height_mm: float = 125.0
+
+
+class LaunchNativeRequest(BaseModel):
+    app_name: str = Field(..., pattern="^(arcgis_pro|qgis)$")
+    target_path: str = ""
 
 
 class RenderMapRequest(BaseModel):
@@ -351,6 +383,48 @@ async def api_open_folder(req: PathRequest) -> dict[str, Any]:
         return {"ok": True, "opened": str(folder)}
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/recipes/buffer-coverage")
+async def api_recipe_buffer_coverage(req: BufferCoverageRecipeRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(
+            recipe_buffer_coverage, req.facility_layer, req.boundary_layer, req.distance_m, req.demand_points_layer
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/recipes/entropy-weight")
+async def api_recipe_entropy_weight(req: EntropyRecipeRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(recipe_entropy_weight, req.table_path, req.indicator_cols)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/aprx/build")
+async def api_build_aprx(req: BuildAprxRequest) -> dict[str, Any]:
+    return await asyncio.to_thread(build_real_aprx_project, req.layer_paths, req.project_name, req.width_mm, req.height_mm)
+
+
+@app.post("/api/system/launch-native")
+async def api_launch_native(req: LaunchNativeRequest) -> dict[str, Any]:
+    try:
+        return await asyncio.to_thread(launch_native_gis, req.app_name, req.target_path)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/pipeline/steps")
+async def api_pipeline_steps() -> dict[str, Any]:
+    steps = await asyncio.to_thread(load_pipeline_steps, 40)
+    return {"ok": True, "steps": steps}
+
+
+@app.post("/api/pipeline/clear")
+async def api_pipeline_clear() -> dict[str, Any]:
+    return await asyncio.to_thread(clear_pipeline_steps)
 
 
 @app.post("/api/copilot/chat")
