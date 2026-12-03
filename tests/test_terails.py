@@ -419,6 +419,48 @@ def test_capabilities_introspection_and_mcp_carto_tools() -> None:
     names = {t["name"] for t in tools_resp["result"]["tools"]}
     assert "terails_get_capabilities" in names
     assert "terails_apply_carto_style" in names
+    assert "terails_analyze_layout" in names
+
+
+def test_layout_analysis_and_free_drag_coords(tmp_path: Path) -> None:
+    """验证 16×16 占用网格版面感知器与任意连续归一化坐标渲染。"""
+    gj = tmp_path / "demo.geojson"
+    gj.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {"type": "Feature", "properties": {"N_score": 20}, "geometry": {"type": "Point", "coordinates": [114.20, 30.58]}},
+                    {"type": "Feature", "properties": {"N_score": 55}, "geometry": {"type": "Point", "coordinates": [114.22, 30.59]}},
+                    {"type": "Feature", "properties": {"N_score": 90}, "geometry": {"type": "Point", "coordinates": [114.25, 30.60]}},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    c = TestClient(app)
+    ra = c.post("/api/map/layout-analysis", json={"layer_paths": [str(gj)]})
+    assert ra.status_code == 200
+    la = ra.json()
+    assert la["ok"] is True
+    assert len(la["centroid_norm"]) == 2
+    rec = la["recommended"]
+    assert len({rec["legend_corner"], rec["north_corner"], rec["scale_corner"]}) == 3
+
+    rr = c.post(
+        "/api/map/render",
+        json={
+            "title": "自由拖拽坐标测试图",
+            "legend_xy": rec["legend_xy"],
+            "north_xy": rec["north_xy"],
+            "scale_xy": rec["scale_xy"],
+            "fast_preview": True,
+            "layers": [{"path": str(gj), "label": "点位", "visible": True}],
+        },
+    )
+    assert rr.status_code == 200
+    assert Path(rr.json()["preview_png"]).exists()
+
 
 
 

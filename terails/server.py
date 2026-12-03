@@ -146,7 +146,14 @@ class RenderMapRequest(BaseModel):
     north_loc: str = "tr"
     scale_style: str = "alternating"
     scale_loc: str = "bl"
+    legend_xy: list[float] | None = None
+    north_xy: list[float] | None = None
+    scale_xy: list[float] | None = None
     fast_preview: bool = False
+
+
+class LayoutAnalysisRequest(BaseModel):
+    layer_paths: list[str] = Field(default_factory=list)
 
 
 class DecisionRequestPayload(BaseModel):
@@ -378,6 +385,14 @@ async def api_map_catalog() -> dict[str, Any]:
     return get_map_catalog()
 
 
+@app.post("/api/map/layout-analysis")
+async def api_map_layout_analysis(req: LayoutAnalysisRequest) -> dict[str, Any]:
+    """空间版面感知器：计算数据质心、16×16占用网格空白率与零碰撞最优要素坐标。"""
+    from .core.map_engine import analyze_map_layout
+
+    return await asyncio.to_thread(analyze_map_layout, req.layer_paths)
+
+
 @app.get("/api/capabilities")
 async def api_capabilities() -> dict[str, Any]:
     """统一能力自省接口：向外部 Agent 完整披露 Terails 当前全部制图风格、要素枚举、工具引擎与 UI 控制动作。"""
@@ -494,6 +509,9 @@ async def api_render_map(req: RenderMapRequest) -> dict[str, Any]:
             north_loc=req.north_loc,
             scale_style=req.scale_style,
             scale_loc=req.scale_loc,
+            legend_xy=req.legend_xy,
+            north_xy=req.north_xy,
+            scale_xy=req.scale_xy,
             fast_preview=req.fast_preview,
         )
         from urllib.parse import quote

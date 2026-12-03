@@ -173,7 +173,7 @@
                 </select>
               </label>
               <label class="fld" style="flex:1;">
-                网格密度
+                密度
                 <select id="mapGraticuleDensity" class="carto-live">
                   <option value="3">稀疏 (3)</option>
                   <option value="4" selected>标准 (4)</option>
@@ -182,19 +182,8 @@
               </label>
             </div>
 
-            <label class="fld">
-              图例摆位
-              <select id="mapLegendLoc" class="carto-live">
-                <option value="inside_br" selected>图内右下 (Nature 推荐)</option>
-                <option value="inside_bl">图内左下</option>
-                <option value="inside_tr">图内右上</option>
-                <option value="outside_right">图外右侧 (防裁切)</option>
-                <option value="outside_bottom">图外底部横排</option>
-              </select>
-            </label>
-
             <div class="row-gap">
-              <label class="fld" style="flex:1.3;">
+              <label class="fld" style="flex:1;">
                 指北针样式
                 <select id="mapNorthStyle" class="carto-live">
                   <option value="classic_swallow" selected>双色燕尾针</option>
@@ -203,18 +192,6 @@
                 </select>
               </label>
               <label class="fld" style="flex:1;">
-                位置
-                <select id="mapNorthLoc" class="carto-live">
-                  <option value="tr" selected>右上</option>
-                  <option value="tl">左上</option>
-                  <option value="br">右下</option>
-                  <option value="bl">左下</option>
-                </select>
-              </label>
-            </div>
-
-            <div class="row-gap">
-              <label class="fld" style="flex:1.3;">
                 比例尺形式
                 <select id="mapScaleStyle" class="carto-live">
                   <option value="alternating" selected>黑白交替杆</option>
@@ -222,24 +199,15 @@
                   <option value="dual_bar">双色学术杆</option>
                 </select>
               </label>
-              <label class="fld" style="flex:1;">
-                位置
-                <select id="mapScaleLoc" class="carto-live">
-                  <option value="bl" selected>左下</option>
-                  <option value="br">右下</option>
-                  <option value="tl">左上</option>
-                  <option value="tr">右上</option>
-                </select>
-              </label>
             </div>
 
-            <label class="fld">
-              导出分辨率
-              <select id="mapDpi">
+            <div class="row-gap">
+              <button id="btnAutoLayout" class="btn-outline-xs" type="button" style="flex:1;" title="按16×16空间占用网格与质心平衡自动计算零遮挡位置">✨ 智能避让排版</button>
+              <select id="mapDpi" style="width:102px;" title="终稿导出分辨率">
                 <option value="300">300 DPI</option>
-                <option value="600" selected>600 DPI (SCI/出版级)</option>
+                <option value="600" selected>600 DPI</option>
               </select>
-            </label>
+            </div>
             <div class="chk-grid">
               <label><input id="optGraticule" class="carto-live" type="checkbox" checked /> 坐标网</label>
               <label><input id="optNorth" class="carto-live" type="checkbox" checked /> 指北针</label>
@@ -250,7 +218,7 @@
               <button id="btnBuildAprx" class="btn-outline-xs" style="flex:1">单独生成 .aprx</button>
               <button id="btnOpenPubDir" class="btn-outline-xs" hidden>打开输出目录</button>
             </div>
-            <div id="pubOutputPaths" class="mono-log">开启「实时预览」后，调整经纬网、图例、指北针与风格将自动刷新成图。</div>
+            <div id="pubOutputPaths" class="mono-log">在右侧图幅上可直接拖拽「图例 / 指北针 / 比例尺」锚点自由调位，或点击「✨ 智能避让排版」自动算质心避让。</div>
           </div>
         </div>
 
@@ -311,8 +279,9 @@
           <div class="pub-workspace">
             <div class="pub-canvas-col">
               <div class="pub-bar">
-                <span id="pubBarTitle" class="mono-dim">点击图幅可全屏放大查看 600 DPI 细节</span>
+                <span id="pubBarTitle" class="mono-dim">点击图幅可全屏放大 · 开启拖拽调位可自由移动要素</span>
                 <div class="row-gap">
+                  <button id="btnToggleDragLayout" class="btn-outline-xs active" type="button" title="显示或隐藏画布上的自由拖拽要素锚点">拖拽调位: 开</button>
                   <button id="btnZoomPub" class="btn-outline-xs" type="button" hidden>放大预览</button>
                   <button id="btnOpenPubPng" class="btn-outline-xs" type="button" hidden>打开原图 PNG</button>
                   <button id="btnOpenPubPdf" class="btn-outline-xs" type="button" hidden>打开 600 DPI PDF</button>
@@ -320,7 +289,14 @@
                 </div>
               </div>
               <div class="pub-stage">
-                <img id="pubMapImg" class="pub-img" alt="出版级科研地图（点击放大预览）" title="点击全屏放大预览" hidden />
+                <div id="pubImgFrame" class="pub-img-frame" hidden>
+                  <img id="pubMapImg" class="pub-img" alt="出版级科研地图（点击放大预览）" title="点击全屏放大预览" />
+                  <div id="pubDragOverlay" class="pub-drag-overlay">
+                    <div id="dragNorth" class="drag-handle" data-role="north" title="拖动调整指北针位置">✥ 指北针</div>
+                    <div id="dragScale" class="drag-handle" data-role="scale" title="拖动调整比例尺位置">✥ 比例尺</div>
+                    <div id="dragLegend" class="drag-handle" data-role="legend" title="拖动调整图例位置">✥ 图例</div>
+                  </div>
+                </div>
                 <div id="pubEmpty" class="empty-tip">
                   在右侧选择排布模式（单图 / 1×2 并列 / 2×2 四联），点击「本地直接渲染」或「确认并下发给 Agent」产出 600 DPI 科研专题图与原生 `.aprx` 工程。
                 </div>

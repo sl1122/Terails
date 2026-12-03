@@ -142,6 +142,9 @@ class MapRenderSpec:
     north_loc: str = "tr"                   # tr | tl | br | bl
     scale_style: str = "alternating"        # alternating | line_ticks | dual_bar
     scale_loc: str = "bl"                   # bl | br | tl | tr
+    legend_xy: list[float] | None = None    # 归一化图框坐标 [x, y] in [0, 1]
+    north_xy: list[float] | None = None
+    scale_xy: list[float] | None = None
     fast_preview: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -427,8 +430,15 @@ def _format_dm(val_deg: float, is_lon: bool) -> str:
     return f"{deg}°{mins:02d}′{hemi}"
 
 
-def _draw_north_arrow(ax: Any, style: str, loc: str, label_pt: float, ink: str) -> None:
-    """绘制 3 种科研矢量指北针（经典双色燕尾针 / Nature 极简细箭头 / 指南针四向星），支持四角摆位。"""
+def _draw_north_arrow(
+    ax: Any,
+    style: str,
+    loc: str,
+    label_pt: float,
+    ink: str,
+    xy: list[float] | None = None,
+) -> None:
+    """绘制 3 种科研矢量指北针，支持四角预设或任意归一化图框坐标 xy=[x, y]。"""
     from matplotlib.patches import Polygon as MplPoly
 
     pos_map = {
@@ -437,7 +447,11 @@ def _draw_north_arrow(ax: Any, style: str, loc: str, label_pt: float, ink: str) 
         "br": (0.935, 0.13),
         "bl": (0.065, 0.13),
     }
-    cx, cy = pos_map.get(loc, (0.935, 0.90))
+    if xy and len(xy) >= 2:
+        cx = max(0.05, min(0.95, float(xy[0])))
+        cy = max(0.08, min(0.92, float(xy[1])))
+    else:
+        cx, cy = pos_map.get(loc, (0.935, 0.90))
     tr = ax.transAxes
     s = 0.042
 
@@ -486,8 +500,9 @@ def _draw_scalebar(
     label_pt: float,
     bg_color: str,
     ink: str,
+    xy: list[float] | None = None,
 ) -> None:
-    """绘制 3 种科研比例尺（黑白交替分节 / 细线刻度尺 / 双色学术杆），单位严格小写 km/m。"""
+    """绘制 3 种科研比例尺，支持四角预设或任意归一化图框坐标 xy=[x, y]，单位严格小写 km/m。"""
     from matplotlib.patches import FancyBboxPatch, Rectangle
 
     span_x = xmax - xmin
@@ -499,8 +514,16 @@ def _draw_scalebar(
     margin_x_l = span_x * 0.045
     margin_x_r = span_x * 0.095
     margin_y = span_y * 0.055
-    bx = (xmin + margin_x_l) if loc in {"bl", "tl"} else (xmax - margin_x_r - total_len)
-    by = (ymin + margin_y) if loc in {"bl", "br"} else (ymax - margin_y - span_y * 0.035)
+    if xy and len(xy) >= 2:
+        fx = max(0.04, min(0.92, float(xy[0])))
+        fy = max(0.05, min(0.92, float(xy[1])))
+        bx = xmin + span_x * fx - total_len * 0.5
+        bx = max(xmin + margin_x_l, min(xmax - margin_x_r - total_len, bx))
+        by = ymin + span_y * fy
+        by = max(ymin + margin_y * 0.8, min(ymax - margin_y * 1.4, by))
+    else:
+        bx = (xmin + margin_x_l) if loc in {"bl", "tl"} else (xmax - margin_x_r - total_len)
+        by = (ymin + margin_y) if loc in {"bl", "br"} else (ymax - margin_y - span_y * 0.035)
     bar_h = span_y * 0.014
 
     pad_x = total_len * 0.14
@@ -1116,12 +1139,16 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     _apply_journal_frame_and_graticule(ax, spec, preset, theme, transformer, is_deg)
 
     if spec.show_north_arrow:
-        _draw_north_arrow(ax, spec.north_style, spec.north_loc, preset["label_pt"], theme["ink"])
+        _draw_north_arrow(ax, spec.north_style, spec.north_loc, preset["label_pt"], theme["ink"], xy=spec.north_xy)
 
     if spec.show_scalebar and not is_deg:
         cur_x0, cur_x1 = ax.get_xlim()
         cur_y0, cur_y1 = ax.get_ylim()
-        _draw_scalebar(ax, cur_x0, cur_x1, cur_y0, cur_y1, spec.scale_style, spec.scale_loc, preset["label_pt"], theme["legend_bg"], theme["ink"])
+        _draw_scalebar(
+            ax, cur_x0, cur_x1, cur_y0, cur_y1,
+            spec.scale_style, spec.scale_loc, preset["label_pt"], theme["legend_bg"], theme["ink"],
+            xy=spec.scale_xy,
+        )
 
     ax.apply_aspect()
     ax_pos = ax.get_position()
@@ -1142,7 +1169,33 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         leg_fs = max(5.4, preset["label_pt"] - 0.4)
         leg_title_fs = max(6.0, preset["label_pt"] + 0.1)
         leg_loc = spec.legend_loc or "inside_br"
-        if leg_loc == "outside_right":
+        if spec.legend_xy and len(spec.legend_xy) >= 2:
+            lx = max(0.02, min(0.98, float(spec.legend_xy[0])))
+            ly = max(0.02, min(0.98, float(spec.legend_xy[1])))
+            anchor_loc = (
+                ("upper " if ly > 0.62 else ("lower " if ly < 0.38 else "center "))
+                + ("right" if lx > 0.62 else ("left" if lx < 0.38 else "center"))
+            )
+            if anchor_loc == "center center":
+                anchor_loc = "center"
+            leg = ax.legend(
+                handles=legend_handles,
+                loc=anchor_loc,
+                bbox_to_anchor=(lx, ly),
+                frameon=True,
+                facecolor=theme["legend_bg"],
+                edgecolor=theme["legend_edge"],
+                framealpha=0.91,
+                fontsize=leg_fs,
+                title="图例 / Legend",
+                title_fontsize=leg_title_fs,
+                labelspacing=0.55,
+                handletextpad=0.5,
+                borderpad=0.55,
+            )
+            leg.get_frame().set_linewidth(0.55)
+            leg.set_zorder(26)
+        elif leg_loc == "outside_right":
             leg = ax.legend(
                 handles=legend_handles,
                 loc="upper left",
@@ -1230,4 +1283,138 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         "rendered_layers": rendered_names,
         "skipped_layers": skipped_layers,
         "preset": preset,
+    }
+
+
+def analyze_map_layout(layer_paths: list[str]) -> dict[str, Any]:
+    """
+    确定性空间版面感知器（16×16 占用网格 + 数据质心 + 视觉重心对角平衡）：
+    无需多模态眼睛即可精确计算数据主体分布、图幅长宽比、四角空白率，
+    并推荐零碰撞的最优 legend_xy / north_xy / scale_xy 归一化坐标。
+    """
+    bins = detect_toolchain(fast=True)["binaries"]
+    ogr2ogr = bins.get("ogr2ogr")
+
+    xs_all: list[float] = []
+    ys_all: list[float] = []
+    for raw in layer_paths:
+        src_path, _ = split_layer_spec(raw)
+        if not src_path.exists():
+            continue
+        suf = src_path.suffix.lower()
+        if suf in {".tif", ".tiff", ".img"}:
+            ras = _read_raster_for_map(src_path, bins)
+            if ras is not None:
+                arr_m, ext, _, _ = ras
+                h, w = arr_m.shape
+                step_r = max(1, h // 48)
+                step_c = max(1, w // 48)
+                sub = arr_m[::step_r, ::step_c]
+                rr, cc = np.nonzero(~np.ma.getmaskarray(sub))
+                if rr.size:
+                    sh, sw = sub.shape
+                    px = ext[0] + (cc + 0.5) / max(sw, 1) * (ext[1] - ext[0])
+                    py = ext[3] - (rr + 0.5) / max(sh, 1) * (ext[3] - ext[2])
+                    xs_all.extend(px.tolist())
+                    ys_all.extend(py.tolist())
+        elif suf in {".shp", ".geojson", ".gpkg", ".gdb"}:
+            try:
+                gj_path = src_path if suf == ".geojson" else (_to_cached_geojson(raw, ogr2ogr) if ogr2ogr else None)
+                if gj_path and gj_path.exists():
+                    gj = json.loads(gj_path.read_text(encoding="utf-8", errors="ignore"))
+                    feats = gj.get("features") or []
+                    step = max(1, len(feats) // 300)
+                    def _walk(coords: Any) -> None:
+                        if not coords:
+                            return
+                        if isinstance(coords[0], (int, float)) and len(coords) >= 2:
+                            xs_all.append(float(coords[0]))
+                            ys_all.append(float(coords[1]))
+                        elif isinstance(coords[0], list):
+                            s = max(1, len(coords) // 16)
+                            for c in coords[::s]:
+                                _walk(c)
+                    for ft in feats[::step]:
+                        g = ft.get("geometry") or {}
+                        _walk(g.get("coordinates"))
+            except Exception:
+                continue
+
+    if len(xs_all) < 2:
+        return {
+            "ok": True,
+            "centroid_norm": [0.5, 0.5],
+            "aspect_ratio": 1.0,
+            "figure_ground_ratio": 0.5,
+            "corner_whitespace": {"tl": 0.5, "tr": 0.5, "bl": 0.5, "br": 0.5},
+            "recommended": {"legend_xy": [0.96, 0.04], "north_xy": [0.93, 0.90], "scale_xy": [0.16, 0.07]},
+            "note": "未提取到足够几何点，返回默认平衡推荐坐标。",
+        }
+
+    xa = np.asarray(xs_all, dtype=np.float64)
+    ya = np.asarray(ys_all, dtype=np.float64)
+    xmin, xmax = float(xa.min()), float(xa.max())
+    ymin, ymax = float(ya.min()), float(ya.max())
+    span_x = max(xmax - xmin, 1e-6)
+    span_y = max(ymax - ymin, 1e-6)
+    dx, dy = span_x * 0.05, span_y * 0.06
+    x0, x1 = xmin - dx, xmax + dx
+    y0, y1 = ymin - dy, ymax + dy
+
+    nx = np.clip((xa - x0) / (x1 - x0), 0.0, 0.9999)
+    ny = np.clip((ya - y0) / (y1 - y0), 0.0, 0.9999)
+    cx, cy = float(nx.mean()), float(ny.mean())
+    aspect = round(span_x / span_y, 3)
+
+    # 16×16 占用网格（row=0 为底，row=15 为顶）
+    grid_n = 16
+    occ = np.zeros((grid_n, grid_n), dtype=np.int32)
+    cols = np.clip((nx * grid_n).astype(int), 0, grid_n - 1)
+    rows = np.clip((ny * grid_n).astype(int), 0, grid_n - 1)
+    occ[rows, cols] = 1
+    fg_ratio = round(float(occ.mean()), 3)
+
+    # 四角候选区空白率（每个角取 5×5 区域）
+    ws = {
+        "bl": round(1.0 - float(occ[0:5, 0:5].mean()), 3),
+        "br": round(1.0 - float(occ[0:5, 11:16].mean()), 3),
+        "tl": round(1.0 - float(occ[11:16, 0:5].mean()), 3),
+        "tr": round(1.0 - float(occ[11:16, 11:16].mean()), 3),
+    }
+
+    # 图例优先选空白率最高且与数据质心远离的底角/顶角
+    corner_centers = {"bl": (0.15, 0.15), "br": (0.85, 0.15), "tl": (0.15, 0.85), "tr": (0.85, 0.85)}
+    def _leg_score(ck: str) -> float:
+        kx, ky = corner_centers[ck]
+        dist_bal = ((kx - cx) ** 2 + (ky - cy) ** 2) ** 0.5
+        bottom_bonus = 0.08 if ck in {"bl", "br"} else 0.0
+        return ws[ck] * 0.72 + dist_bal * 0.28 + bottom_bonus
+
+    leg_corner = max(ws.keys(), key=_leg_score)
+    # 指北针优先选顶角且不与图例冲突
+    north_cands = [k for k in ("tr", "tl", "br", "bl") if k != leg_corner]
+    north_corner = max(north_cands, key=lambda k: ws[k] + (0.15 if k in {"tr", "tl"} else 0.0))
+    # 比例尺优先选底角且不与图例/指北针冲突
+    scale_cands = [k for k in ("bl", "br", "tl", "tr") if k not in {leg_corner, north_corner}]
+    scale_corner = max(scale_cands, key=lambda k: ws[k] + (0.15 if k in {"bl", "br"} else 0.0))
+
+    leg_anchor = {"bl": [0.03, 0.04], "br": [0.97, 0.04], "tl": [0.03, 0.96], "tr": [0.97, 0.96]}[leg_corner]
+    north_anchor = {"tr": [0.93, 0.90], "tl": [0.07, 0.90], "br": [0.93, 0.14], "bl": [0.07, 0.14]}[north_corner]
+    scale_anchor = {"bl": [0.18, 0.07], "br": [0.80, 0.07], "tl": [0.18, 0.91], "tr": [0.80, 0.91]}[scale_corner]
+
+    return {
+        "ok": True,
+        "centroid_norm": [round(cx, 3), round(cy, 3)],
+        "aspect_ratio": aspect,
+        "figure_ground_ratio": fg_ratio,
+        "corner_whitespace": ws,
+        "recommended": {
+            "legend_corner": leg_corner,
+            "north_corner": north_corner,
+            "scale_corner": scale_corner,
+            "legend_xy": leg_anchor,
+            "north_xy": north_anchor,
+            "scale_xy": scale_anchor,
+        },
+        "note": f"质心({cx:.2f},{cy:.2f}) · 长宽比 {aspect:.2f} · 推荐图例={leg_corner}(空白{int(ws[leg_corner]*100)}%)、指北针={north_corner}、比例尺={scale_corner}",
     }

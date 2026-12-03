@@ -217,6 +217,15 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "terails_analyze_layout",
+        "description": "空间版面感知器：计算图层数据质心、长宽比与16×16空白占用网格，返回零遮挡且视觉平衡的 legend_xy / north_xy / scale_xy 坐标。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"layer_paths": {"type": "array", "items": {"type": "string"}}},
+            "required": ["layer_paths"],
+        },
+    },
+    {
         "name": "terails_apply_carto_style",
         "description": "实时驱动 Terails 桌面端「版面与要素」面板：同步拨动期刊风格、经纬网模式/密度、图例/指北针/比例尺样式与摆位，点亮控件聚光灯并自动触发出版预览或 600 DPI 渲染。",
         "inputSchema": {
@@ -258,6 +267,10 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
         from .core.map_engine import get_map_catalog
 
         return {"ok": True, "cartography": get_map_catalog(), "engines": detect_toolchain(fast=True).get("engines", {})}
+    if name == "terails_analyze_layout":
+        from .core.map_engine import analyze_map_layout
+
+        return analyze_map_layout(list(args.get("layer_paths") or []))
     if name == "terails_apply_carto_style":
         _push_to_desktop("update_carto_style", dict(args))
         return {"ok": True, "dispatched": "update_carto_style", "params": dict(args)}
