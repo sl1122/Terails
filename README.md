@@ -1,8 +1,10 @@
 # Terails
 
-> 前身：`sl1122/gis-advisor` → 原型代号 `Meridian` → 正式品牌名 **`Terails`**（避免与 GitHub 同名项目冲突，精准呼应 AI-Native 空间科研工作台定位）。
-
 **Terails** 是一个面向日常 GIS 分析、科研建模与 600 DPI 出版级制图的 **Windows 桌面 AI-Native 空间工作台**，连接外部 AI Agent / 大模型与本机专业 GIS 引擎（ArcGIS Pro / QGIS / GDAL / Python 科学栈 / InVEST / WhiteboxTools）。
+
+## 项目重启与背景
+
+本仓库原为早期面向 GIS 学科竞赛的轻量网页表单工具 `gis-advisor`。在多轮真实科研与竞赛项目（生态系统服务与生态廊道、国土空间双评价、城市公园绿地选址优化）的实战检验后，我们彻底推翻了旧版的静态关键词规则与浏览器表单形态，重启并重构为桌面级 AI-Native 工作台 **Terails**（原型阶段曾暂名 Meridian，为避免同名冲突正式定名为 Terails）。详细演进见 [docs/STORY.md](docs/STORY.md)。
 
 ## 核心定位与能力
 
