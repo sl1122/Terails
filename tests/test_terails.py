@@ -13,12 +13,21 @@ from terails.server import app
 
 @pytest.fixture(autouse=True)
 def isolated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """隔离测试配置与输出目录，避免单元测试覆盖用户真实成图或污染配置。"""
+    """隔离测试配置、输出与 STATE_DIR，彻底杜绝 pytest 污染用户真实的 ~/.terails/ 规划与决策记录。"""
+    import terails.config as cfg_mod
+    import terails.core.control_bus as cb_mod
+    import terails.server as srv_mod
+
+    state_dir = tmp_path / "test_state"
+    state_dir.mkdir(parents=True, exist_ok=True)
     cfg_path = tmp_path / "test_config.json"
     out_dir = tmp_path / "test_outputs"
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(json.dumps({"output_root": str(out_dir)}), encoding="utf-8")
     monkeypatch.setenv("TERAILS_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setattr(cfg_mod, "STATE_DIR", state_dir)
+    monkeypatch.setattr(cb_mod, "STATE_DIR", state_dir)
+    monkeypatch.setattr(srv_mod, "STATE_DIR", state_dir)
 
 
 client = TestClient(app)
@@ -228,3 +237,124 @@ def test_qa_gate_and_extended_toolchain():
     )
     assert r_fail.status_code == 200
     assert r_fail.json()["passed"] is False
+
+
+def test_bidirectional_decision_gate_and_prompt_compile() -> None:
+    """验证 Terails 双向人机决策闸门：非阻塞发起 + 用户提交编译结构化提示词 + 最新决策查询。"""
+    client = TestClient(app)
+    req = client.post(
+        "/api/decision/request",
+        json={"stage": "publication_delivery", "summary": "请确认出图模式", "wait": False},
+    )
+    assert req.status_code == 200
+    dec_id = req.json()["decision_id"]
+
+    sub = client.post(
+        "/api/decision/submit",
+        json={
+            "decision_id": dec_id,
+            "layout_mode": "1x2",
+            "generate_aprx": True,
+            "export_dpi": 600,
+            "title": "昆明市大气与水环境容量对比图",
+            "notes": "加 14 县区名标注，生成含地图和布局的 .aprx",
+            "layers": [{"path": "a.tif", "label": "大气环境容量"}, {"path": "b.tif", "label": "水环境容量"}],
+        },
+    )
+    assert sub.status_code == 200
+    data = sub.json()
+    assert data["ok"] is True
+    assert data["woke_agent"] is True
+    assert data["decision"]["keyword"]
+    md_file = Path(data["decision"]["file_path"])
+    assert md_file.exists() and md_file.suffix == ".md"
+    assert "双图并列对比 (1×2" in data["compiled_prompt"]
+    assert "需要一键生成" in data["compiled_prompt"]
+    assert "加 14 县区名标注" in data["compiled_prompt"]
+
+    lat = client.get("/api/decision/latest")
+    assert lat.status_code == 200
+    assert lat.json()["decision"]["id"] == dec_id
+    assert len(lat.json()["history"]) >= 1
+
+    # 验证单条删除同步移除磁盘 .md 文件
+    del_r = client.delete(f"/api/decision/{dec_id}")
+    assert del_r.status_code == 200
+    assert del_r.json()["deleted_id"] == dec_id
+    assert not md_file.exists()
+
+
+def test_session_persistence_and_disk_filtering(tmp_path: Path) -> None:
+    """验证工作台会话持久化：保留存在的文件，自动过滤已删除的失效路径。"""
+    client = TestClient(app)
+    real_file = tmp_path / "layer_ok.shp"
+    real_file.write_text("dummy", encoding="utf-8")
+    missing_file = tmp_path / "deleted.shp"
+
+    ws = str(tmp_path)
+    save_r = client.post(
+        "/api/session/save",
+        json={
+            "workspace": ws,
+            "active_order": [str(real_file), str(missing_file)],
+            "hidden_paths": [str(missing_file)],
+            "layer_styles": {str(real_file): {"color": "#1a9850", "alpha": 0.7}},
+            "produced_items": [{"path": str(real_file), "name": "layer_ok.shp", "kind": "vector"}],
+            "author_info": "地信24101班 余磊\n202412040132",
+        },
+    )
+    assert save_r.status_code == 200
+    load_r = client.get("/api/session/load", params={"workspace": ws})
+    assert load_r.status_code == 200
+    body = load_r.json()
+    assert body["found"] is True
+    assert body["session"]["active_order"] == [str(real_file)]
+    assert body["session"]["hidden_paths"] == []
+    assert "202412040132" in body["author_info"]
+
+
+def test_plan_markdown_archive_and_standard_workspace(tmp_path: Path) -> None:
+    """验证执行规划按关键词 .md 归档、切换、删除以及 5 段式标准科研目录初始化。"""
+    c = TestClient(app)
+    r_init = c.post("/api/workspace/init-standard", json={"folder": str(tmp_path)})
+    assert r_init.status_code == 200
+    body_init = r_init.json()
+    assert body_init["ok"] is True
+    for sub in ("01_原始数据", "02_规划与决策", "03_过程与脚本", "04_成果数据", "05_出版与工程"):
+        assert (tmp_path / sub).is_dir()
+
+    r_plan = c.post(
+        "/api/pipeline/plan",
+        json={
+            "meta": {
+                "title": "武汉汉阳社区生活圈可步性测度",
+                "crs": "EPSG:4547",
+                "scope": "纯步行路网 + POI去重双口径核验",
+                "workspace": str(tmp_path),
+            },
+            "steps": [
+                {"id": "step_1", "title": "路网拓扑清洗", "engine": "Python", "status": "completed"},
+                {"id": "step_2", "title": "五分位分级出图", "engine": "Terails", "status": "pending"},
+            ],
+        },
+    )
+    assert r_plan.status_code == 200
+
+    r_list = c.get("/api/pipeline/steps")
+    assert r_list.status_code == 200
+    list_body = r_list.json()
+    plans = list_body.get("plans") or []
+    assert len(plans) >= 1
+    plan_rec = next(p for p in plans if "可步性" in (p.get("title", "") + p.get("keyword", "")))
+    plan_id = plan_rec["id"]
+    md_path = Path(plan_rec["file_path"])
+    assert md_path.exists() and md_path.suffix == ".md"
+
+    r_act = c.post(f"/api/pipeline/plans/{plan_id}/activate")
+    assert r_act.status_code == 200
+    assert r_act.json()["meta"]["title"] == "武汉汉阳社区生活圈可步性测度"
+
+    r_del = c.delete(f"/api/pipeline/plans/{plan_id}")
+    assert r_del.status_code == 200
+    assert not md_path.exists()
+

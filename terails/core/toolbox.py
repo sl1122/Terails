@@ -238,10 +238,30 @@ def test_provider_connection(base_url: str, api_key: str) -> dict[str, Any]:
         return {"ok": False, "message": f"连接失败: {exc}"}
 
 
+_RASTER_MEM_CACHE: dict[str, dict[str, Any]] = {}
+_TRANSPARENT_1X1_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+    b"\x00\x00\x00\rIDATx\x9cc`\x00\x00\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def _tile_xyz_to_mercator_bbox(z: int, x: int, y: int) -> tuple[float, float, float, float]:
+    """将标准 Web Mercator (XYZ) 瓦片坐标转为 EPSG:3857 米制范围 (minx, miny, maxx, maxy)。"""
+    origin = 20037508.342789244
+    n = 1 << z
+    span = (2.0 * origin) / n
+    minx = -origin + x * span
+    maxx = minx + span
+    maxy = origin - y * span
+    miny = maxy - span
+    return minx, miny, maxx, maxy
+
+
 def raster_to_wgs84_overlay(tif_path: str | Path, cmap_name: str = "viridis") -> dict[str, Any]:
     """
-    将任意本地栅格 (.tif) 转为 WGS84 透明伪彩色 PNG + 四角经纬度坐标，
-    供 MapLibre GL JS image source 实时叠加预览（支持 DEM/坡度/核密度/双评价栅格）。
+    为任意本地栅格 (.tif) 构建轻量 EPSG:3857 VRT 虚拟视图与动态 XYZ 瓦片元数据：
+    - 毫秒级生成 VRT，不复制原栅格像素；
+    - 配合 render_raster_xyz_tile() 实现放大到 30m 单像元级别永不模糊的专业 GIS 渲染。
     """
     src = Path(tif_path)
     if not src.exists():
@@ -249,70 +269,188 @@ def raster_to_wgs84_overlay(tif_path: str | Path, cmap_name: str = "viridis") ->
 
     cache_dir = STATE_DIR / "raster_overlays"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    sig = hashlib.md5(f"{src.resolve()}|{src.stat().st_mtime_ns}|{cmap_name}".encode("utf-8")).hexdigest()[:12]
-    warped_tif = cache_dir / f"{src.stem}_{sig}_4326.tif"
-    out_png = cache_dir / f"{src.stem}_{sig}.png"
-    meta_json = cache_dir / f"{src.stem}_{sig}.json"
+    sig = hashlib.md5(f"{src.resolve()}|{src.stat().st_mtime_ns}|{cmap_name}|tile_v3".encode("utf-8")).hexdigest()[:12]
+    if sig in _RASTER_MEM_CACHE:
+        return _RASTER_MEM_CACHE[sig]
 
-    if out_png.exists() and meta_json.exists():
-        return json.loads(meta_json.read_text(encoding="utf-8"))
+    meta_json = cache_dir / f"{sig}_meta.json"
+    vrt_3857 = cache_dir / f"{sig}_3857.vrt"
+    if meta_json.exists() and vrt_3857.exists():
+        payload = json.loads(meta_json.read_text(encoding="utf-8"))
+        _RASTER_MEM_CACHE[sig] = payload
+        return payload
 
-    # 1. 重投影并降采样至最长边 640px 保证交互流畅
-    res = run_silent(
-        [_get_bin("gdalwarp"), "-overwrite", "-t_srs", "EPSG:4326", "-ts", "640", "0", "-r", "near", str(src), str(warped_tif)],
-        timeout=60,
+    # 1. 毫秒级创建 EPSG:3857 VRT 虚拟重投影视图（支持任意缩放级别按需真分辨率切片）
+    res_vrt = run_silent(
+        [_get_bin("gdalwarp"), "-overwrite", "-of", "VRT", "-t_srs", "EPSG:3857", "-r", "near", str(src), str(vrt_3857)],
+        timeout=30,
     )
-    if res.returncode != 0 or not warped_tif.exists():
-        raise RuntimeError(f"栅格重投影预览失败: {res.stderr[:240]}")
+    if res_vrt.returncode != 0 or not vrt_3857.exists():
+        raise RuntimeError(f"创建栅格动态瓦片视图失败: {res_vrt.stderr[:240]}")
 
-    # 2. 获取 WGS84 四角坐标
-    info_res = run_silent([_get_bin("gdalinfo"), "-json", str(warped_tif)], timeout=20)
-    if info_res.returncode != 0:
-        raise RuntimeError("读取栅格范围失败")
-    info = json.loads(info_res.stdout)
-    corners = info.get("cornerCoordinates") or {}
-    ul = corners.get("upperLeft")
-    ur = corners.get("upperRight")
-    lr = corners.get("lowerRight")
-    ll = corners.get("lowerLeft")
-    if not all([ul, ur, lr, ll]):
-        raise RuntimeError("无法提取栅格 WGS84 四角坐标")
-    coords = [ul, ur, lr, ll]
+    # 2. 获取原始统计值域与 EPSG:3857 / WGS84 范围
+    info_src_res = run_silent([_get_bin("gdalinfo"), "-json", "-stats", str(src)], timeout=25)
+    info_vrt_res = run_silent([_get_bin("gdalinfo"), "-json", str(vrt_3857)], timeout=15)
+    if info_src_res.returncode != 0 or info_vrt_res.returncode != 0:
+        raise RuntimeError("读取栅格统计或投影范围失败")
 
-    # 3. 用 gdaldem color-relief 或 PIL/matplotlib 生成透明 PNG（优先用 gdal_translate 转 RGBA/PNG 轻量方案）
+    info_src = json.loads(info_src_res.stdout)
+    info_vrt = json.loads(info_vrt_res.stdout)
+
+    # WGS84 经纬度四角与 bounds（供 MapLibre fitBounds 与瓦片边界裁剪）
+    wgs_ext = info_vrt.get("wgs84Extent") or {}
+    ring = ((wgs_ext.get("coordinates") or [[]])[0]) if isinstance(wgs_ext.get("coordinates"), list) else []
+    if ring:
+        lons = [float(pt[0]) for pt in ring]
+        lats = [float(pt[1]) for pt in ring]
+        west, east, south, north = min(lons), max(lons), min(lats), max(lats)
+    else:
+        west, south, east, north = 73.0, 18.0, 135.0, 54.0
+    coords = [[west, north], [east, north], [east, south], [west, south]]
+
+    c3857 = info_vrt.get("cornerCoordinates") or {}
+    ul3857 = c3857.get("upperLeft") or [-20037508.0, 20037508.0]
+    lr3857 = c3857.get("lowerRight") or [20037508.0, -20037508.0]
+    bounds_3857 = [float(ul3857[0]), float(lr3857[1]), float(lr3857[0]), float(ul3857[1])]
+
+    band0 = (info_src.get("bands") or [{}])[0]
+    bmin = band0.get("minimum")
+    bmax = band0.get("maximum")
+    btype = str(band0.get("type") or "")
+    nodata = band0.get("noDataValue")
+    is_five_lv = (
+        btype in {"Byte", "Int16", "UInt16", "Int32", "UInt32"}
+        and bmin is not None
+        and bmax is not None
+        and 1.0 <= float(bmin) <= 5.0
+        and 1.0 <= float(bmax) <= 5.0
+    )
+
+    from .symbology import DISCRETE_PALETTES
+
+    eff_cmap = cmap_name
+    if is_five_lv and eff_cmap not in DISCRETE_PALETTES:
+        low_n = src.name.lower()
+        eff_cmap = "water_cap_lv" if ("水" in low_n or "water" in low_n) else "dual_eval_lv"
+
+    payload = {
+        "ok": True,
+        "sig": sig,
+        "name": src.name,
+        "path": str(src),
+        "vrt_path": str(vrt_3857),
+        "tile_url": f"/api/map/raster-tile/{sig}/{{z}}/{{x}}/{{y}}.png",
+        "bounds": [west, south, east, north],
+        "bounds_3857": bounds_3857,
+        "coordinates": coords,
+        "vmin": float(bmin) if bmin is not None else 0.0,
+        "vmax": float(bmax) if bmax is not None else 1.0,
+        "nodata": nodata,
+        "is_discrete_lv": is_five_lv,
+        "effective_cmap": eff_cmap,
+    }
+    meta_json.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    if len(_RASTER_MEM_CACHE) > 48:
+        _RASTER_MEM_CACHE.clear()
+    _RASTER_MEM_CACHE[sig] = payload
+    return payload
+
+
+def render_raster_xyz_tile(sig: str, z: int, x: int, y: int) -> bytes:
+    """按需切出 256×256 Web Mercator 透明着色瓦片并落盘缓存，任意缩放级别永不模糊。"""
+    safe_sig = "".join(ch for ch in sig if ch.isalnum())[:16]
+    cache_dir = STATE_DIR / "raster_overlays"
+    meta = _RASTER_MEM_CACHE.get(safe_sig)
+    if meta is None:
+        meta_json = cache_dir / f"{safe_sig}_meta.json"
+        if not meta_json.exists():
+            return _TRANSPARENT_1X1_PNG
+        meta = json.loads(meta_json.read_text(encoding="utf-8"))
+        _RASTER_MEM_CACHE[safe_sig] = meta
+
+    # 1. 快速包络框相交过滤：不在栅格范围内的瓦片 0.1ms 返回透明图
+    tx0, ty0, tx1, ty1 = _tile_xyz_to_mercator_bbox(z, x, y)
+    bx0, by0, bx1, by1 = meta["bounds_3857"]
+    if tx1 <= bx0 or tx0 >= bx1 or ty1 <= by0 or ty0 >= by1:
+        return _TRANSPARENT_1X1_PNG
+
+    # 2. 命中磁盘瓦片缓存直接毫秒级返回
+    tile_dir = STATE_DIR / "raster_tiles" / safe_sig
+    tile_dir.mkdir(parents=True, exist_ok=True)
+    tile_png = tile_dir / f"{z}_{x}_{y}.png"
+    if tile_png.exists():
+        return tile_png.read_bytes()
+
+    vrt_path = meta["vrt_path"]
+    if not Path(vrt_path).exists():
+        return _TRANSPARENT_1X1_PNG
+
+    gray_png = tile_dir / f"{z}_{x}_{y}_g.png"
+    is_five_lv = bool(meta.get("is_discrete_lv"))
+    vmin = float(meta.get("vmin", 0.0))
+    vmax = float(meta.get("vmax", 1.0))
+    if vmax <= vmin:
+        vmax = vmin + 1.0
+
+    # 3. 仅切当前 256×256 瓦片窗口（projwin 顺序：ulx uly lrx lry）
+    if is_five_lv:
+        cmd = [
+            _get_bin("gdal_translate"),
+            "-of", "PNG",
+            "-projwin", str(tx0), str(ty1), str(tx1), str(ty0),
+            "-outsize", "256", "256",
+            "-r", "nearest",
+            "-scale", "0", "5", "0", "250",
+            "-ot", "Byte",
+            vrt_path, str(gray_png),
+        ]
+    else:
+        cmd = [
+            _get_bin("gdal_translate"),
+            "-of", "PNG",
+            "-projwin", str(tx0), str(ty1), str(tx1), str(ty0),
+            "-outsize", "256", "256",
+            "-r", "bilinear",
+            "-scale", str(vmin), str(vmax), "1", "255",
+            "-ot", "Byte",
+            vrt_path, str(gray_png),
+        ]
+
+    res = run_silent(cmd, timeout=20)
+    if res.returncode != 0 or not gray_png.exists():
+        return _TRANSPARENT_1X1_PNG
+
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     import numpy as np
-
-    # 通过 gdal_translate 输出 8-bit 灰度预览再着色（零 rasterio 依赖！）
-    gray_png = cache_dir / f"{src.stem}_{sig}_gray.png"
-    tr = run_silent(
-        [_get_bin("gdal_translate"), "-of", "PNG", "-scale", "-ot", "Byte", str(warped_tif), str(gray_png)],
-        timeout=30,
-    )
-    if tr.returncode != 0 or not gray_png.exists():
-        raise RuntimeError(f"栅格转预览图失败: {tr.stderr[:200]}")
+    from .symbology import get_matplotlib_cmap
 
     arr = plt.imread(str(gray_png))
+    gray_png.unlink(missing_ok=True)
+    # 顺手清理 gdal_translate 生成的 .aux.xml
+    Path(str(gray_png) + ".aux.xml").unlink(missing_ok=True)
+
     if arr.ndim == 3:
         val = arr[:, :, 0]
-        alpha = arr[:, :, 3] if arr.shape[2] >= 4 else (val > 0).astype(float)
+        alpha = arr[:, :, 3] if arr.shape[2] >= 4 else (val > 0.002).astype(float)
     else:
         val = arr
-        alpha = (val > 0).astype(float)
-    cmap = plt.get_cmap(cmap_name)
-    rgba = cmap(val)
-    rgba[:, :, 3] = np.where(alpha > 0.01, 0.78, 0.0)
-    plt.imsave(str(out_png), rgba)
+        alpha = (val > 0.002).astype(float)
 
-    payload = {
-        "ok": True,
-        "name": src.name,
-        "path": str(src),
-        "png_file": out_png.name,
-        "image_url": f"/api/map/raster-overlay/{out_png.name}",
-        "coordinates": coords,
-    }
-    meta_json.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    return payload
+    if not np.any(alpha > 0.01):
+        tile_png.write_bytes(_TRANSPARENT_1X1_PNG)
+        return _TRANSPARENT_1X1_PNG
+
+    cmap = get_matplotlib_cmap(meta.get("effective_cmap") or "viridis")
+    if is_five_lv:
+        lv = np.clip(np.round(val * 255.0 / 50.0).astype(int), 0, 5)
+        norm_v = np.where(lv >= 1, (lv - 1) / 4.0, 0.0)
+        rgba = cmap(norm_v)
+        rgba[:, :, 3] = np.where((alpha > 0.01) & (lv >= 1), 0.90, 0.0)
+    else:
+        rgba = cmap(val)
+        rgba[:, :, 3] = np.where(alpha > 0.01, 0.86, 0.0)
+
+    plt.imsave(str(tile_png), rgba)
+    return tile_png.read_bytes()

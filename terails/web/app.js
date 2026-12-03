@@ -45,6 +45,12 @@ const state = {
   layerStyles: new Map(), // path -> { label, color, alpha, label_field }
   geojsonCache: new Map(),
   rasterBoundsCache: new Map(), // path -> [[lng, lat], ...]
+  rasterOverlayCache: new Map(), // `${path}::${cmap}` -> { image_url, coordinates }
+  mapLayerMeta: new Map(), // path -> { srcId, layerIds, kind, cmap }
+  mapCatalogLoaded: false,
+  explorerSubTab: "active",
+  expandedLayerPath: "",
+  openTreeGroups: new Set(["produced", "vector", "raster"]),
   map: null,
   config: null,
   chatHistory: [],
@@ -62,6 +68,18 @@ const state = {
   tableData: { path: "", name: "", columns: [], rows: [], sortCol: "", sortAsc: true, filter: "" },
   currentQgisSchema: null,
   lastPubPdf: "",
+  pubGallery: [],
+  activePubIdx: -1,
+  pendingDecisionId: "",
+  lastCompiledPrompt: "",
+  selectedDecisionRecord: null,
+  decisionsDir: "",
+  decisionHistory: [],
+  panelPaths: [],
+  savedPlans: [],
+  plansDir: "",
+  activePlanId: "",
+  lightboxZoom: 1,
 };
 
 async function api(url, opts = {}) {
@@ -137,8 +155,10 @@ function getSmartLayerStyle(path, geomType = "", idx = 0) {
 
   if (isRaster) {
     defColor = "#f59e0b";
-    defAlpha = 0.78;
-    if (/(dem|高程|elev)/i.test(low)) defCmap = "terrain";
+    defAlpha = 0.84;
+    if (/(水环境|水容量|water_cap)/i.test(low)) defCmap = "water_cap_lv";
+    else if (/(大气|环境容量|_lv_|双评价|分级)/i.test(low)) defCmap = "dual_eval_lv";
+    else if (/(dem|高程|elev)/i.test(low)) defCmap = "terrain";
     else if (/(slope|坡度|resist|阻力)/i.test(low)) defCmap = "YlOrRd";
     else if (/(lulc|土地利用|landuse|glc)/i.test(low)) defCmap = "tab10";
     else if (/(hq|habitat|eco|green|生态|生境)/i.test(low)) defCmap = "RdYlGn";
@@ -214,7 +234,7 @@ function moveActiveLayer(path, delta) {
   state.activeOrder.splice(next, 0, item);
   renderActiveLayers();
   renderLayerStyleEditor();
-  syncMapLayers();
+  if (!reorderMapLayersFast()) syncMapLayers({ fitBounds: false });
 }
 
 function registerProducedLayer(filePath, labelHint = "") {
@@ -238,7 +258,9 @@ function registerProducedLayer(filePath, labelHint = "") {
   renderActiveLayers();
   renderLayerTree();
   renderLayerStyleEditor();
+  renderPanelAssignSelectors();
   if (state.currentQgisSchema) renderQgisParamForm(state.currentQgisSchema);
+  scheduleSaveSession();
   reportUiState();
 }
 
@@ -324,15 +346,34 @@ async function handleUiAction(action, payload = {}) {
   } else if (action === "show_publication" && p.preview_url) {
     if (p.title) $("mapTitle").value = p.title;
     switchTopTab("publication");
-    const img = $("pubMapImg");
-    img.src = `${p.preview_url}?t=${Date.now()}`;
-    img.hidden = false;
-    $("pubEmpty").hidden = true;
-    if (p.pdf) {
-      state.lastPubPdf = p.pdf;
-      $("btnOpenPubDir").hidden = false;
+    pushPubGalleryItem({
+      title: p.title || $("mapTitle").value || "科研专题图",
+      layoutMode: p.layout_mode || "1x1",
+      previewUrl: `${p.preview_url}?t=${Date.now()}`,
+      pngPath: p.png_path || p.preview_png || p.png || "",
+      pdf: p.pdf || "",
+    });
+    showLiveBanner("✓ 600 DPI 科研成图已加入图幅队列");
+  } else if (action === "request_decision") {
+    state.pendingDecisionId = p.decision_id || "";
+    switchTopTab("publication");
+    updateGateBadge(true);
+    if ($("decisionSub")) {
+      $("decisionSub").textContent = p.summary || "⚡ Agent 正在等待你确认排布、.aprx 选项与备注...";
     }
-    showLiveBanner("✓ 600 DPI 科研成图已生成");
+    const defs = p.defaults || {};
+    if (defs.layout_mode && $("pubLayoutMode")) $("pubLayoutMode").value = defs.layout_mode;
+    if (typeof defs.generate_aprx === "boolean" && $("chkGenAprx")) $("chkGenAprx").checked = defs.generate_aprx;
+    if (defs.notes && $("pubAgentNotes")) $("pubAgentNotes").value = defs.notes;
+    renderPanelAssignSelectors();
+    if ($("decisionCardHead")) $("decisionCardHead").textContent = "⚡ Agent 正在闸门等待确认";
+    if ($("decisionStatus")) {
+      $("decisionStatus").textContent = "请核对上方标题、排布、.aprx 选项与备注，点击「✓ 确认并下发给 Agent 执行」即可直接唤醒继续执行。";
+    }
+    showLiveBanner("⚡ Agent 正在出版布局页等待你的交付确认", 8000);
+  } else if (action === "decision_consumed") {
+    refreshDecisionState();
+    showLiveBanner("✓ Agent 已接收你的决策指令并开始执行");
   } else if (action === "refresh_pipeline") {
     refreshPipelineView();
   } else if (action === "open_folder" && p.folder) {
@@ -479,10 +520,15 @@ function applyBasemap(key) {
       updateBasemapToggleUI();
     }
   }
+  state.mapLayerMeta.clear();
   state.map.setStyle(BASEMAPS[key] || BASEMAPS.esri_dark_gray);
   // 双保险重绘图层：解决 MapLibre 切换深浅材质/底图时 style.load 瞬间 isStyleLoaded() 为 false 导致图层丢失
-  state.map.once("style.load", () => _doSyncMapLayers(true));
-  setTimeout(() => _doSyncMapLayers(true), 240);
+  state.map.once("style.load", () => _doSyncMapLayers({ force: true, forceRebuild: true, fitBounds: false }));
+  setTimeout(() => {
+    if (state.activeOrder.length > 0 && state.mapLayerMeta.size === 0) {
+      _doSyncMapLayers({ force: true, forceRebuild: true, fitBounds: false });
+    }
+  }, 240);
 }
 
 function switchRail(name) {
@@ -500,7 +546,10 @@ function switchRail(name) {
   if (name === "toolbox" && !$("qgisAlgList").children.length) {
     loadQgisAlgorithms("");
   }
-  if (name === "carto") renderLayerStyleEditor();
+  if (name === "carto") {
+    ensureMapCatalogLoaded();
+    renderLayerStyleEditor();
+  }
 }
 
 function switchTopTab(name) {
@@ -517,6 +566,7 @@ function switchTopTab(name) {
     $(view).hidden = !on;
   });
   if (valid === "interactive" && state.map) setTimeout(() => state.map.resize(), 40);
+  if (valid === "publication") ensureMapCatalogLoaded();
   if (valid === "pipeline") refreshPipelineView();
   reportUiState();
 }
@@ -550,10 +600,30 @@ async function refreshPipelineView() {
     const box = $("pipelineList");
     const meta = res.meta || {};
     state.currentPlanMeta = meta;
+    state.savedPlans = Array.isArray(res.plans) ? res.plans : [];
+    state.plansDir = res.plans_dir || state.plansDir;
+    state.activePlanId = meta.plan_id || "";
+
+    const sel = $("savedPlansSelect");
+    if (sel) {
+      const opts = [
+        `<option value="">${meta.title ? `当前：${escapeHtml(meta.title)}` : "当前活跃规划（暂无）"}</option>`,
+        ...state.savedPlans.map((p) => {
+          const ts = (p.updated_at || "").slice(5, 16);
+          const lbl = `${p.keyword || p.title || p.id}${ts ? ` · ${ts}` : ""} (${p.step_count || 0}步)`;
+          return `<option value="${escapeHtml(p.id)}" ${p.id === state.activePlanId ? "selected" : ""}>${escapeHtml(lbl)}</option>`;
+        }),
+      ];
+      sel.innerHTML = opts.join("");
+    }
+    if ($("btnDeleteSavedPlan")) {
+      $("btnDeleteSavedPlan").hidden = !state.activePlanId || !state.savedPlans.some((p) => p.id === state.activePlanId);
+    }
+
     const steps = res.steps || [];
 
     if (!steps.length && !meta.title) {
-      box.innerHTML = `<div class="empty-tip">暂无执行规划。由外部 Agent 推送结构化规划或运行 QGIS 算法后自动生成。</div>`;
+      box.innerHTML = `<div class="empty-tip">暂无执行规划。由外部 Agent 推送结构化规划或运行 QGIS 算法后自动生成（历史规划已按关键词 .md 归档在右上角下拉框）。</div>`;
       return;
     }
 
@@ -713,62 +783,254 @@ function toggleTheme() {
 
 let _syncMapRunning = false;
 let _syncMapPending = false;
+let _syncMapPendingOpts = { force: false, forceRebuild: false, fitBounds: false };
 let _syncMapTimer = null;
 
-function syncMapLayers() {
+function getStableLayerKey(path) {
+  let h = 2166136261;
+  const s = String(path || "");
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function applyLayerVisibilityFast(path, visible) {
+  if (!state.map || !state.map.getStyle()) return false;
+  const rec = state.mapLayerMeta.get(path);
+  if (!rec) return false;
+  const vis = visible ? "visible" : "none";
+  for (const id of rec.layerIds) {
+    if (state.map.getLayer(id)) state.map.setLayoutProperty(id, "visibility", vis);
+  }
+  reportUiState();
+  return true;
+}
+
+function applyLayerPaintFast(path) {
+  if (!state.map || !state.map.getStyle()) return false;
+  const rec = state.mapLayerMeta.get(path);
+  if (!rec) return false;
+  const idx = Math.max(0, state.activeOrder.indexOf(path));
+  const meta = getLayerMeta(path);
+  const st = getSmartLayerStyle(path, meta?.geom_type || "", idx);
+  if (rec.kind === "raster") {
+    const id = rec.layerIds[0];
+    if (id && state.map.getLayer(id)) state.map.setPaintProperty(id, "raster-opacity", st.alpha);
+    return true;
+  }
+  if (rec.kind === "polygon") {
+    const [fillId, lineId] = rec.layerIds;
+    if (fillId && state.map.getLayer(fillId)) {
+      state.map.setPaintProperty(fillId, "fill-color", st.color);
+      state.map.setPaintProperty(fillId, "fill-opacity", st.alpha);
+    }
+    if (lineId && state.map.getLayer(lineId)) {
+      state.map.setPaintProperty(lineId, "line-color", st.color);
+    }
+    return true;
+  }
+  if (rec.kind === "line") {
+    const id = rec.layerIds[0];
+    if (id && state.map.getLayer(id)) {
+      state.map.setPaintProperty(id, "line-color", st.color);
+      state.map.setPaintProperty(id, "line-opacity", st.alpha);
+    }
+    return true;
+  }
+  if (rec.kind === "point") {
+    const id = rec.layerIds[0];
+    if (id && state.map.getLayer(id)) {
+      state.map.setPaintProperty(id, "circle-color", st.color);
+      state.map.setPaintProperty(id, "circle-opacity", st.alpha);
+    }
+    return true;
+  }
+  return false;
+}
+
+function reorderMapLayersFast() {
+  if (!state.map || !state.map.getStyle()) return false;
+  if (state.activeOrder.some((p) => !state.mapLayerMeta.has(p))) return false;
+  for (const p of state.activeOrder) {
+    const rec = state.mapLayerMeta.get(p);
+    if (!rec) continue;
+    for (const id of rec.layerIds) {
+      if (state.map.getLayer(id)) state.map.moveLayer(id);
+    }
+  }
+  reportUiState();
+  return true;
+}
+
+function syncMapLayers(opts = {}) {
+  const merged = {
+    force: Boolean(opts.force),
+    forceRebuild: Boolean(opts.forceRebuild),
+    fitBounds: opts.fitBounds === undefined ? true : Boolean(opts.fitBounds),
+  };
   return new Promise((resolve) => {
     clearTimeout(_syncMapTimer);
     _syncMapTimer = setTimeout(async () => {
-      await _doSyncMapLayers();
+      await _doSyncMapLayers(merged);
       resolve();
-    }, 90);
+    }, 16);
   });
 }
 
-async function _doSyncMapLayers(force = false) {
+async function _doSyncMapLayers(opts = {}) {
+  const { force = false, forceRebuild = false, fitBounds = false } =
+    typeof opts === "boolean" ? { force: opts, forceRebuild: opts, fitBounds: false } : opts;
   if (!state.map) return;
   const styleReady = Boolean(state.map.getStyle && state.map.getStyle());
   if (!force && !state.map.isStyleLoaded()) return;
   if (force && !styleReady) return;
   if (_syncMapRunning) {
     _syncMapPending = true;
+    _syncMapPendingOpts = {
+      force: _syncMapPendingOpts.force || force,
+      forceRebuild: _syncMapPendingOpts.forceRebuild || forceRebuild,
+      fitBounds: _syncMapPendingOpts.fitBounds || fitBounds,
+    };
     return;
   }
   _syncMapRunning = true;
   try {
-    await _renderMapLayersInner();
+    await _renderMapLayersInner({ forceRebuild, fitBounds });
   } finally {
     _syncMapRunning = false;
     if (_syncMapPending) {
+      const nextOpts = { ..._syncMapPendingOpts };
       _syncMapPending = false;
-      _doSyncMapLayers(true);
+      _syncMapPendingOpts = { force: false, forceRebuild: false, fitBounds: false };
+      _doSyncMapLayers({ ...nextOpts, force: true });
     }
   }
 }
 
-async function _renderMapLayersInner() {
+async function _renderMapLayersInner({ forceRebuild = false, fitBounds = false } = {}) {
   if (!state.map || !state.map.getStyle()) return;
 
-  for (const id of state.map.getStyle().layers.map((l) => l.id)) {
-    if (id.startsWith("terails_lyr_")) state.map.removeLayer(id);
-  }
-  for (const sid of Object.keys(state.map.getStyle().sources)) {
-    if (sid.startsWith("terails_src_")) state.map.removeSource(sid);
+  if (forceRebuild) {
+    for (const id of state.map.getStyle().layers.map((l) => l.id)) {
+      if (id.startsWith("terails_lyr_")) state.map.removeLayer(id);
+    }
+    for (const sid of Object.keys(state.map.getStyle().sources)) {
+      if (sid.startsWith("terails_src_")) state.map.removeSource(sid);
+    }
+    state.mapLayerMeta.clear();
   }
 
-  const visiblePaths = state.activeOrder.filter((p) => !state.hiddenPaths.has(p));
-  let idx = 0;
-  for (const path of visiblePaths) {
+  const activeSet = new Set(state.activeOrder);
+  // 1. 仅移除已从工作图层移出的项
+  for (const [p, rec] of [...state.mapLayerMeta.entries()]) {
+    if (!activeSet.has(p)) {
+      for (const id of rec.layerIds) {
+        if (state.map.getLayer(id)) state.map.removeLayer(id);
+      }
+      if (state.map.getSource(rec.srcId)) state.map.removeSource(rec.srcId);
+      state.mapLayerMeta.delete(p);
+    }
+  }
+
+  // 2. 并发预取尚未缓存的新图层数据，避免串行阻塞造成画面卡顿
+  const prefetchTasks = [];
+  for (let idx = 0; idx < state.activeOrder.length; idx++) {
+    const path = state.activeOrder[idx];
+    const isRaster = /\.(tif|tiff|img)$/i.test(path);
+    const existing = state.mapLayerMeta.get(path);
+    if (isRaster) {
+      const st = getSmartLayerStyle(path, "Raster", idx);
+      const cmap = st.cmap || "viridis";
+      const cacheKey = `${path}::${cmap}`;
+      if (!state.rasterOverlayCache.has(cacheKey) && !(existing && existing.cmap === cmap)) {
+        prefetchTasks.push(
+          api("/api/map/raster", { method: "POST", body: JSON.stringify({ path, cmap }) })
+            .then((ov) => state.rasterOverlayCache.set(cacheKey, ov))
+            .catch(() => {})
+        );
+      }
+    } else if (!state.geojsonCache.has(path) && !existing) {
+      prefetchTasks.push(
+        api("/api/map/geojson", { method: "POST", body: JSON.stringify({ path }) })
+          .then((gj) => state.geojsonCache.set(path, gj))
+          .catch(() => {})
+      );
+    }
+  }
+  if (prefetchTasks.length > 0) {
+    setStatus(`正在并发加载 ${prefetchTasks.length} 个空间图层...`);
+    await Promise.allSettled(prefetchTasks);
+  }
+
+  // 3. 增量加载新图层，或仅同步已存在图层的显隐与样式
+  let addedAny = false;
+  for (let idx = 0; idx < state.activeOrder.length; idx++) {
+    const path = state.activeOrder[idx];
+    const visible = !state.hiddenPaths.has(path);
+    const visStr = visible ? "visible" : "none";
     try {
-      const srcId = `terails_src_${idx}`;
+      const key = getStableLayerKey(path);
+      const srcId = `terails_src_${key}`;
       const meta = getLayerMeta(path);
-      if (/\.(tif|tiff|img)$/i.test(path)) {
+      const isRaster = /\.(tif|tiff|img)$/i.test(path);
+      const existing = state.mapLayerMeta.get(path);
+
+      if (isRaster) {
         const st = getSmartLayerStyle(path, "Raster", idx);
-        const ov = await api("/api/map/raster", { method: "POST", body: JSON.stringify({ path, cmap: st.cmap || "viridis" }) });
+        const cmap = st.cmap || "viridis";
+        if (existing && existing.cmap === cmap && state.map.getSource(existing.srcId)) {
+          applyLayerVisibilityFast(path, visible);
+          applyLayerPaintFast(path);
+          continue;
+        }
+        // 色带变更时移除旧栅格源
+        if (existing) {
+          for (const id of existing.layerIds) if (state.map.getLayer(id)) state.map.removeLayer(id);
+          if (state.map.getSource(existing.srcId)) state.map.removeSource(existing.srcId);
+          state.mapLayerMeta.delete(path);
+        }
+        const cacheKey = `${path}::${cmap}`;
+        let ov = state.rasterOverlayCache.get(cacheKey);
+        if (!ov) {
+          ov = await api("/api/map/raster", { method: "POST", body: JSON.stringify({ path, cmap }) });
+          state.rasterOverlayCache.set(cacheKey, ov);
+        }
         state.rasterBoundsCache.set(path, ov.coordinates);
-        state.map.addSource(srcId, { type: "image", url: `${ov.image_url}?t=${Date.now()}`, coordinates: ov.coordinates });
-        state.map.addLayer({ id: `terails_lyr_ras_${idx}`, type: "raster", source: srcId, paint: { "raster-opacity": st.alpha } });
-        idx += 1;
+        if (state.map.getSource(srcId)) state.map.removeSource(srcId);
+        if (ov.tile_url) {
+          state.map.addSource(srcId, {
+            type: "raster",
+            tiles: [`${location.origin}${ov.tile_url}`],
+            tileSize: 256,
+            bounds: ov.bounds || undefined,
+            minzoom: 0,
+            maxzoom: 17,
+          });
+        } else {
+          state.map.addSource(srcId, { type: "image", url: ov.image_url, coordinates: ov.coordinates });
+        }
+        const lyrId = `terails_lyr_ras_${key}`;
+        state.map.addLayer({
+          id: lyrId,
+          type: "raster",
+          source: srcId,
+          layout: { visibility: visStr },
+          paint: {
+            "raster-opacity": st.alpha,
+            "raster-resampling": ov.is_discrete_lv ? "nearest" : "linear",
+            "raster-fade-duration": 0,
+          },
+        });
+        state.mapLayerMeta.set(path, { srcId, layerIds: [lyrId], kind: "raster", cmap });
+        addedAny = true;
+        continue;
+      }
+
+      if (existing && state.map.getSource(existing.srcId)) {
+        applyLayerVisibilityFast(path, visible);
+        applyLayerPaintFast(path);
         continue;
       }
 
@@ -779,39 +1041,50 @@ async function _renderMapLayersInner() {
       }
       const firstType = gj.features?.[0]?.geometry?.type || meta?.geom_type || "";
       const st = getSmartLayerStyle(path, firstType, idx);
+      if (state.map.getSource(srcId)) state.map.removeSource(srcId);
       state.map.addSource(srcId, { type: "geojson", data: gj });
 
       if (firstType.includes("Polygon")) {
+        const fillId = `terails_lyr_fill_${key}`;
+        const lineId = `terails_lyr_line_${key}`;
         state.map.addLayer({
-          id: `terails_lyr_fill_${idx}`,
+          id: fillId,
           type: "fill",
           source: srcId,
+          layout: { visibility: visStr },
           paint: { "fill-color": st.color, "fill-opacity": st.alpha },
         });
         state.map.addLayer({
-          id: `terails_lyr_line_${idx}`,
+          id: lineId,
           type: "line",
           source: srcId,
+          layout: { visibility: visStr },
           paint: {
             "line-color": st.color,
             "line-width": st.isBoundary ? 1.6 : 1.1,
             "line-opacity": st.isBoundary ? 0.92 : 0.85,
           },
         });
+        state.mapLayerMeta.set(path, { srcId, layerIds: [fillId, lineId], kind: "polygon", cmap: "" });
       } else if (firstType.includes("Line")) {
+        const lineId = `terails_lyr_line_${key}`;
         state.map.addLayer({
-          id: `terails_lyr_line_${idx}`,
+          id: lineId,
           type: "line",
           source: srcId,
+          layout: { visibility: visStr },
           paint: { "line-color": st.color, "line-width": 0.95, "line-opacity": st.alpha },
         });
+        state.mapLayerMeta.set(path, { srcId, layerIds: [lineId], kind: "line", cmap: "" });
       } else {
+        const ptId = `terails_lyr_pt_${key}`;
         const featCount = gj.features?.length || 0;
         const isDense = featCount > 300;
         state.map.addLayer({
-          id: `terails_lyr_pt_${idx}`,
+          id: ptId,
           type: "circle",
           source: srcId,
+          layout: { visibility: visStr },
           paint: {
             "circle-radius": isDense ? 2.6 : 4.8,
             "circle-color": st.color,
@@ -820,11 +1093,22 @@ async function _renderMapLayersInner() {
             "circle-stroke-width": isDense ? 0.5 : 1.1,
           },
         });
+        state.mapLayerMeta.set(path, { srcId, layerIds: [ptId], kind: "point", cmap: "" });
       }
-      idx += 1;
+      addedAny = true;
     } catch (_) {}
   }
-  fitMapToLoadedLayers();
+
+  // 3. 按 activeOrder 从底到顶统一图层堆叠顺序
+  for (const p of state.activeOrder) {
+    const rec = state.mapLayerMeta.get(p);
+    if (!rec) continue;
+    for (const id of rec.layerIds) {
+      if (state.map.getLayer(id)) state.map.moveLayer(id);
+    }
+  }
+
+  if (fitBounds && addedAny) fitMapToLoadedLayers();
   reportUiState();
 }
 
@@ -875,6 +1159,49 @@ async function openFolder() {
   else $("folderInput").focus();
 }
 
+let _saveSessTimer = null;
+
+function scheduleSaveSession() {
+  clearTimeout(_saveSessTimer);
+  _saveSessTimer = setTimeout(async () => {
+    try {
+      const stylesObj = {};
+      for (const [k, v] of state.layerStyles.entries()) stylesObj[k] = v;
+      await api("/api/session/save", {
+        method: "POST",
+        body: JSON.stringify({
+          workspace: state.workspace?.root || "",
+          active_order: state.activeOrder,
+          hidden_paths: [...state.hiddenPaths],
+          layer_styles: stylesObj,
+          produced_items: state.producedItems.slice(0, 40),
+          pub_gallery: state.pubGallery.slice(-12),
+        }),
+      });
+    } catch (_) {}
+  }, 400);
+}
+
+async function addLayerFilesFromDialog() {
+  if (!window.pywebview?.api?.pick_files) {
+    setStatus("请在桌面端点击「+ 添加图层」或直接输入目录路径打开");
+    return;
+  }
+  const files = await window.pywebview.api.pick_files();
+  if (!files || !files.length) return;
+  let added = 0;
+  for (const fp of files) {
+    registerProducedLayer(fp, "");
+    added += 1;
+  }
+  if (added > 0) {
+    switchExplorerSubTab("active");
+    await syncMapLayers({ fitBounds: true });
+    scheduleSaveSession();
+    setStatus(`已跨目录添加 ${added} 个图层至工作画布`);
+  }
+}
+
 async function loadWorkspace(folder) {
   setStatus("正在静默扫描工作区（含 .gdb 展开）...");
   try {
@@ -887,19 +1214,67 @@ async function loadWorkspace(folder) {
     $("workspaceBadge").textContent = data.root;
     $("sbCrs").textContent = data.crs_list.length ? `CRS: ${data.crs_list[0]}` : "CRS: —";
 
-    data.items
-      .filter((i) => i.kind === "vector" && !isInternalTableName(i.name) && !/(格网|grid|fishnet)/i.test(i.name))
-      .slice(0, 3)
-      .forEach((v) => addActiveLayer(v.path, true));
+    // 优先恢复该工作区上次保存的会话（含跨目录分析产出、工作图层、符号与出版图队列）
+    let restored = false;
+    try {
+      const sres = await api(`/api/session/load?workspace=${encodeURIComponent(data.root)}`);
+      if (sres.found && sres.session) {
+        const ss = sres.session;
+        if (Array.isArray(ss.produced_items) && ss.produced_items.length) {
+          state.producedItems = ss.produced_items;
+        }
+        if (ss.layer_styles && typeof ss.layer_styles === "object") {
+          for (const [k, v] of Object.entries(ss.layer_styles)) state.layerStyles.set(k, v);
+        }
+        if (Array.isArray(ss.active_order) && ss.active_order.length) {
+          ss.active_order.forEach((p) => addActiveLayer(p, false));
+          (ss.hidden_paths || []).forEach((p) => state.hiddenPaths.add(p));
+          restored = true;
+        }
+        if (Array.isArray(ss.pub_gallery) && ss.pub_gallery.length) {
+          state.pubGallery = ss.pub_gallery;
+          showPubGalleryAt(state.pubGallery.length - 1);
+        }
+      }
+    } catch (_) {}
+
+    if (!restored) {
+      data.items
+        .filter((i) => i.kind === "vector" && !isInternalTableName(i.name) && !/(格网|grid|fishnet)/i.test(i.name))
+        .slice(0, 3)
+        .forEach((v) => addActiveLayer(v.path, true));
+    }
+
     renderActiveLayers();
     renderLayerTree();
     renderLayerStyleEditor();
+    renderPanelAssignSelectors();
     if (state.currentQgisSchema) renderQgisParamForm(state.currentQgisSchema);
-    await syncMapLayers();
-    setStatus(`已加载 ${data.count} 项空间数据`);
+    await syncMapLayers({ fitBounds: true });
+    refreshPipelineView();
+    setStatus(restored ? `已恢复上次工作台会话（${state.activeOrder.length} 个工作图层 · ${state.producedItems.length} 项产出）` : `已加载 ${data.count} 项空间数据`);
   } catch (err) {
     setStatus(`扫描失败: ${err.message}`);
   }
+}
+
+const RAMP_GRADIENTS = {
+  dual_eval_lv: "linear-gradient(90deg,#1a9850,#91cf60,#fee08b,#fc8d59,#d73027)",
+  water_cap_lv: "linear-gradient(90deg,#2166ac,#67a9cf,#f7f5bc,#f4a582,#b2182b)",
+  terrain: "linear-gradient(90deg,#3b82f6,#4ade80,#eab308,#92400e)",
+  YlOrRd: "linear-gradient(90deg,#fef08a,#fb923c,#dc2626)",
+  RdYlGn: "linear-gradient(90deg,#dc2626,#facc15,#16a34a)",
+  viridis: "linear-gradient(90deg,#440154,#21918c,#fde725)",
+  tab10: "linear-gradient(90deg,#1f77b4,#ff7f0e,#2ca02c,#d62728)",
+};
+
+function switchExplorerSubTab(tab) {
+  state.explorerSubTab = tab === "catalog" ? "catalog" : "active";
+  const isAct = state.explorerSubTab === "active";
+  $("subTabActive")?.classList.toggle("active", isAct);
+  $("subTabCatalog")?.classList.toggle("active", !isAct);
+  if ($("activeLayersSection")) $("activeLayersSection").hidden = !isAct;
+  if ($("catalogSection")) $("catalogSection").hidden = isAct;
 }
 
 function renderActiveLayers() {
@@ -908,7 +1283,7 @@ function renderActiveLayers() {
   if (!box) return;
   if (countEl) countEl.textContent = String(state.activeOrder.length);
   if (!state.activeOrder.length) {
-    box.innerHTML = `<div class="empty-tip" style="padding:10px 6px;">从下方目录点击「+」加入实际分析与出图图层。</div>`;
+    box.innerHTML = `<div class="empty-tip" style="padding:14px 8px;">暂无工作图层，切至「项目文件」点击条目即可一键叠加。</div>`;
     return;
   }
 
@@ -919,70 +1294,98 @@ function renderActiveLayers() {
       const orderIdx = state.activeOrder.length - 1 - dispIdx;
       const meta = getLayerMeta(p);
       const isRaster = /\.(tif|tiff|img)$/i.test(p) || meta?.kind === "raster";
-      const isProduced = Boolean(meta?.is_produced) || /[\\/]qgis_runs[\\/]/i.test(p);
       const st = getSmartLayerStyle(p, meta?.geom_type || "", orderIdx);
       const visible = !state.hiddenPaths.has(p);
+      const expanded = state.expandedLayerPath === p;
       const shortName = st.label || meta?.name || p.split(/[\\/]/).pop();
-      const kindBadge = isRaster ? `<span class="tree-tag kind-badge-ras">栅格</span>` : `<span class="tree-tag kind-badge-vec">矢量</span>`;
-      const outBadge = isProduced ? `<span class="tree-tag">产出</span>` : "";
+      const rampBg = RAMP_GRADIENTS[st.cmap] || RAMP_GRADIENTS.viridis;
+      const symbolEl = isRaster
+        ? `<span class="ramp-pill act-toggle-drawer" data-path="${escapeHtml(p)}" style="background:${rampBg}" title="点击展开符号设置"></span>`
+        : `<input type="color" class="active-swatch act-color" data-path="${escapeHtml(p)}" value="${escapeHtml(st.color)}" title="调整图层颜色" />`;
       return `
-        <div class="active-card ${visible ? "" : "is-hidden"}" data-path="${escapeHtml(p)}">
+        <div class="active-card ${visible ? "" : "is-hidden"} ${expanded ? "is-expanded" : ""}" data-path="${escapeHtml(p)}">
           <div class="active-row-top">
             <input type="checkbox" class="act-vis" data-path="${escapeHtml(p)}" ${visible ? "checked" : ""} title="显示/隐藏" />
-            ${isRaster ? "" : `<input type="color" class="active-swatch act-color" data-path="${escapeHtml(p)}" value="${escapeHtml(st.color)}" title="调整图层颜色" />`}
-            <span class="tree-name act-name" data-path="${escapeHtml(p)}" data-raster="${isRaster ? "1" : "0"}" title="${escapeHtml(p)}">${escapeHtml(shortName)}</span>
-            ${outBadge}${kindBadge}
-            <button class="mini-icon-btn act-up" data-path="${escapeHtml(p)}" title="上移一层">↑</button>
-            <button class="mini-icon-btn act-down" data-path="${escapeHtml(p)}" title="下移一层">↓</button>
+            ${symbolEl}
+            <span class="tree-name act-name act-toggle-drawer" data-path="${escapeHtml(p)}" title="${escapeHtml(p)}">${escapeHtml(shortName)}</span>
+            <button class="mini-icon-btn act-toggle-drawer" data-path="${escapeHtml(p)}" title="展开/收起样式与调序">${expanded ? "▴" : "▾"}</button>
             <button class="mini-icon-btn act-rm" data-path="${escapeHtml(p)}" title="移出工作图层">×</button>
           </div>
-          <div class="active-row-ctrl">
-            <span>透明</span>
-            <input type="range" class="active-alpha act-alpha" data-path="${escapeHtml(p)}" min="0.04" max="1" step="0.02" value="${st.alpha}" />
-            <span class="mono-dim">${Math.round(st.alpha * 100)}%</span>
-            ${
-              isRaster
-                ? `<select class="act-cmap" data-path="${escapeHtml(p)}" style="width:74px;padding:1px 4px;font-size:10px;">
-                    <option value="terrain" ${st.cmap === "terrain" ? "selected" : ""}>地形</option>
-                    <option value="YlOrRd" ${st.cmap === "YlOrRd" ? "selected" : ""}>暖红</option>
-                    <option value="RdYlGn" ${st.cmap === "RdYlGn" ? "selected" : ""}>生态绿</option>
-                    <option value="viridis" ${st.cmap === "viridis" ? "selected" : ""}>翠紫</option>
-                    <option value="tab10" ${st.cmap === "tab10" ? "selected" : ""}>分类</option>
-                  </select>`
-                : ""
-            }
-          </div>
+          ${
+            expanded
+              ? `<div class="active-drawer">
+                  <div class="active-row-ctrl">
+                    <span>透明</span>
+                    <input type="range" class="active-alpha act-alpha" data-path="${escapeHtml(p)}" min="0.04" max="1" step="0.02" value="${st.alpha}" />
+                    <span class="mono-dim alpha-val">${Math.round(st.alpha * 100)}%</span>
+                  </div>
+                  ${
+                    isRaster
+                      ? `<div class="active-row-ctrl">
+                          <span>符号</span>
+                          <select class="act-cmap" data-path="${escapeHtml(p)}" style="flex:1;padding:2px 6px;font-size:11px;">
+                            <option value="dual_eval_lv" ${st.cmap === "dual_eval_lv" ? "selected" : ""}>双评价五级 (绿-红)</option>
+                            <option value="water_cap_lv" ${st.cmap === "water_cap_lv" ? "selected" : ""}>水容量五级 (蓝-红)</option>
+                            <option value="terrain" ${st.cmap === "terrain" ? "selected" : ""}>地形高程</option>
+                            <option value="YlOrRd" ${st.cmap === "YlOrRd" ? "selected" : ""}>暖红强度</option>
+                            <option value="RdYlGn" ${st.cmap === "RdYlGn" ? "selected" : ""}>生态绿红</option>
+                            <option value="viridis" ${st.cmap === "viridis" ? "selected" : ""}>翠紫连续</option>
+                            <option value="tab10" ${st.cmap === "tab10" ? "selected" : ""}>离散分类</option>
+                          </select>
+                        </div>`
+                      : ""
+                  }
+                  <div class="active-row-actions">
+                    <div class="row-gap">
+                      <button class="btn-outline-xs act-up" data-path="${escapeHtml(p)}">↑ 上移</button>
+                      <button class="btn-outline-xs act-down" data-path="${escapeHtml(p)}">↓ 下移</button>
+                    </div>
+                    ${isRaster ? `<span class="tree-tag kind-badge-ras">栅格</span>` : `<button class="btn-outline-xs act-open-tbl" data-path="${escapeHtml(p)}">属性表</button>`}
+                  </div>
+                </div>`
+              : ""
+          }
         </div>`;
     })
     .join("");
 
+  box.querySelectorAll(".act-toggle-drawer").forEach((el) => {
+    el.addEventListener("click", () => {
+      const p = el.getAttribute("data-path");
+      state.expandedLayerPath = state.expandedLayerPath === p ? "" : p;
+      renderActiveLayers();
+    });
+  });
   box.querySelectorAll(".act-vis").forEach((el) => {
     el.addEventListener("change", () => {
       const p = el.getAttribute("data-path");
+      const card = el.closest(".active-card");
       if (el.checked) state.hiddenPaths.delete(p);
       else state.hiddenPaths.add(p);
-      renderActiveLayers();
-      syncMapLayers();
+      if (card) card.classList.toggle("is-hidden", !el.checked);
+      if (!applyLayerVisibilityFast(p, el.checked)) syncMapLayers({ fitBounds: false });
     });
   });
   box.querySelectorAll(".act-color").forEach((el) => {
-    el.addEventListener("change", () => {
+    el.addEventListener("input", () => {
       const p = el.getAttribute("data-path");
       const cur = state.layerStyles.get(p) || {};
       cur.color = el.value;
       state.layerStyles.set(p, cur);
-      renderLayerStyleEditor();
-      syncMapLayers();
+      if (!applyLayerPaintFast(p)) syncMapLayers({ fitBounds: false });
     });
+    el.addEventListener("change", () => renderLayerStyleEditor());
   });
   box.querySelectorAll(".act-alpha").forEach((el) => {
-    el.addEventListener("change", () => {
+    el.addEventListener("input", () => {
       const p = el.getAttribute("data-path");
+      const val = Number(el.value);
       const cur = state.layerStyles.get(p) || {};
-      cur.alpha = Number(el.value);
+      cur.alpha = val;
       state.layerStyles.set(p, cur);
-      renderActiveLayers();
-      syncMapLayers();
+      const valEl = el.parentElement?.querySelector(".alpha-val");
+      if (valEl) valEl.textContent = `${Math.round(val * 100)}%`;
+      if (!applyLayerPaintFast(p)) syncMapLayers({ fitBounds: false });
     });
   });
   box.querySelectorAll(".act-cmap").forEach((el) => {
@@ -991,7 +1394,8 @@ function renderActiveLayers() {
       const cur = state.layerStyles.get(p) || {};
       cur.cmap = el.value;
       state.layerStyles.set(p, cur);
-      syncMapLayers();
+      renderActiveLayers();
+      syncMapLayers({ fitBounds: false });
     });
   });
   box.querySelectorAll(".act-up").forEach((el) => {
@@ -1002,17 +1406,17 @@ function renderActiveLayers() {
   });
   box.querySelectorAll(".act-rm").forEach((el) => {
     el.addEventListener("click", () => {
-      removeActiveLayer(el.getAttribute("data-path"));
+      const p = el.getAttribute("data-path");
+      if (state.expandedLayerPath === p) state.expandedLayerPath = "";
+      removeActiveLayer(p);
       renderActiveLayers();
       renderLayerTree();
       renderLayerStyleEditor();
-      syncMapLayers();
+      syncMapLayers({ fitBounds: false });
     });
   });
-  box.querySelectorAll(".act-name").forEach((el) => {
-    el.addEventListener("click", () => {
-      if (el.getAttribute("data-raster") !== "1") openTable(el.getAttribute("data-path"));
-    });
+  box.querySelectorAll(".act-open-tbl").forEach((el) => {
+    el.addEventListener("click", () => openTable(el.getAttribute("data-path")));
   });
 }
 
@@ -1028,14 +1432,19 @@ function renderLayerTree() {
   const internalItems = baseItems.filter((i) => isInternalTableName(i.name));
   const otherItems = baseItems.filter((i) => !["vector", "table", "raster"].includes(i.kind) && !isInternalTableName(i.name));
 
+  const totalCat = outItems.length + baseItems.length;
+  if ($("catalogFileCount")) $("catalogFileCount").textContent = String(totalCat);
+
   const groups = [
-    { key: "produced", label: "分析产出文件", open: true, list: outItems },
-    { key: "vector", label: "矢量数据", open: true, list: mainVectors },
-    { key: "raster", label: "栅格与 DEM", open: true, list: mainRasters },
-    { key: "table", label: "表格与点位", open: Boolean(filter), list: mainTables },
-    { key: "internal", label: "系统内部表 (GDB)", open: Boolean(filter), list: internalItems },
-    { key: "other", label: "工程与文档", open: false, list: otherItems },
-  ].filter((g) => g.list.length > 0);
+    { key: "produced", label: "分析产出文件", list: outItems },
+    { key: "vector", label: "矢量数据", list: mainVectors },
+    { key: "raster", label: "栅格与 DEM", list: mainRasters },
+    { key: "table", label: "表格与点位", list: mainTables },
+    { key: "internal", label: "系统内部表 (GDB)", list: internalItems },
+    { key: "other", label: "工程与文档", list: otherItems },
+  ]
+    .filter((g) => g.list.length > 0)
+    .map((g) => ({ ...g, open: Boolean(filter) || state.openTreeGroups.has(g.key) }));
 
   if (!groups.length) {
     box.innerHTML = `<div class="empty-tip">未匹配到项目文件。</div>`;
@@ -1045,7 +1454,7 @@ function renderLayerTree() {
   box.innerHTML = groups
     .map(
       (g) => `
-      <details class="tree-group" ${g.open ? "open" : ""}>
+      <details class="tree-group" data-gkey="${g.key}" ${g.open ? "open" : ""}>
         <summary><span>${g.label}</span><span class="group-count">${g.list.length}</span></summary>
         <div class="group-items">
           ${g.list
@@ -1067,6 +1476,14 @@ function renderLayerTree() {
     )
     .join("");
 
+  box.querySelectorAll("details.tree-group").forEach((det) => {
+    det.addEventListener("toggle", () => {
+      const k = det.getAttribute("data-gkey");
+      if (!k) return;
+      if (det.open) state.openTreeGroups.add(k);
+      else state.openTreeGroups.delete(k);
+    });
+  });
   box.querySelectorAll(".cat-add-btn").forEach((btn) => {
     btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
@@ -1076,7 +1493,28 @@ function renderLayerTree() {
       renderActiveLayers();
       renderLayerTree();
       renderLayerStyleEditor();
+      renderPanelAssignSelectors();
       syncMapLayers();
+      scheduleSaveSession();
+    });
+  });
+  box.querySelectorAll(".tree-row").forEach((row) => {
+    row.addEventListener("click", () => {
+      const p = row.getAttribute("data-path");
+      const kind = row.getAttribute("data-kind");
+      if (!p) return;
+      if (kind === "vector" || kind === "raster") {
+        if (state.activeOrder.includes(p)) removeActiveLayer(p);
+        else addActiveLayer(p, true);
+        renderActiveLayers();
+        renderLayerTree();
+        renderLayerStyleEditor();
+        renderPanelAssignSelectors();
+        syncMapLayers();
+        scheduleSaveSession();
+      } else if (kind === "table") {
+        openTable(p);
+      }
     });
   });
   box.querySelectorAll(".tree-row").forEach((row) => {
@@ -1316,7 +1754,275 @@ async function openTable(path) {
   }
 }
 
-async function renderPublicationMap() {
+function updateGateBadge(waiting) {
+  const pill = $("decisionGateBadge");
+  const ban = $("decisionBanner");
+  if (pill) {
+    pill.textContent = waiting ? "● Agent 等待确认" : "○ Agent 空闲";
+    pill.className = `gate-pill ${waiting ? "waiting" : "idle"}`;
+  }
+  if (ban) ban.classList.toggle("waiting-agent", Boolean(waiting));
+}
+
+function renderPanelAssignSelectors() {
+  const box = $("pubPanelAssignBox");
+  const mode = $("pubLayoutMode")?.value || "1x1";
+  if (!box) return;
+  if (mode === "1x1") {
+    box.hidden = true;
+    box.innerHTML = "";
+    state.panelPaths = [];
+    return;
+  }
+  const n = mode === "1x2" ? 2 : 4;
+  const tags = ["(a)", "(b)", "(c)", "(d)"];
+  const candidates = state.activeOrder.map((p) => ({
+    path: p,
+    name: getLayerMeta(p)?.name || p.split(/[\\/]/).pop(),
+  }));
+  box.hidden = false;
+  box.innerHTML = Array.from({ length: n }, (_, i) => {
+    const curVal = state.panelPaths[i] || candidates[i]?.path || "";
+    const opts = `<option value="">自动分配</option>` + candidates
+      .map((c) => `<option value="${escapeHtml(c.path)}" ${c.path === curVal ? "selected" : ""}>${escapeHtml(c.name)}</option>`)
+      .join("");
+    return `<div class="panel-assign-row"><span>子图 ${tags[i]}</span><select class="panel-sel" data-pidx="${i}">${opts}</select></div>`;
+  }).join("");
+  box.querySelectorAll(".panel-sel").forEach((sel) => {
+    sel.addEventListener("change", () => {
+      const idx = Number(sel.getAttribute("data-pidx"));
+      state.panelPaths[idx] = sel.value;
+    });
+  });
+}
+
+function inspectDecisionRecord(rec) {
+  if (!rec) return;
+  state.selectedDecisionRecord = rec;
+  state.lastCompiledPrompt = rec.compiled_prompt || "";
+  if ($("decisionCardHead")) {
+    const stTxt = rec.status === "consumed" ? "✓ 已消费" : "● 待执行";
+    $("decisionCardHead").textContent = `${rec.keyword || "决策记忆"} · ${stTxt}`;
+  }
+  if ($("decisionStatus")) {
+    const notePart = rec.notes ? `【补充信息】\n${rec.notes}\n\n` : "";
+    $("decisionStatus").textContent = `${notePart}${rec.compiled_prompt || ""}`;
+  }
+  if ($("btnCopyDecisionPrompt")) $("btnCopyDecisionPrompt").hidden = !state.lastCompiledPrompt;
+  if ($("btnReuseDecisionNotes")) $("btnReuseDecisionNotes").hidden = false;
+  renderDecisionHistory(state.decisionHistory);
+}
+
+function renderDecisionHistory(history = []) {
+  const box = $("decisionHistoryList");
+  if (!box) return;
+  if (!history.length) {
+    box.innerHTML = `<div class="empty-tip" style="padding:8px;">暂无决策记忆，提交后将自动以关键词 .md 归档。</div>`;
+    return;
+  }
+  const activeId = state.selectedDecisionRecord?.id || "";
+  box.innerHTML = history
+    .slice(0, 12)
+    .map((h) => {
+      const consumed = h.status === "consumed";
+      const stHtml = consumed ? `<span class="dec-st-ok">✓ 已消费</span>` : `<span class="dec-st-wait">● 待执行</span>`;
+      const kw = h.keyword || "出图决策";
+      const sub = `${(h.created_at || "").slice(5, 16)} · ${h.layout_mode || "1x1"}${h.generate_aprx ? " + .aprx" : ""}`;
+      return `
+        <div class="dec-hist-item ${h.id === activeId ? "active" : ""}" data-did="${escapeHtml(h.id)}" title="${escapeHtml(h.file_path || h.notes || kw)}">
+          <div class="dec-hist-main">
+            <span class="dec-hist-kw">${escapeHtml(kw)}</span>
+            <span class="dec-hist-sub">${escapeHtml(sub)}</span>
+          </div>
+          ${stHtml}
+          <button class="mini-icon-btn dec-del-btn" data-did="${escapeHtml(h.id)}" title="删除该条记忆及其 .md 文件">×</button>
+        </div>`;
+    })
+    .join("");
+
+  box.querySelectorAll(".dec-hist-item").forEach((row) => {
+    row.addEventListener("click", () => {
+      const did = row.getAttribute("data-did");
+      const found = state.decisionHistory.find((x) => x.id === did);
+      if (found) inspectDecisionRecord(found);
+    });
+  });
+  box.querySelectorAll(".dec-del-btn").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const did = btn.getAttribute("data-did");
+      try {
+        const res = await api(`/api/decision/${encodeURIComponent(did)}`, { method: "DELETE" });
+        state.decisionHistory = res.history || [];
+        if (state.selectedDecisionRecord?.id === did) {
+          state.selectedDecisionRecord = null;
+          state.lastCompiledPrompt = "";
+          if ($("decisionCardHead")) $("decisionCardHead").textContent = "已删除该条记忆";
+          if ($("decisionStatus")) $("decisionStatus").textContent = "已同步从磁盘删除对应 .md 文件。";
+          if ($("btnCopyDecisionPrompt")) $("btnCopyDecisionPrompt").hidden = true;
+          if ($("btnReuseDecisionNotes")) $("btnReuseDecisionNotes").hidden = true;
+        }
+        renderDecisionHistory(state.decisionHistory);
+        setStatus("已删除该决策记忆及 .md 文件");
+      } catch (err) {
+        setStatus(`删除失败: ${err.message}`);
+      }
+    });
+  });
+}
+
+async function refreshDecisionState() {
+  try {
+    const res = await api("/api/decision/latest");
+    updateGateBadge(Boolean(res.has_pending_gate));
+    if (res.decisions_dir) state.decisionsDir = res.decisions_dir;
+    if (res.has_pending_gate && res.pending_gate_ids?.length) {
+      state.pendingDecisionId = res.pending_gate_ids[0];
+    }
+    if (Array.isArray(res.history)) {
+      state.decisionHistory = res.history;
+      renderDecisionHistory(res.history);
+    }
+  } catch (_) {}
+}
+
+function getActivePubItem() {
+  return state.activePubIdx >= 0 ? state.pubGallery[state.activePubIdx] || null : null;
+}
+
+function setLightboxZoom(nextZoom) {
+  const z = Math.max(0.5, Math.min(4.0, Number(nextZoom) || 1));
+  state.lightboxZoom = z;
+  const img = $("lbImg");
+  if (img) img.style.transform = `scale(${z})`;
+  if ($("lbZoomBadge")) $("lbZoomBadge").textContent = `${Math.round(z * 100)}%`;
+}
+
+function openPubLightbox(src, title = "") {
+  const lb = $("pubLightbox");
+  const img = $("lbImg");
+  if (!lb || !img || !src) return;
+  img.src = src;
+  img.alt = title || "高清放大预览";
+  setLightboxZoom(1);
+  lb.hidden = false;
+}
+
+function closePubLightbox() {
+  const lb = $("pubLightbox");
+  if (lb) lb.hidden = true;
+}
+
+function showPubGalleryAt(idx) {
+  const item = state.pubGallery[idx];
+  if (!item) return;
+  state.activePubIdx = idx;
+  const img = $("pubMapImg");
+  img.src = item.previewUrl;
+  img.hidden = false;
+  $("pubEmpty").hidden = true;
+  if ($("pubBarTitle")) {
+    $("pubBarTitle").textContent = `${item.title || "科研专题图"} · ${item.layoutMode || "1x1"}（点击图幅全屏放大）`;
+  }
+  if ($("btnZoomPub")) $("btnZoomPub").hidden = false;
+  const pngPath = item.pngPath || (item.pdf ? item.pdf.replace(/\.pdf$/i, ".png") : "");
+  if ($("btnOpenPubPng")) $("btnOpenPubPng").hidden = !pngPath;
+  if ($("btnOpenPubPdf")) $("btnOpenPubPdf").hidden = !item.pdf;
+  if ($("btnOpenPubDirTop")) $("btnOpenPubDirTop").hidden = !(item.pdf || pngPath);
+  if (item.pdf || pngPath) {
+    state.lastPubPdf = item.pdf || pngPath;
+    if ($("btnOpenPubDir")) $("btnOpenPubDir").hidden = false;
+  }
+  renderPubGallery();
+}
+
+function pushPubGalleryItem(item) {
+  state.pubGallery.push(item);
+  if (state.pubGallery.length > 12) state.pubGallery.shift();
+  showPubGalleryAt(state.pubGallery.length - 1);
+  scheduleSaveSession();
+}
+
+function renderPubGallery() {
+  const box = $("pubGallery");
+  if (!box) return;
+  if (!state.pubGallery.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  box.innerHTML = state.pubGallery
+    .map(
+      (it, idx) => `
+      <div class="pub-thumb ${idx === state.activePubIdx ? "active" : ""}" data-idx="${idx}" title="${escapeHtml(it.title)}">
+        <img src="${escapeHtml(it.previewUrl)}" alt="" />
+        <div class="pub-thumb-meta">
+          <span>图${idx + 1} · ${escapeHtml(it.layoutMode || "1x1")}</span>
+          <span class="mono-dim">${escapeHtml(it.title)}</span>
+        </div>
+      </div>`
+    )
+    .join("");
+  box.querySelectorAll(".pub-thumb").forEach((el) => {
+    el.addEventListener("click", () => showPubGalleryAt(Number(el.getAttribute("data-idx"))));
+  });
+}
+
+async function submitDeliveryDecision() {
+  const layers = state.activeOrder
+    .filter((p) => !state.hiddenPaths.has(p))
+    .map((p, idx) => {
+      const meta = getLayerMeta(p);
+      const st = getSmartLayerStyle(p, meta?.geom_type || "", idx);
+      return { path: p, label: st.label || meta?.name || "", color: st.color, cmap: st.cmap, alpha: st.alpha };
+    });
+  const titleVal = $("mapTitle")?.value?.trim() || "研究区空间分布专题图";
+  const panelPaths = ($("pubLayoutMode")?.value || "1x1") === "1x1"
+    ? []
+    : Array.from(document.querySelectorAll("#pubPanelAssignBox .panel-sel")).map((s) => s.value).filter(Boolean);
+
+  const payload = {
+    decision_id: state.pendingDecisionId || "",
+    stage: "publication_delivery",
+    workspace: state.workspace?.root || "",
+    layout_mode: $("pubLayoutMode")?.value || "1x1",
+    preset_id: $("mapPreset")?.value || "nature_double",
+    export_dpi: Number($("mapDpi")?.value) || 600,
+    title: titleVal,
+    subtitle: $("mapSubtitle")?.value?.trim() || "",
+    panel_paths: panelPaths,
+    generate_aprx: Boolean($("chkGenAprx")?.checked),
+    notes: $("pubAgentNotes")?.value?.trim() || "",
+    layers,
+  };
+  try {
+    const res = await api("/api/decision/submit", { method: "POST", body: JSON.stringify(payload) });
+    state.pendingDecisionId = "";
+    state.lastCompiledPrompt = res.compiled_prompt || "";
+    updateGateBadge(false);
+    if ($("decisionSub")) {
+      $("decisionSub").textContent = res.woke_agent ? "✓ 已直接唤醒 Agent 继续执行" : "✓ 决策单已入队并复制到剪贴板";
+    }
+    if (!res.woke_agent && navigator.clipboard && state.lastCompiledPrompt) {
+      try {
+        await navigator.clipboard.writeText(state.lastCompiledPrompt);
+      } catch (_) {}
+    }
+    if (res.decisions_dir) state.decisionsDir = res.decisions_dir;
+    if (Array.isArray(res.history)) {
+      state.decisionHistory = res.history;
+    }
+    if (res.decision) {
+      inspectDecisionRecord(res.decision);
+    }
+    scheduleSaveSession();
+    setStatus(res.woke_agent ? "已唤醒 Agent 按确认配置执行" : "交付决策已入队并复制");
+  } catch (err) {
+    if ($("decisionStatus")) $("decisionStatus").textContent = `✕ 提交失败: ${err.message}`;
+  }
+}
+
+async function renderPublicationMap(alsoBuildAprx = false) {
   const layers = state.activeOrder
     .filter((p) => !state.hiddenPaths.has(p))
     .map((p, idx) => {
@@ -1325,19 +2031,27 @@ async function renderPublicationMap() {
       return { path: p, label: st.label || "", color: st.color || "", cmap: st.cmap || "", alpha: st.alpha, label_field: st.label_field || "", visible: true };
     });
   if (!layers.length) {
-    setStatus("请先在左侧「工作与出图图层」中加入至少一个图层");
+    setStatus("请先在左侧「工作图层」中加入至少一个图层");
     return;
   }
   switchTopTab("publication");
-  setStatus("正在生成 600 DPI 科研出版图...");
+  const layoutMode = $("pubLayoutMode")?.value || "1x1";
+  const titleVal = $("mapTitle")?.value?.trim() || "研究区空间分布专题图";
+  const panelPaths = layoutMode === "1x1"
+    ? []
+    : Array.from(document.querySelectorAll("#pubPanelAssignBox .panel-sel")).map((s) => s.value).filter(Boolean);
+
+  setStatus(`正在生成 600 DPI 科研出版图（${layoutMode}）...`);
   try {
     const res = await api("/api/map/render", {
       method: "POST",
       body: JSON.stringify({
-        title: $("mapTitle").value.trim() || "研究区空间分布专题图",
+        title: titleVal,
         subtitle: $("mapSubtitle").value.trim(),
         preset_id: $("mapPreset").value || "nature_double",
         palette_id: $("mapPalette").value || "eco_atlas",
+        layout_mode: layoutMode,
+        panel_paths: panelPaths,
         layers,
         show_graticule: $("optGraticule").checked,
         show_north_arrow: $("optNorth").checked,
@@ -1346,16 +2060,40 @@ async function renderPublicationMap() {
         export_dpi: Number($("mapDpi").value) || 600,
       }),
     });
-    const img = $("pubMapImg");
-    img.src = `${res.preview_url}?t=${Date.now()}`;
-    img.hidden = false;
-    $("pubEmpty").hidden = true;
-    state.lastPubPdf = res.publication_pdf;
-    $("btnOpenPubDir").hidden = false;
+    pushPubGalleryItem({
+      title: titleVal,
+      layoutMode: res.layout_mode || layoutMode,
+      previewUrl: `${res.preview_url}?t=${Date.now()}`,
+      pngPath: res.preview_png || "",
+      pdf: res.publication_pdf || "",
+    });
     $("pubOutputPaths").innerHTML = `PDF: ${escapeHtml(res.publication_pdf)}<br/>ArcPy: ${escapeHtml(res.native_aprx_script)}`;
-    setStatus("出版级地图与原生 .aprx 脚本已生成");
+
+    if (alsoBuildAprx && $("chkGenAprx")?.checked) {
+      setStatus("出版图已就绪，正在同步生成原生 .aprx 工程...");
+      const aprxRes = await api("/api/aprx/build", {
+        method: "POST",
+        body: JSON.stringify({ layer_paths: layers.map((l) => l.path), project_name: "Terails_Publication" }),
+      });
+      if (aprxRes.ok && $("decisionStatus")) {
+        $("decisionStatus").textContent = `✓ 已完成出图并生成原生 .aprx：\n${aprxRes.aprx_path}`;
+      }
+    }
+    setStatus("出版级地图已生成并加入底部图幅队列");
   } catch (err) {
     setStatus(`生成失败: ${err.message}`);
+  }
+}
+
+async function ensureMapCatalogLoaded() {
+  if (state.mapCatalogLoaded) return;
+  state.mapCatalogLoaded = true;
+  try {
+    const cat = await api("/api/map/catalog");
+    $("mapPreset").innerHTML = cat.presets.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
+    $("mapPalette").innerHTML = cat.palettes.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
+  } catch (_) {
+    state.mapCatalogLoaded = false;
   }
 }
 
@@ -1409,13 +2147,12 @@ async function loadConfigUI() {
     $("cfgBaseUrl").value = cfg.active_base_url || "";
     $("cfgModel").value = cfg.active_model || "";
 
-    const cat = await api("/api/map/catalog");
-    $("mapPreset").innerHTML = cat.presets.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
-    $("mapPalette").innerHTML = cat.palettes.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
-
     if (!state.workspace && cfg.last_workspace) {
       $("folderInput").value = cfg.last_workspace;
-      loadWorkspace(cfg.last_workspace);
+      const defer = window.requestIdleCallback || ((fn) => setTimeout(fn, 180));
+      defer(() => {
+        if (!state.workspace && cfg.last_workspace) loadWorkspace(cfg.last_workspace);
+      });
     }
   } catch (_) {}
 }
@@ -1652,9 +2389,143 @@ document.addEventListener("DOMContentLoaded", () => {
     await api("/api/pipeline/clear", { method: "POST" });
     refreshPipelineView();
   });
+  $("savedPlansSelect")?.addEventListener("change", async (e) => {
+    const pid = e.target.value;
+    if (!pid) {
+      if ($("btnDeleteSavedPlan")) $("btnDeleteSavedPlan").hidden = true;
+      return;
+    }
+    try {
+      await api(`/api/pipeline/plans/${encodeURIComponent(pid)}/activate`, { method: "POST" });
+      await refreshPipelineView();
+      setStatus("已切换并加载历史归档规划");
+    } catch (err) {
+      setStatus(`切换规划失败: ${err.message}`);
+    }
+  });
+  $("btnDeleteSavedPlan")?.addEventListener("click", async () => {
+    const pid = $("savedPlansSelect")?.value || state.activePlanId;
+    if (!pid) return;
+    try {
+      await api(`/api/pipeline/plans/${encodeURIComponent(pid)}`, { method: "DELETE" });
+      await refreshPipelineView();
+      setStatus("已删除该条归档规划及其 .md 文件");
+    } catch (err) {
+      setStatus(`删除规划失败: ${err.message}`);
+    }
+  });
+  $("btnOpenPlansDir")?.addEventListener("click", async () => {
+    if (!state.plansDir) await refreshPipelineView();
+    if (state.plansDir) {
+      api("/api/system/open-folder", { method: "POST", body: JSON.stringify({ path: state.plansDir }) });
+    }
+  });
+  $("btnInitStdWorkspace")?.addEventListener("click", async () => {
+    const root = state.workspace?.root || $("folderInput")?.value?.trim();
+    if (!root) {
+      setStatus("请先在顶部打开一个项目文件夹，再初始化标准目录");
+      return;
+    }
+    try {
+      const res = await api("/api/workspace/init-standard", {
+        method: "POST",
+        body: JSON.stringify({ folder: root }),
+      });
+      await loadWorkspace(root);
+      const createdCnt = (res.created || []).length;
+      setStatus(createdCnt ? `已创建 ${createdCnt} 个标准科研子目录（01_原始数据~05_出版与工程）` : "当前项目目录已具备完整 5 段式标准结构");
+      showLiveBanner("✓ 标准 5 段式科研项目目录已就绪");
+    } catch (err) {
+      setStatus(`初始化标准目录失败: ${err.message}`);
+    }
+  });
+
+  // 出版画板高清灯箱与顶部快捷打开按钮
+  $("pubMapImg")?.addEventListener("click", () => {
+    const item = getActivePubItem();
+    if (item?.previewUrl) openPubLightbox(item.previewUrl, item.title);
+  });
+  $("btnZoomPub")?.addEventListener("click", () => {
+    const item = getActivePubItem();
+    if (item?.previewUrl) openPubLightbox(item.previewUrl, item.title);
+  });
+  $("btnOpenPubPng")?.addEventListener("click", async () => {
+    const item = getActivePubItem();
+    const target = item?.pngPath || (item?.pdf ? item.pdf.replace(/\.pdf$/i, ".png") : "");
+    if (!target) return;
+    try {
+      await api("/api/system/open-file", { method: "POST", body: JSON.stringify({ path: target }) });
+    } catch (err) {
+      setStatus(`打开原图失败: ${err.message}`);
+    }
+  });
+  $("btnOpenPubPdf")?.addEventListener("click", async () => {
+    const item = getActivePubItem();
+    if (!item?.pdf) return;
+    try {
+      await api("/api/system/open-file", { method: "POST", body: JSON.stringify({ path: item.pdf }) });
+    } catch (err) {
+      setStatus(`打开 PDF 失败: ${err.message}`);
+    }
+  });
+  $("btnOpenPubDirTop")?.addEventListener("click", () => {
+    const item = getActivePubItem();
+    const target = item?.pdf || item?.pngPath || state.lastPubPdf;
+    if (target) api("/api/system/open-folder", { method: "POST", body: JSON.stringify({ path: target }) });
+  });
+  $("lbZoomIn")?.addEventListener("click", () => setLightboxZoom(state.lightboxZoom + 0.25));
+  $("lbZoomOut")?.addEventListener("click", () => setLightboxZoom(state.lightboxZoom - 0.25));
+  $("lbZoomReset")?.addEventListener("click", () => setLightboxZoom(1));
+  $("lbClose")?.addEventListener("click", closePubLightbox);
+  $("pubLightbox")?.addEventListener("click", (ev) => {
+    if (ev.target === $("pubLightbox") || ev.target === $("lbViewport")) closePubLightbox();
+  });
+  $("lbViewport")?.addEventListener(
+    "wheel",
+    (ev) => {
+      if ($("pubLightbox")?.hidden) return;
+      ev.preventDefault();
+      setLightboxZoom(state.lightboxZoom + (ev.deltaY < 0 ? 0.2 : -0.2));
+    },
+    { passive: false }
+  );
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && $("pubLightbox") && !$("pubLightbox").hidden) {
+      closePubLightbox();
+    }
+  });
 
   $("btnTheme").addEventListener("click", toggleTheme);
+  $("btnAddLayerFiles")?.addEventListener("click", addLayerFilesFromDialog);
   $("btnOpenFolder").addEventListener("click", openFolder);
+  $("subTabActive")?.addEventListener("click", () => switchExplorerSubTab("active"));
+  $("subTabCatalog")?.addEventListener("click", () => switchExplorerSubTab("catalog"));
+  $("pubLayoutMode")?.addEventListener("change", renderPanelAssignSelectors);
+  $("btnCopyDecisionPrompt")?.addEventListener("click", async () => {
+    if (!state.lastCompiledPrompt) return;
+    try {
+      await navigator.clipboard.writeText(state.lastCompiledPrompt);
+      setStatus("已复制完整结构化决策指令");
+    } catch (_) {}
+  });
+  $("btnReuseDecisionNotes")?.addEventListener("click", () => {
+    const rec = state.selectedDecisionRecord;
+    if (!rec) return;
+    if ($("pubAgentNotes")) $("pubAgentNotes").value = rec.notes || "";
+    if ($("pubLayoutMode") && rec.layout_mode) {
+      $("pubLayoutMode").value = rec.layout_mode;
+      renderPanelAssignSelectors();
+    }
+    if ($("chkGenAprx")) $("chkGenAprx").checked = Boolean(rec.generate_aprx);
+    setStatus(`已将「${rec.keyword || "历史记忆"}」回填至补充信息框`);
+  });
+  $("btnOpenDecisionsDir")?.addEventListener("click", async () => {
+    if (!state.decisionsDir) await refreshDecisionState();
+    if (state.decisionsDir) {
+      api("/api/system/open-folder", { method: "POST", body: JSON.stringify({ path: state.decisionsDir }) });
+    }
+  });
+  refreshDecisionState();
   $("btnClearActiveLayers").addEventListener("click", () => {
     state.activeOrder = [];
     state.checkedPaths.clear();
@@ -1675,10 +2546,22 @@ document.addEventListener("DOMContentLoaded", () => {
 
   $("btnToggleBasemap").addEventListener("click", toggleBasemap);
   $("basemapSelect").addEventListener("change", (e) => applyBasemap(e.target.value));
-  window.addEventListener("pywebviewready", () => syncTitlebarTheme(getCurrentTheme()));
+  window.addEventListener("pywebviewready", () => {
+    syncTitlebarTheme(getCurrentTheme());
+    try {
+      window.pywebview?.api?.notify_ready?.();
+    } catch (_) {}
+  });
+  requestAnimationFrame(() => {
+    try {
+      window.pywebview?.api?.notify_ready?.();
+    } catch (_) {}
+  });
   $("btnFitBounds").addEventListener("click", fitMapToLoadedLayers);
-  $("btnGoPub").addEventListener("click", renderPublicationMap);
-  $("btnRenderPub").addEventListener("click", renderPublicationMap);
+  $("btnGoPub").addEventListener("click", () => renderPublicationMap(false));
+  $("btnRenderPub").addEventListener("click", () => renderPublicationMap(false));
+  $("btnPubQuickRender")?.addEventListener("click", () => renderPublicationMap(true));
+  $("btnSubmitDecision")?.addEventListener("click", submitDeliveryDecision);
   $("btnOpenPubDir").addEventListener("click", () => {
     if (state.lastPubPdf) api("/api/system/open-folder", { method: "POST", body: JSON.stringify({ path: state.lastPubPdf }) });
   });

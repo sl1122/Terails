@@ -4,20 +4,87 @@ import json
 import math
 import os
 import platform
+import re
 import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..config import STATE_DIR, load_config
+from .. import config as _cfg_mod
+from ..config import load_config
 from .capabilities import detect_toolchain
 from .proc import run_silent
 from .qgis_bridge import run_qgis_algorithm
 
 
-PIPELINE_FILE = STATE_DIR / "pipeline_steps.json"
-ACTIVE_PLAN_FILE = STATE_DIR / "active_plan.json"
+def _state_dir() -> Path:
+    d = _cfg_mod.STATE_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _pipeline_file() -> Path:
+    return _state_dir() / "pipeline_steps.json"
+
+
+def _active_plan_file() -> Path:
+    return _state_dir() / "active_plan.json"
+
+
+def _plans_dir() -> Path:
+    d = _state_dir() / "plans"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _plans_index_file() -> Path:
+    return _plans_dir() / "plans_index.json"
+
+
+def _plan_keyword(meta: dict[str, Any], steps: list[dict[str, Any]]) -> str:
+    raw = str(meta.get("title") or "").strip()
+    if not raw and steps:
+        raw = str(steps[0].get("title") or "").strip()
+    cleaned = re.sub(r'[\\/:*?"<>|\s,，。；;、：:（）()]+', "_", raw).strip("_")
+    return (cleaned[:18] or "GIS执行规划")
+
+
+def _render_plan_markdown(plan_id: str, keyword: str, meta: dict[str, Any], steps: list[dict[str, Any]], created_at: str) -> str:
+    lines = [
+        "---",
+        f"id: {plan_id}",
+        f"keyword: {keyword}",
+        f"title: {json.dumps(meta.get('title', ''), ensure_ascii=False)}",
+        f"crs: {json.dumps(meta.get('crs', ''), ensure_ascii=False)}",
+        f"workspace: {json.dumps(meta.get('workspace', ''), ensure_ascii=False)}",
+        f"created_at: {created_at}",
+        "---",
+        "",
+        f"# {meta.get('title') or keyword}",
+        "",
+    ]
+    if meta.get("crs") or meta.get("scope"):
+        lines.append(f"- **坐标系**: `{meta.get('crs', '')}`")
+        if meta.get("scope"):
+            lines.append(f"- **范围与口径**: {meta.get('scope')}")
+        lines.append("")
+    if meta.get("findings"):
+        lines.append("## 数据体检与关键发现")
+        for f in meta["findings"]:
+            lines.append(f"- {f}")
+        lines.append("")
+    lines.append("## 执行步骤与验收门禁")
+    for idx, s in enumerate(steps, 1):
+        lines.append(f"### {idx}. {s.get('title', '')}（{s.get('status', 'pending')} · {s.get('qa_status', '') or '待检'}）")
+        if s.get("goal"):
+            lines.append(f"- 目标: {s.get('goal')}")
+        if s.get("verification"):
+            lines.append(f"- 门禁: {s.get('verification')}")
+        if s.get("output"):
+            lines.append(f"- 产物: `{s.get('output')}`")
+        lines.append("")
+    return "\n".join(lines)
 
 
 def _classify_output(output_path: str) -> tuple[bool, str]:
@@ -49,7 +116,6 @@ def _enrich_step(step: dict[str, Any]) -> dict[str, Any]:
 
 
 def _append_pipeline_step(step: dict[str, Any]) -> dict[str, Any]:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
     steps = load_pipeline_steps(limit=80)
     record = {
         "id": f"step_{datetime.now().strftime('%H%M%S')}_{len(steps) + 1}",
@@ -58,38 +124,102 @@ def _append_pipeline_step(step: dict[str, Any]) -> dict[str, Any]:
         **step,
     }
     steps.insert(0, record)
-    PIPELINE_FILE.write_text(json.dumps(steps[:80], ensure_ascii=False, indent=2), encoding="utf-8")
+    _pipeline_file().write_text(json.dumps(steps[:80], ensure_ascii=False, indent=2), encoding="utf-8")
     return _enrich_step(record)
 
 
 def load_pipeline_steps(limit: int = 40) -> list[dict[str, Any]]:
-    if not PIPELINE_FILE.exists():
+    pf = _pipeline_file()
+    if not pf.exists():
         return []
     try:
-        data = json.loads(PIPELINE_FILE.read_text(encoding="utf-8"))
-        return [_enrich_step(s) for s in data[:limit]] if isinstance(data, list) else []
+        data = json.loads(pf.read_text(encoding="utf-8"))
+        if not isinstance(data, list):
+            return []
+        cleaned = [s for s in data if "pytest-of-" not in str(s.get("output") or "")]
+        return [_enrich_step(s) for s in cleaned[:limit]]
     except (OSError, json.JSONDecodeError):
         return []
 
 
-def load_active_plan(limit: int = 40) -> dict[str, Any]:
-    """加载完整结构化执行规划（Plan Brief + Findings + 实时核验过的 Steps）。"""
-    meta: dict[str, Any] = {}
-    if ACTIVE_PLAN_FILE.exists():
+def list_saved_plans() -> list[dict[str, Any]]:
+    idx_f = _plans_index_file()
+    if not idx_f.exists():
+        return []
+    try:
+        items = json.loads(idx_f.read_text(encoding="utf-8"))
+        return list(reversed(items)) if isinstance(items, list) else []
+    except Exception:
+        return []
+
+
+def _save_plans_index(items: list[dict[str, Any]]) -> None:
+    _plans_index_file().write_text(json.dumps(items[-30:], ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def activate_saved_plan(plan_id: str) -> dict[str, Any]:
+    idx_f = _plans_index_file()
+    if not idx_f.exists():
+        return {"ok": False, "error": "无归档规划"}
+    items = json.loads(idx_f.read_text(encoding="utf-8"))
+    found = next((x for x in items if x.get("id") == plan_id), None)
+    if not found:
+        return {"ok": False, "error": "未找到该归档规划"}
+    meta = found.get("meta") or {}
+    steps = found.get("steps") or []
+    _pipeline_file().write_text(json.dumps(steps, ensure_ascii=False, indent=2), encoding="utf-8")
+    _active_plan_file().write_text(json.dumps({"meta": meta, "steps": steps}, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"ok": True, "meta": meta, "steps": [_enrich_step(s) for s in steps]}
+
+
+def delete_saved_plan(plan_id: str) -> dict[str, Any]:
+    idx_f = _plans_index_file()
+    if not idx_f.exists():
+        return {"ok": False, "error": "无归档规划"}
+    items = json.loads(idx_f.read_text(encoding="utf-8"))
+    removed = None
+    kept = []
+    for it in items:
+        if it.get("id") == plan_id and removed is None:
+            removed = it
+        else:
+            kept.append(it)
+    if removed is None:
+        return {"ok": False, "error": "未找到该归档规划"}
+    fp = removed.get("file_path")
+    if fp:
         try:
-            raw = json.loads(ACTIVE_PLAN_FILE.read_text(encoding="utf-8"))
+            Path(fp).unlink(missing_ok=True)
+        except Exception:
+            pass
+    _save_plans_index(kept)
+    return {"ok": True, "deleted_id": plan_id, "plans": list(reversed(kept))}
+
+
+def load_active_plan(limit: int = 40) -> dict[str, Any]:
+    """加载完整结构化执行规划（Plan Brief + Findings + 实时核验过的 Steps + 归档列表）。"""
+    meta: dict[str, Any] = {}
+    af = _active_plan_file()
+    if af.exists():
+        try:
+            raw = json.loads(af.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 meta = raw.get("meta") or {}
         except (OSError, json.JSONDecodeError):
             meta = {}
-    return {"meta": meta, "steps": load_pipeline_steps(limit=limit)}
+    return {
+        "meta": meta,
+        "steps": load_pipeline_steps(limit=limit),
+        "plans": list_saved_plans(),
+        "plans_dir": str(_plans_dir()),
+    }
 
 
 def clear_pipeline_steps() -> dict[str, Any]:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    PIPELINE_FILE.write_text("[]", encoding="utf-8")
-    if ACTIVE_PLAN_FILE.exists():
-        ACTIVE_PLAN_FILE.unlink(missing_ok=True)
+    _pipeline_file().write_text("[]", encoding="utf-8")
+    af = _active_plan_file()
+    if af.exists():
+        af.unlink(missing_ok=True)
     return {"ok": True}
 
 
@@ -97,8 +227,7 @@ def set_interactive_plan(
     plan_steps: list[dict[str, Any]],
     meta: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """写入结构化执行规划（融合 superpowers 验收门禁与 planning-with-files 持久决策记录）。"""
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    """写入结构化执行规划并按关键词自动归档为独立 .md 文件（~/.terails/plans/）。"""
     normalized: list[dict[str, Any]] = []
     ts = datetime.now().isoformat(timespec="seconds")
     for idx, s in enumerate(plan_steps, start=1):
@@ -122,19 +251,51 @@ def set_interactive_plan(
                 }
             )
         )
-    PIPELINE_FILE.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
-    plan_doc = {
-        "meta": {
-            "title": (meta or {}).get("title") or "",
-            "scope": (meta or {}).get("scope") or "",
-            "crs": (meta or {}).get("crs") or "",
-            "proxy_warning": (meta or {}).get("proxy_warning") or "",
-            "findings": (meta or {}).get("findings") or [],
-            "updated_at": ts,
-        },
-        "steps": normalized,
+    _pipeline_file().write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
+    meta_dict = {
+        "title": (meta or {}).get("title") or "",
+        "scope": (meta or {}).get("scope") or "",
+        "crs": (meta or {}).get("crs") or "",
+        "workspace": (meta or {}).get("workspace") or "",
+        "proxy_warning": (meta or {}).get("proxy_warning") or "",
+        "findings": (meta or {}).get("findings") or [],
+        "updated_at": ts,
     }
-    ACTIVE_PLAN_FILE.write_text(json.dumps(plan_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    plan_doc = {"meta": meta_dict, "steps": normalized}
+    _active_plan_file().write_text(json.dumps(plan_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # 自动按关键词归档为独立 .md 文件
+    try:
+        kw = _plan_keyword(meta_dict, normalized)
+        idx_f = _plans_index_file()
+        items = json.loads(idx_f.read_text(encoding="utf-8")) if idx_f.exists() else []
+        existing = next((x for x in items if x.get("keyword") == kw), None)
+        if existing:
+            pid = existing["id"]
+            md_path = Path(existing.get("file_path") or (_plans_dir() / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{kw}.md"))
+            existing["meta"] = meta_dict
+            existing["steps"] = normalized
+            existing["updated_at"] = ts
+            existing["file_path"] = str(md_path)
+        else:
+            pid = f"pln_{datetime.now().strftime('%H%M%S')}_{len(items) + 1}"
+            md_path = _plans_dir() / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{kw}.md"
+            items.append(
+                {
+                    "id": pid,
+                    "keyword": kw,
+                    "title": meta_dict.get("title") or kw,
+                    "updated_at": ts,
+                    "file_path": str(md_path),
+                    "meta": meta_dict,
+                    "steps": normalized,
+                }
+            )
+        md_path.write_text(_render_plan_markdown(pid, kw, meta_dict, normalized, ts), encoding="utf-8")
+        _save_plans_index(items)
+    except Exception:
+        pass
+
     return normalized
 
 

@@ -35,9 +35,12 @@ from .core.qgis_bridge import (
 )
 from .core.qa_gate import run_qa_gate
 from .core.recipes import (
+    activate_saved_plan,
     build_real_aprx_project,
     clear_pipeline_steps,
+    delete_saved_plan,
     launch_native_gis,
+    list_saved_plans,
     load_active_plan,
     load_pipeline_steps,
     recipe_buffer_coverage,
@@ -49,6 +52,7 @@ from .core.toolbox import (
     fetch_osm_features,
     layer_to_wgs84_geojson,
     raster_to_wgs84_overlay,
+    render_raster_xyz_tile,
     run_buffer,
     run_clip,
     run_dem_terrain,
@@ -123,14 +127,51 @@ class LaunchNativeRequest(BaseModel):
 class RenderMapRequest(BaseModel):
     title: str = "研究区空间分布专题图"
     subtitle: str = ""
+    author_info: str = ""
     preset_id: str = "nature_double"
     palette_id: str = "eco_atlas"
+    layout_mode: str = Field(default="1x1", pattern="^(1x1|1x2|2x2)$")
+    panel_paths: list[str] = Field(default_factory=list)
     layers: list[LayerPayload] = Field(default_factory=list)
     show_graticule: bool = True
     show_north_arrow: bool = True
     show_scalebar: bool = True
     show_legend: bool = True
     export_dpi: int = Field(default=600, ge=150, le=600)
+
+
+class DecisionRequestPayload(BaseModel):
+    stage: str = "publication_delivery"
+    summary: str = "请确认出图排布、是否生成 .aprx 工程及补充备注"
+    defaults: dict[str, Any] = Field(default_factory=dict)
+    wait: bool = True
+    timeout_s: float = Field(default=300.0, ge=1.0, le=900.0)
+
+
+class DecisionSubmitPayload(BaseModel):
+    decision_id: str = ""
+    stage: str = "publication_delivery"
+    workspace: str = ""
+    layout_mode: str = "1x1"
+    preset_id: str = "nature_double"
+    export_dpi: int = 600
+    title: str = ""
+    subtitle: str = ""
+    author_info: str = ""
+    panel_paths: list[str] = Field(default_factory=list)
+    generate_aprx: bool = False
+    notes: str = ""
+    layers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SessionSavePayload(BaseModel):
+    workspace: str = ""
+    active_order: list[str] = Field(default_factory=list)
+    hidden_paths: list[str] = Field(default_factory=list)
+    layer_styles: dict[str, Any] = Field(default_factory=dict)
+    produced_items: list[dict[str, Any]] = Field(default_factory=list)
+    pub_gallery: list[dict[str, Any]] = Field(default_factory=list)
+    author_info: str = ""
 
 
 class ProviderUpsertRequest(BaseModel):
@@ -310,6 +351,17 @@ async def api_raster_overlay_file(filename: str) -> FileResponse:
     return FileResponse(target, media_type="image/png")
 
 
+@app.get("/api/map/raster-tile/{sig}/{z}/{x}/{y}.png")
+async def api_raster_xyz_tile(sig: str, z: int, x: int, y: int) -> Response:
+    """本地动态 XYZ 栅格瓦片金字塔：任意放大至 30m 原始像元永不模糊，带磁盘缓存。"""
+    data = await asyncio.to_thread(render_raster_xyz_tile, sig, z, x, y)
+    return Response(
+        content=data,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @app.get("/api/map/catalog")
 async def api_map_catalog() -> dict[str, Any]:
     from .core.map_engine import get_map_catalog
@@ -381,8 +433,11 @@ async def api_render_map(req: RenderMapRequest) -> dict[str, Any]:
         spec = MapRenderSpec(
             title=req.title,
             subtitle=req.subtitle,
+            author_info=req.author_info,
             preset_id=req.preset_id,
             palette_id=req.palette_id,
+            layout_mode=req.layout_mode,
+            panel_paths=req.panel_paths,
             layers=[MapLayerSpec(**l.model_dump()) for l in req.layers],
             show_graticule=req.show_graticule,
             show_north_arrow=req.show_north_arrow,
@@ -495,6 +550,36 @@ async def api_open_folder(req: PathRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+@app.post("/api/system/open-file")
+async def api_open_file(req: PathRequest) -> dict[str, Any]:
+    """用系统默认程序打开 PNG 预览图、600 DPI PDF 或 .md 文件。"""
+    import os
+
+    target = Path(req.path)
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    try:
+        os.startfile(str(target))  # type: ignore[attr-defined]
+        return {"ok": True, "opened": str(target)}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.post("/api/workspace/init-standard")
+async def api_init_standard_workspace(req: ScanRequest) -> dict[str, Any]:
+    """一键在项目目录下创建 5 段式标准科研实验目录结构，提升下次打开的原生适配性。"""
+    root = Path(req.folder)
+    root.mkdir(parents=True, exist_ok=True)
+    std_dirs = ["01_原始数据", "02_规划与决策", "03_过程与脚本", "04_成果数据", "05_出版与工程"]
+    created = []
+    for d in std_dirs:
+        p = root / d
+        if not p.exists():
+            p.mkdir(parents=True, exist_ok=True)
+            created.append(d)
+    return {"ok": True, "root": str(root), "standard_dirs": std_dirs, "created": created}
+
+
 @app.post("/api/recipes/buffer-coverage")
 async def api_recipe_buffer_coverage(req: BufferCoverageRecipeRequest) -> dict[str, Any]:
     try:
@@ -548,7 +633,30 @@ async def api_launch_native(req: LaunchNativeRequest) -> dict[str, Any]:
 @app.get("/api/pipeline/steps")
 async def api_pipeline_steps() -> dict[str, Any]:
     plan = await asyncio.to_thread(load_active_plan, 40)
-    return {"ok": True, "meta": plan["meta"], "steps": plan["steps"]}
+    return {
+        "ok": True,
+        "meta": plan["meta"],
+        "steps": plan["steps"],
+        "plans": plan.get("plans", []),
+        "plans_dir": plan.get("plans_dir", ""),
+    }
+
+
+@app.post("/api/pipeline/plans/{plan_id}/activate")
+async def api_pipeline_activate_plan(plan_id: str) -> dict[str, Any]:
+    res = await asyncio.to_thread(activate_saved_plan, plan_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error", "未找到规划"))
+    await control_bus.dispatch("refresh_pipeline", {})
+    return res
+
+
+@app.delete("/api/pipeline/plans/{plan_id}")
+async def api_pipeline_delete_plan(plan_id: str) -> dict[str, Any]:
+    res = await asyncio.to_thread(delete_saved_plan, plan_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error", "未找到规划"))
+    return res
 
 
 @app.post("/api/pipeline/clear")
@@ -618,6 +726,103 @@ async def api_agent_bridge_reply(req: AgentBridgeReplyRequest) -> dict[str, Any]
         tools=req.tools,
         reply_to=req.reply_to,
     )
+
+
+@app.post("/api/decision/request")
+async def api_decision_request(req: DecisionRequestPayload) -> dict[str, Any]:
+    return await control_bus.request_decision(
+        stage=req.stage,
+        summary=req.summary,
+        defaults=req.defaults,
+        wait=req.wait,
+        timeout_s=req.timeout_s,
+    )
+
+
+@app.post("/api/decision/submit")
+async def api_decision_submit(req: DecisionSubmitPayload) -> dict[str, Any]:
+    return control_bus.submit_decision(req.model_dump())
+
+
+@app.get("/api/decision/latest")
+async def api_decision_latest(mark_consumed: bool = False) -> dict[str, Any]:
+    return await control_bus.get_latest_decision(mark_consumed=mark_consumed)
+
+
+@app.delete("/api/decision/{decision_id}")
+async def api_decision_delete(decision_id: str) -> dict[str, Any]:
+    res = control_bus.delete_decision(decision_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error", "未找到记录"))
+    return res
+
+
+def _sessions_file() -> Path:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    return STATE_DIR / "sessions.json"
+
+
+def _path_exists_on_disk(spec: str) -> bool:
+    raw = str(spec or "").split("|", 1)[0].strip()
+    return bool(raw) and Path(raw).exists()
+
+
+@app.post("/api/session/save")
+async def api_session_save(req: SessionSavePayload) -> dict[str, Any]:
+    import json
+
+    sf = _sessions_file()
+    data: dict[str, Any] = {}
+    if sf.exists():
+        try:
+            data = json.loads(sf.read_text(encoding="utf-8"))
+        except Exception:
+            data = {}
+    key = req.workspace.strip() or "__default__"
+    data[key] = req.model_dump()
+    if req.author_info:
+        data["__author_info__"] = req.author_info
+    sf.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"ok": True, "workspace": key}
+
+
+@app.get("/api/session/load")
+async def api_session_load(workspace: str = "") -> dict[str, Any]:
+    import json
+
+    sf = _sessions_file()
+    if not sf.exists():
+        return {"ok": True, "found": False, "session": None, "author_info": ""}
+    try:
+        data = json.loads(sf.read_text(encoding="utf-8"))
+    except Exception:
+        return {"ok": True, "found": False, "session": None, "author_info": ""}
+
+    key = workspace.strip() or "__default__"
+    sess = data.get(key)
+    global_author = str(data.get("__author_info__") or "")
+    if not isinstance(sess, dict):
+        return {"ok": True, "found": False, "session": None, "author_info": global_author}
+
+    # 自动过滤已删除的失效文件路径，保证恢复后零报错
+    clean_active = [p for p in (sess.get("active_order") or []) if _path_exists_on_disk(p)]
+    clean_hidden = [p for p in (sess.get("hidden_paths") or []) if p in clean_active]
+    clean_produced = [it for it in (sess.get("produced_items") or []) if isinstance(it, dict) and _path_exists_on_disk(it.get("path", ""))]
+    clean_gallery = list((sess.get("pub_gallery") or [])[-12:])
+
+    return {
+        "ok": True,
+        "found": True,
+        "author_info": str(sess.get("author_info") or global_author),
+        "session": {
+            "workspace": key,
+            "active_order": clean_active,
+            "hidden_paths": clean_hidden,
+            "layer_styles": sess.get("layer_styles") or {},
+            "produced_items": clean_produced,
+            "pub_gallery": clean_gallery,
+        },
+    }
 
 
 @app.websocket("/ws/control")

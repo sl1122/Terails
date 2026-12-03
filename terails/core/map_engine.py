@@ -123,8 +123,11 @@ class MapLayerSpec:
 class MapRenderSpec:
     title: str = "研究区空间分布专题图"
     subtitle: str = ""
+    author_info: str = ""
     preset_id: str = "nature_double"
     palette_id: str = "eco_atlas"
+    layout_mode: str = "1x1"
+    panel_paths: list[str] = field(default_factory=list)
     layers: list[MapLayerSpec] = field(default_factory=list)
     show_graticule: bool = True
     show_north_arrow: bool = True
@@ -378,6 +381,172 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         raise ValueError("所选文件中没有可渲染的栅格、矢量几何或含 X/Y 坐标的点位表。")
 
     parsed_layers.sort(key=lambda x: x[0])
+
+    # ===== 多子图科研组图模式（1x2 双图并列 / 2x2 四联组图） =====
+    if spec.layout_mode in {"1x2", "2x2"}:
+        n_rows, n_cols = (1, 2) if spec.layout_mode == "1x2" else (2, 2)
+        max_panels = n_rows * n_cols
+        rasters = [it for it in parsed_layers if it[2] == "Raster"]
+        overlays = [it for it in parsed_layers if it[2] != "Raster"]
+        # 优先使用用户显式指定的子图映射 panel_paths，其次按栅格/专题层自动分配
+        explicit_panels = [p for p in (spec.panel_paths or []) if p]
+        if len(explicit_panels) >= 2:
+            by_path = {it[1].path: it for it in parsed_layers}
+            chosen = [by_path[p] for p in explicit_panels[:max_panels] if p in by_path]
+            chosen_set = {id(x) for x in chosen}
+            shared = [it for it in parsed_layers if id(it) not in chosen_set and it[2] != "Raster"]
+            panel_items = [(c, shared) for c in chosen]
+        elif len(rasters) >= 2:
+            panel_items = [(r, overlays) for r in rasters[:max_panels]]
+        else:
+            base_bounds = [it for it in parsed_layers if it[2] == "Polygon" and it[0] == 0]
+            thematic = [it for it in parsed_layers if it not in base_bounds]
+            if len(thematic) >= 2:
+                panel_items = [(t, base_bounds) for t in thematic[:max_panels]]
+            else:
+                panel_items = []
+
+        if len(panel_items) >= 2:
+            plt.close(fig)
+            from matplotlib.colors import BoundaryNorm
+            from .symbology import DISCRETE_PALETTES, get_discrete_legend_entries, get_matplotlib_cmap, is_discrete_five_level
+
+            fig_w = max(w_in, 8.6 if spec.layout_mode == "1x2" else 9.0)
+            fig_h = max(h_in, 5.1 if spec.layout_mode == "1x2" else 7.6)
+            mfig, axes = plt.subplots(n_rows, n_cols, figsize=(fig_w, fig_h), dpi=180, facecolor="#FFFFFF")
+            axes_flat = list(np.ravel(axes))
+            panel_tags = ["(a)", "(b)", "(c)", "(d)"]
+
+            for p_idx, ax_p in enumerate(axes_flat):
+                if p_idx >= len(panel_items):
+                    ax_p.axis("off")
+                    continue
+                main_item, shared_list = panel_items[p_idx]
+                _, m_lyr, m_kind, m_data = main_item
+                p_obj, gdb_lyr = split_layer_spec(m_lyr.path)
+                p_name = m_lyr.label.strip() or (gdb_lyr or p_obj.stem)
+                rendered_names.append(p_name)
+
+                ax_p.set_facecolor("#FAF9F5")
+                p_handles = []
+                if m_kind == "Raster":
+                    arr_m, ext_m, vmin, vmax = m_data
+                    low_n = (p_name + " " + p_obj.name).lower()
+                    valid_v = arr_m.compressed()
+                    is_disc = is_discrete_five_level(valid_v)
+                    def_cm = ("water_cap_lv" if ("水" in low_n or "water" in low_n) else "dual_eval_lv") if is_disc else (
+                        "terrain" if ("dem" in low_n or "高程" in low_n) else "viridis"
+                    )
+                    cm_name = m_lyr.cmap.strip() or def_cm
+                    if is_disc and cm_name not in DISCRETE_PALETTES:
+                        cm_name = def_cm
+                    cm_obj = get_matplotlib_cmap(cm_name).copy()
+                    cm_obj.set_bad(alpha=0.0)
+                    if is_disc:
+                        norm = BoundaryNorm([0.5, 1.5, 2.5, 3.5, 4.5, 5.5], cm_obj.N)
+                        ax_p.imshow(arr_m, extent=ext_m, cmap=cm_obj, norm=norm, alpha=min(max(m_lyr.alpha, 0.1), 1.0), origin="upper", interpolation="nearest", zorder=1)
+                        present = {int(round(x)) for x in np.unique(valid_v)}
+                        for col_hex, lvl_lbl in get_discrete_legend_entries(cm_name, present):
+                            p_handles.append(mpatches.Patch(facecolor=col_hex, edgecolor="#334155", linewidth=0.4, label=lvl_lbl))
+                    else:
+                        im = ax_p.imshow(arr_m, extent=ext_m, cmap=cm_obj, vmin=vmin, vmax=vmax, alpha=min(max(m_lyr.alpha, 0.1), 1.0), origin="upper", interpolation="nearest", zorder=1)
+                        mfig.colorbar(im, ax=ax_p, fraction=0.036, pad=0.03)
+                elif m_kind == "Polygon":
+                    ps = []
+                    for feat in m_data:
+                        g = feat.get("geometry")
+                        if not g:
+                            continue
+                        polys = [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"]
+                        for poly in polys:
+                            if poly and len(poly[0]) >= 3:
+                                ps.append(MplPolygon(np.array(poly[0])[:, :2], closed=True))
+                    if ps:
+                        fc = m_lyr.color or pal["polygon_accent"]
+                        ax_p.add_collection(PatchCollection(ps, facecolor=fc, edgecolor="#334155", linewidth=0.55, alpha=m_lyr.alpha, zorder=2))
+                        ax_p.autoscale_view()
+                elif m_kind == "Line":
+                    segs = []
+                    for feat in m_data:
+                        g = feat.get("geometry")
+                        if not g:
+                            continue
+                        lines = [g["coordinates"]] if g["type"] == "LineString" else g["coordinates"]
+                        for ln in lines:
+                            if len(ln) >= 2:
+                                segs.append(np.array(ln)[:, :2])
+                    if segs:
+                        ax_p.add_collection(LineCollection(segs, colors=m_lyr.color or "#1E4D6B", linewidths=1.0, alpha=m_lyr.alpha, zorder=3))
+                        ax_p.autoscale_view()
+                elif m_kind == "Point":
+                    pts = np.array([f["geometry"]["coordinates"][:2] for f in m_data if f.get("geometry") and f["geometry"].get("coordinates")])
+                    if len(pts):
+                        ax_p.scatter(pts[:, 0], pts[:, 1], s=14, c=m_lyr.color or "#B85038", edgecolors="#FFFFFF", linewidths=0.4, zorder=4)
+
+                # 叠加共享行政/研究区边界
+                for _, s_lyr, s_kind, s_data in shared_list:
+                    if s_kind == "Polygon":
+                        ps = []
+                        for feat in s_data:
+                            g = feat.get("geometry")
+                            if not g:
+                                continue
+                            polys = [g["coordinates"]] if g["type"] == "Polygon" else g["coordinates"]
+                            for poly in polys:
+                                if poly and len(poly[0]) >= 3:
+                                    ps.append(MplPolygon(np.array(poly[0])[:, :2], closed=True))
+                        if ps:
+                            ax_p.add_collection(PatchCollection(ps, facecolor="none", edgecolor="#1E293B", linewidth=0.65, alpha=0.85, zorder=5))
+                    elif s_kind == "Point":
+                        pts = np.array([f["geometry"]["coordinates"][:2] for f in s_data if f.get("geometry") and f["geometry"].get("coordinates")])
+                        if len(pts):
+                            ax_p.scatter(pts[:, 0], pts[:, 1], s=10, c="#0F172A", edgecolors="#FFFFFF", linewidths=0.4, zorder=6)
+
+                ax_p.set_aspect("equal", adjustable="box")
+                ax_p.set_title(f"{panel_tags[p_idx]} {p_name}", loc="left", fontsize=preset["label_pt"] + 1.4, fontweight="bold", color="#111827", pad=6)
+                if spec.show_graticule:
+                    ax_p.grid(True, linestyle="--", linewidth=0.35, color="#CBD5E1", alpha=0.75)
+                ax_p.tick_params(labelsize=max(5.8, preset["label_pt"] - 1.2), length=2.2, colors="#475569")
+                for sp in ax_p.spines.values():
+                    sp.set_edgecolor("#334155")
+                    sp.set_linewidth(0.7)
+                if spec.show_north_arrow and p_idx == 0:
+                    ax_p.annotate("N", xy=(0.93, 0.94), xytext=(0.93, 0.80), xycoords="axes fraction", ha="center", va="center", fontsize=preset["label_pt"] + 1.0, fontweight="bold", color="#1E293B", arrowprops=dict(arrowstyle="-|>", color="#1E293B", lw=1.0))
+                if spec.show_legend and p_handles:
+                    ax_p.legend(handles=p_handles, loc="lower right", frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1", framealpha=0.92, fontsize=max(5.8, preset["label_pt"] - 1.1), handlelength=1.1, labelspacing=0.35)
+
+            mfig.suptitle(spec.title, fontsize=preset["title_pt"] + 0.5, fontweight="bold", color="#111827", y=0.97)
+            if spec.subtitle:
+                mfig.text(0.5, 0.925, spec.subtitle, ha="center", fontsize=preset["label_pt"], color="#4B5563")
+            if spec.author_info and spec.author_info.strip():
+                mfig.text(
+                    0.97, 0.015, spec.author_info.strip(),
+                    ha="right", va="bottom",
+                    fontsize=max(6.2, preset["label_pt"] - 0.6),
+                    color="#475569", linespacing=1.3,
+                )
+            mfig.subplots_adjust(left=0.06, right=0.97, bottom=0.09 if spec.author_info.strip() else 0.07, top=0.86, wspace=0.22, hspace=0.28)
+
+            import time as _time
+            ts = _time.strftime("%H%M%S")
+            out_png = out_dir / f"terails_map_{spec.layout_mode}_{ts}.png"
+            out_pdf = out_dir / f"terails_publication_{spec.layout_mode}_{spec.export_dpi}dpi_{ts}.pdf"
+            mfig.savefig(out_png, dpi=220, facecolor="#FFFFFF")
+            mfig.savefig(out_pdf, dpi=spec.export_dpi, facecolor="#FFFFFF")
+            plt.close(mfig)
+            aprx_script = _write_native_aprx_script(spec, out_dir)
+            return {
+                "ok": True,
+                "layout_mode": spec.layout_mode,
+                "panel_count": len(panel_items),
+                "preview_png": str(out_png),
+                "publication_pdf": str(out_pdf),
+                "native_aprx_script": str(aprx_script),
+                "rendered_layers": rendered_names,
+                "skipped_layers": skipped_layers,
+                "preset": preset,
+            }
+
     cbar_drawn = False
 
     for z_idx, (rank, lyr, kind, data) in enumerate(parsed_layers, start=1):
@@ -387,29 +556,59 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         rendered_names.append(raw_name)
 
         if kind == "Raster":
+            from matplotlib.colors import BoundaryNorm
+            from .symbology import DISCRETE_PALETTES, get_discrete_legend_entries, get_matplotlib_cmap, is_discrete_five_level
+
             arr_masked, extent, vmin, vmax = data
             low_n = (raw_name + " " + p_obj.name).lower()
-            default_cmap = "terrain" if ("dem" in low_n or "高程" in low_n) else ("YlOrRd" if ("slope" in low_n or "坡度" in low_n) else "viridis")
+            valid_vals = arr_masked.compressed()
+            discrete_five = is_discrete_five_level(valid_vals)
+            if discrete_five:
+                default_cmap = "water_cap_lv" if ("水" in low_n or "water" in low_n) else "dual_eval_lv"
+            else:
+                default_cmap = "terrain" if ("dem" in low_n or "高程" in low_n) else ("YlOrRd" if ("slope" in low_n or "坡度" in low_n) else "viridis")
             cmap_name = lyr.cmap.strip() or default_cmap
-            cmap_obj = plt.get_cmap(cmap_name).copy()
+            if discrete_five and cmap_name not in DISCRETE_PALETTES:
+                cmap_name = default_cmap
+            cmap_obj = get_matplotlib_cmap(cmap_name).copy()
             cmap_obj.set_bad(alpha=0.0)
-            im = ax.imshow(
-                arr_masked,
-                extent=extent,
-                cmap=cmap_obj,
-                vmin=vmin,
-                vmax=vmax,
-                alpha=min(max(lyr.alpha, 0.1), 1.0),
-                origin="upper",
-                interpolation="nearest",
-                zorder=z_idx,
-            )
-            if not cbar_drawn and spec.show_legend:
-                cax = fig.add_axes([0.77, 0.16, 0.018, 0.26])
-                cb = fig.colorbar(im, cax=cax)
-                cb.ax.tick_params(labelsize=preset["label_pt"] - 0.5, length=2.5)
-                cb.set_label(short_label, fontsize=preset["label_pt"], color="#1F2937")
-                cbar_drawn = True
+
+            if discrete_five:
+                norm = BoundaryNorm([0.5, 1.5, 2.5, 3.5, 4.5, 5.5], cmap_obj.N)
+                ax.imshow(
+                    arr_masked,
+                    extent=extent,
+                    cmap=cmap_obj,
+                    norm=norm,
+                    alpha=min(max(lyr.alpha, 0.1), 1.0),
+                    origin="upper",
+                    interpolation="nearest",
+                    zorder=z_idx,
+                )
+                if spec.show_legend:
+                    present = {int(round(x)) for x in np.unique(valid_vals)}
+                    for col_hex, lvl_lbl in get_discrete_legend_entries(cmap_name, present):
+                        legend_handles.append(
+                            mpatches.Patch(facecolor=col_hex, edgecolor="#334155", linewidth=0.45, label=f"{short_label} · {lvl_lbl}")
+                        )
+            else:
+                im = ax.imshow(
+                    arr_masked,
+                    extent=extent,
+                    cmap=cmap_obj,
+                    vmin=vmin,
+                    vmax=vmax,
+                    alpha=min(max(lyr.alpha, 0.1), 1.0),
+                    origin="upper",
+                    interpolation="nearest",
+                    zorder=z_idx,
+                )
+                if not cbar_drawn and spec.show_legend:
+                    cax = fig.add_axes([0.77, 0.16, 0.018, 0.26])
+                    cb = fig.colorbar(im, cax=cax)
+                    cb.ax.tick_params(labelsize=preset["label_pt"] - 0.5, length=2.5)
+                    cb.set_label(short_label, fontsize=preset["label_pt"], color="#1F2937")
+                    cbar_drawn = True
             continue
 
         if kind == "Polygon":
@@ -477,25 +676,73 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
 
         elif kind == "Point":
             coords = []
+            props_list = []
             for feat in data:
                 geom = feat.get("geometry")
                 if not geom:
                     continue
+                pr = feat.get("properties") or {}
                 if geom["type"] == "Point":
                     coords.append(geom["coordinates"][:2])
+                    props_list.append(pr)
                 elif geom["type"] == "MultiPoint":
                     for pt in geom["coordinates"]:
                         coords.append(pt[:2])
+                        props_list.append(pr)
             if not coords:
                 continue
             arr = np.array(coords)
-            color = lyr.color or (pal["point_secondary"] if point_count == 0 else pal["point_primary"])
-            mk = lyr.marker if lyr.marker else ("s" if point_count == 0 else "*")
-            sz = lyr.size if lyr.size else (16 if point_count == 0 else 70)
-            ax.scatter(arr[:, 0], arr[:, 1], s=sz, marker=mk, facecolor=color, edgecolor="#FFFFFF", linewidths=0.5, alpha=lyr.alpha, zorder=z_idx + 3)
-            legend_handles.append(
-                Line2D([0], [0], marker=mk, color="w", markerfacecolor=color, markeredgecolor="#FFFFFF", markersize=6.5, label=f"{short_label} ({len(arr)})")
-            )
+            # 自动识别数值评价字段并启用五分位分级渐变点符号（Graduated Colors）
+            grad_field = None
+            grad_vals = None
+            cand_fields = ["N_score", "n_score", "walkability", "Walk_Raw", "Basic_W", "score", "Score", "VALUE", "value"]
+            if props_list:
+                sample_keys = list(props_list[0].keys())
+                for cf in cand_fields:
+                    if cf in sample_keys:
+                        try:
+                            vs = np.array([float(p.get(cf)) for p in props_list], dtype=float)
+                            if np.all(np.isfinite(vs)) and len(np.unique(np.round(vs, 4))) >= 5:
+                                grad_field = cf
+                                grad_vals = vs
+                                break
+                        except (TypeError, ValueError):
+                            pass
+
+            if grad_field is not None and grad_vals is not None:
+                q_cuts = [float(np.quantile(grad_vals, q)) for q in (0.2, 0.4, 0.6, 0.8)]
+                bins_idx = np.digitize(grad_vals, q_cuts)  # 0..4 (低->高)
+                grad_colors = ["#d73027", "#fc8d59", "#fee08b", "#91cf60", "#1a9850"]
+                grad_sizes = [12, 15, 18, 22, 27]
+                edges = [float(grad_vals.min()), *q_cuts, float(grad_vals.max())]
+                tier_names = ["低", "较低", "一般", "较高", "高"]
+                for b_i in range(5):
+                    bm = bins_idx == b_i
+                    if not np.any(bm):
+                        continue
+                    ax.scatter(
+                        arr[bm, 0], arr[bm, 1],
+                        s=grad_sizes[b_i], marker="o",
+                        facecolor=grad_colors[b_i], edgecolor="#1E293B",
+                        linewidths=0.35, alpha=min(max(lyr.alpha, 0.75), 0.96),
+                        zorder=z_idx + 3 + b_i * 0.1,
+                    )
+                    legend_handles.append(
+                        Line2D(
+                            [0], [0], marker="o", color="w",
+                            markerfacecolor=grad_colors[b_i], markeredgecolor="#1E293B", markeredgewidth=0.4,
+                            markersize=5.2 + b_i * 0.45,
+                            label=f"{grad_field}: {edges[b_i]:.1f}–{edges[b_i+1]:.1f} ({tier_names[b_i]})",
+                        )
+                    )
+            else:
+                color = lyr.color or (pal["point_secondary"] if point_count == 0 else pal["point_primary"])
+                mk = lyr.marker if lyr.marker else ("s" if point_count == 0 else "*")
+                sz = lyr.size if lyr.size else (16 if point_count == 0 else 70)
+                ax.scatter(arr[:, 0], arr[:, 1], s=sz, marker=mk, facecolor=color, edgecolor="#FFFFFF", linewidths=0.5, alpha=lyr.alpha, zorder=z_idx + 3)
+                legend_handles.append(
+                    Line2D([0], [0], marker=mk, color="w", markerfacecolor=color, markeredgecolor="#FFFFFF", markersize=6.5, label=f"{short_label} ({len(arr)})")
+                )
             point_count += 1
 
         elif kind == "PointTable":
@@ -579,6 +826,13 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     fig.text(0.10, 0.93, spec.title, fontsize=preset["title_pt"], fontweight="bold", color="#111827")
     if spec.subtitle:
         fig.text(0.10, 0.892, spec.subtitle, fontsize=preset["label_pt"], color="#4B5563")
+    if spec.author_info and spec.author_info.strip():
+        fig.text(
+            0.97, 0.02, spec.author_info.strip(),
+            ha="right", va="bottom",
+            fontsize=max(6.4, preset["label_pt"] - 0.5),
+            color="#475569", linespacing=1.35,
+        )
 
     if spec.show_legend and legend_handles:
         lax = fig.add_axes([0.745, 0.18, 0.24, 0.69])
@@ -595,8 +849,10 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             labelspacing=0.78,
         )
 
-    out_png = out_dir / "terails_live_map.png"
-    out_pdf = out_dir / f"terails_publication_{spec.export_dpi}dpi.pdf"
+    import time as _time
+    ts = _time.strftime("%H%M%S")
+    out_png = out_dir / f"terails_map_{ts}.png"
+    out_pdf = out_dir / f"terails_publication_{spec.export_dpi}dpi_{ts}.pdf"
     fig.savefig(out_png, dpi=220, facecolor="#FFFFFF")
     fig.savefig(out_pdf, dpi=spec.export_dpi, facecolor="#FFFFFF")
     plt.close(fig)

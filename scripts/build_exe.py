@@ -43,6 +43,10 @@ def main() -> int:
         "terails.server",
         "--hidden-import",
         "terails.mcp_server",
+        "--hidden-import",
+        "matplotlib.backends.backend_agg",
+        "--hidden-import",
+        "matplotlib.backends.backend_pdf",
         str(entry),
     ]
     print("[Terails Build] Running:", " ".join(cmd))

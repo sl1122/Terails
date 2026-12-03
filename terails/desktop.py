@@ -12,9 +12,8 @@ import threading
 import time
 from datetime import datetime
 
-import uvicorn
-
 from .config import STATE_DIR
+from .splash import enable_windows_dpi_awareness, start_splash
 
 RUNTIME_FILE = STATE_DIR / "runtime.json"
 
@@ -104,13 +103,25 @@ def _wait_for_port(port: int, timeout: float = 15.0) -> bool:
 
 
 class DesktopBridge:
-    """暴露给前端的原生 Windows 系统对话框桥接 API。"""
+    """暴露给前端的原生 Windows 系统对话框与启动生命周期桥接 API。"""
 
-    def __init__(self) -> None:
+    def __init__(self, on_ready=None) -> None:
         self._window = None
+        self._on_ready = on_ready
+        self._ready_fired = False
 
     def attach(self, window) -> None:
         self._window = window
+
+    def notify_ready(self) -> bool:
+        if not self._ready_fired:
+            self._ready_fired = True
+            if self._on_ready:
+                try:
+                    self._on_ready()
+                except Exception:
+                    pass
+        return True
 
     def pick_folder(self) -> str:
         if self._window is None:
@@ -123,13 +134,33 @@ class DesktopBridge:
             return str(result[0])
         return ""
 
+    def pick_files(self) -> list[str]:
+        if self._window is None:
+            return []
+        import webview
+
+        dialog_type = webview.FileDialog.OPEN if hasattr(webview, "FileDialog") else webview.OPEN_DIALOG
+        file_types = (
+            "GIS 图层与表格 (*.shp;*.tif;*.tiff;*.img;*.gpkg;*.geojson;*.csv;*.xlsx)",
+            "所有文件 (*.*)",
+        )
+        result = self._window.create_file_dialog(dialog_type, allow_multiple=True, file_types=file_types)
+        if not result:
+            return []
+        return [str(p) for p in result if p]
+
     def set_titlebar_theme(self, theme: str = "dark") -> bool:
         return _set_windows_titlebar_theme("light" if theme == "light" else "dark", bring_front=False)
 
 
-def _start_backend(port: int) -> None:
+def _start_backend(port: int, splash=None) -> None:
+    import uvicorn
+    if splash:
+        splash.set_progress(0.32, "正在挂载空间服务与工具箱...")
     from .server import app
 
+    if splash:
+        splash.set_progress(0.56, "正在启动本地工作台服务...")
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None)
     server = uvicorn.Server(config)
     server.run()
@@ -159,10 +190,21 @@ _SPLASH_HTML = """<!doctype html>
 </html>"""
 
 
-def _wait_and_load_main(win, port: int, url: str) -> None:
+def _wait_and_load_main(win, port: int, url: str, splash=None, reveal_cb=None) -> None:
     if _wait_for_port(port, timeout=20.0):
+        if splash:
+            splash.set_progress(0.84, "正在渲染地图画布与工作台...")
         win.load_url(url)
+        # 安全兜底：若前端未及时回调 notify_ready，2.0 秒后自动展示主窗口并结束开屏
+        if reveal_cb:
+            threading.Timer(2.0, reveal_cb).start()
     else:
+        if splash:
+            splash.close_now()
+        try:
+            win.show()
+        except Exception:
+            pass
         win.load_html(
             "<html><body style='background:#09090b;color:#f87171;font-family:sans-serif;padding:40px;'>"
             f"<h3>本地服务启动超时（端口 {port}）</h3><p>请检查 ~/.terails/desktop.log 获取详细日志。</p></body></html>"
@@ -186,12 +228,36 @@ def main(argv: list[str] | None = None) -> int:
         _start_backend(port)
         return 0
 
-    t = threading.Thread(target=_start_backend, args=(port,), daemon=True)
+    # 1. 主线程最优先开启 Per-Monitor DPI V2，再秒弹原生关键帧开屏动画
+    enable_windows_dpi_awareness()
+    splash = start_splash()
+    splash.set_progress(0.18, "正在启动本地空间引擎...")
+
+    # 2. 后台并发启动 FastAPI / Uvicorn 服务
+    t = threading.Thread(target=_start_backend, args=(port, splash), daemon=True)
     t.start()
 
+    splash.set_progress(0.45, "正在初始化桌面制图容器...")
     import webview
 
-    bridge = DesktopBridge()
+    revealed = threading.Event()
+    win_holder: list = []
+
+    def _show_main_window() -> None:
+        if win_holder:
+            try:
+                win_holder[0].show()
+            except Exception:
+                pass
+        threading.Thread(target=_apply_windows_dark_titlebar, args=("Terails",), daemon=True).start()
+
+    def _reveal_once() -> None:
+        if revealed.is_set():
+            return
+        revealed.set()
+        splash.finish(on_done=_show_main_window)
+
+    bridge = DesktopBridge(on_ready=_reveal_once)
     win = webview.create_window(
         title="Terails",
         html=_SPLASH_HTML,
@@ -200,10 +266,18 @@ def main(argv: list[str] | None = None) -> int:
         min_size=(1100, 680),
         js_api=bridge,
         background_color="#09090b",
+        hidden=True,
     )
+    win_holder.append(win)
     bridge.attach(win)
-    threading.Thread(target=_apply_windows_dark_titlebar, args=("Terails",), daemon=True).start()
-    webview.start(func=_wait_and_load_main, args=(win, port, url), debug=False)
+    try:
+        webview.start(
+            func=_wait_and_load_main,
+            args=(win, port, url, splash, _reveal_once),
+            debug=False,
+        )
+    finally:
+        splash.close_now()
     return 0
 
 

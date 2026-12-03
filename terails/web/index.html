@@ -11,7 +11,7 @@
       } catch (_) {}
     </script>
     <title>Terails</title>
-    <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+    <link rel="stylesheet" href="/vendor/maplibre-gl.css" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -76,30 +76,38 @@
 
       <!-- Left Inspector -->
       <aside class="inspector">
-        <!-- 1. 工作与出图图层 + 项目文件目录（Contents & Catalog 分离） -->
+        <!-- 1. 极简双标签图层管理（工作图层 | 项目文件 各自独占整列高度） -->
         <div id="paneExplorer" class="pane active">
           <div class="pane-head">
             <span>图层管理</span>
-            <button id="btnOpenFolder" class="btn-primary-xs">打开文件夹</button>
+            <div class="row-gap">
+              <button id="btnAddLayerFiles" class="btn-outline-xs" title="跨目录多选添加任意 .shp/.tif/.gpkg/.csv 图层">+ 添加图层</button>
+              <button id="btnOpenFolder" class="btn-primary-xs">打开文件夹</button>
+            </div>
           </div>
           <div class="pad-sm stack-xs">
             <input id="folderInput" type="text" placeholder="输入目录路径并回车..." />
-            <input id="layerFilterInput" type="text" placeholder="筛选项目文件..." />
+            <div class="explorer-seg">
+              <button id="subTabActive" class="seg-btn active" type="button">工作图层 <strong id="activeLayerCount" class="mono-dim">0</strong></button>
+              <button id="subTabCatalog" class="seg-btn" type="button">项目文件 <strong id="catalogFileCount" class="mono-dim">0</strong></button>
+            </div>
           </div>
-          <div class="active-layers-section">
+          <div id="activeLayersSection" class="active-layers-section">
             <div class="section-bar">
-              <span>当前工作与出图图层 <strong id="activeLayerCount" class="mono-dim">0</strong></span>
+              <span>已叠加与出图顺序（上→下）</span>
               <button id="btnClearActiveLayers" class="btn-link-xs" title="清空画布图层（不删原文件）">清空</button>
             </div>
             <div id="activeLayersList" class="active-layers-list">
-              <div class="empty-tip" style="padding:10px 6px;">从下方目录点击「+」加入实际分析与出图图层。</div>
+              <div class="empty-tip" style="padding:14px 8px;">暂无工作图层，切至「项目文件」点击条目即可一键叠加。</div>
             </div>
           </div>
-          <div class="section-bar catalog-bar">
-            <span>项目文件目录</span>
-          </div>
-          <div id="layerTree" class="tree-scroll">
-            <div class="empty-tip">点击「打开文件夹」加载本地项目，点击「+」将需要使用的矢量或栅格加入上方工作图层。</div>
+          <div id="catalogSection" class="catalog-section" hidden>
+            <div class="pad-sm" style="padding-top:4px;padding-bottom:6px;">
+              <input id="layerFilterInput" type="text" placeholder="筛选项目文件..." />
+            </div>
+            <div id="layerTree" class="tree-scroll">
+              <div class="empty-tip">点击「打开文件夹」加载本地项目，点击文件即可一键加入画布。</div>
+            </div>
           </div>
         </div>
 
@@ -124,11 +132,11 @@
           </div>
         </div>
 
-        <!-- 3. 科研出版参数（含单图层中文图例名/颜色/字段标注） -->
+        <!-- 3. 版面与制图要素精调（专注版面规格、色板与地图整饰要素） -->
         <div id="paneCarto" class="pane" hidden>
           <div class="pane-head">
-            <span>科研出版布局</span>
-            <button id="btnRenderPub" class="btn-primary-xs">生成出版图</button>
+            <span>版面与要素</span>
+            <button id="btnRenderPub" class="btn-primary-xs">重渲预览</button>
           </div>
           <div class="scroll-stack">
             <label class="fld">主标题<input id="mapTitle" type="text" value="研究区空间分布专题图" /></label>
@@ -149,13 +157,13 @@
               <label><input id="optLegend" type="checkbox" checked /> 图例</label>
             </div>
             <div class="mono-dim" style="font-size:11px;line-height:1.5;">
-              图层顺序、颜色、透明度与栅格色带统一在左侧「当前工作与出图图层」中调整，生成出版图时自动同步。
+              此处参数实时作用于「出版布局」渲染；原生 .aprx 工程与补充需求统一在出版布局右侧交付栏中确认。
             </div>
             <div class="row-gap">
-              <button id="btnBuildAprx" class="btn-primary-xs" style="flex:1">一键生成原生 .aprx</button>
-              <button id="btnOpenPubDir" class="btn-outline" hidden>打开目录</button>
+              <button id="btnBuildAprx" class="btn-outline-xs" style="flex:1">单独生成 .aprx</button>
+              <button id="btnOpenPubDir" class="btn-outline-xs" hidden>打开输出目录</button>
             </div>
-            <div id="pubOutputPaths" class="mono-log">勾选左侧图层后点击「生成出版图」产出 600 DPI 矢量 PDF，或直接生成原生 .aprx 工程文件。</div>
+            <div id="pubOutputPaths" class="mono-log">就绪：点击出版图可全屏缩放预览，或在顶部直接打开高清 PNG / 600 DPI PDF。</div>
           </div>
         </div>
 
@@ -213,18 +221,97 @@
         </section>
 
         <section id="viewPublication" class="view" hidden>
-          <div class="pub-stage">
-            <img id="pubMapImg" class="pub-img" alt="出版级科研地图" hidden />
-            <div id="pubEmpty" class="empty-tip">
-              勾选左侧图层后，点击「导出科研图」或左侧「生成出版图」，产出 600 DPI 矢量 PDF 与原生 `.aprx` 工程文件。
+          <div class="pub-workspace">
+            <div class="pub-canvas-col">
+              <div class="pub-bar">
+                <span id="pubBarTitle" class="mono-dim">点击图幅可全屏放大查看 600 DPI 细节</span>
+                <div class="row-gap">
+                  <button id="btnZoomPub" class="btn-outline-xs" type="button" hidden>放大预览</button>
+                  <button id="btnOpenPubPng" class="btn-outline-xs" type="button" hidden>打开原图 PNG</button>
+                  <button id="btnOpenPubPdf" class="btn-outline-xs" type="button" hidden>打开 600 DPI PDF</button>
+                  <button id="btnOpenPubDirTop" class="btn-outline-xs" type="button" hidden>打开目录</button>
+                </div>
+              </div>
+              <div class="pub-stage">
+                <img id="pubMapImg" class="pub-img" alt="出版级科研地图（点击放大预览）" title="点击全屏放大预览" hidden />
+                <div id="pubEmpty" class="empty-tip">
+                  在右侧选择排布模式（单图 / 1×2 并列 / 2×2 四联），点击「本地直接渲染」或「确认并下发给 Agent」产出 600 DPI 科研专题图与原生 `.aprx` 工程。
+                </div>
+              </div>
+              <div id="pubGallery" class="pub-gallery" hidden></div>
             </div>
+
+            <aside class="pub-decision-panel">
+              <div id="decisionBanner" class="decision-banner">
+                <div class="row-gap" style="justify-content:space-between;">
+                  <strong>出版交付与 Agent 决策栏</strong>
+                  <span id="decisionGateBadge" class="gate-pill idle">○ Agent 空闲</span>
+                </div>
+                <span id="decisionSub" class="mono-dim">支持本地直接出图，或一键编译为结构化指令驱动 Agent</span>
+              </div>
+
+              <div class="pub-dec-body">
+                <label class="fld">
+                  多图排布模式
+                  <select id="pubLayoutMode">
+                    <option value="1x1" selected>1×1 单图精排</option>
+                    <option value="1x2">1×2 双图并列对比 (a / b)</option>
+                    <option value="2x2">2×2 四联科研组图 (a–d)</option>
+                  </select>
+                </label>
+
+                <div id="pubPanelAssignBox" class="panel-assign-box" hidden></div>
+
+                <label class="pub-aprx-toggle">
+                  <input id="chkGenAprx" type="checkbox" checked />
+                  <span>
+                    <strong>同时生成原生 .aprx 工程</strong>
+                    <small>包含完整地图图层与原生出版布局，可在 ArcGIS Pro 二次微调</small>
+                  </span>
+                </label>
+
+                <label class="fld">
+                  补充信息与需求备注（Enter 换行）
+                  <textarea id="pubAgentNotes" rows="5" placeholder="图名、作者/班级学号、图例或工程微调要求均可直接分行写在这里&#10;例如：&#10;图名：昆明市环境容量评价图&#10;地信24101班 余磊&#10;202412040132"></textarea>
+                </label>
+
+                <div class="stack-xs">
+                  <button id="btnSubmitDecision" class="btn-primary full" type="button">✓ 确认并下发给 Agent 执行</button>
+                  <button id="btnPubQuickRender" class="btn-outline full" type="button">本地直接渲染并加入图幅队列</button>
+                </div>
+
+                <div id="decisionCard" class="decision-summary-card">
+                  <div class="row-gap" style="justify-content:space-between;">
+                    <span id="decisionCardHead" class="mono-dim">尚无已提交决策</span>
+                    <div class="row-gap">
+                      <button id="btnReuseDecisionNotes" class="btn-link-xs" type="button" hidden>回填</button>
+                      <button id="btnCopyDecisionPrompt" class="btn-link-xs" type="button" hidden>复制</button>
+                    </div>
+                  </div>
+                  <div id="decisionStatus" class="decision-pre">点击下方记忆可查看当时的完整备注与指令，或点击「打开记录目录」浏览全部 .md 记忆文件。</div>
+                </div>
+
+                <div class="row-gap" style="justify-content:space-between;padding-top:2px;">
+                  <span class="mono-dim" style="font-size:11px;font-weight:600;">决策记忆 (.md)</span>
+                  <button id="btnOpenDecisionsDir" class="btn-link-xs" type="button" title="打开 ~/.terails/decisions/ 目录查看全部记录文件">打开记录目录</button>
+                </div>
+                <div id="decisionHistoryList" class="decision-history"></div>
+              </div>
+            </aside>
           </div>
         </section>
 
         <section id="viewPipeline" class="view" hidden>
           <div class="subbar">
-            <span class="mono-dim">结构化执行规划（遵循 Terails GIS 规划规范 · 验收门禁与真实产物直达）</span>
+            <div class="row-gap" style="min-width:0;flex:1;">
+              <select id="savedPlansSelect" class="drawer-select" style="max-width:260px;" title="切换查看历史归档规划 (.md)">
+                <option value="">当前活跃规划</option>
+              </select>
+              <button id="btnDeleteSavedPlan" class="btn-outline-xs" type="button" title="删除选中的归档规划及其 .md 文件" hidden>删除归档</button>
+              <button id="btnOpenPlansDir" class="btn-outline-xs" type="button" title="打开 ~/.terails/plans/ 查看全部规划 .md">规划目录</button>
+            </div>
             <div class="row-gap">
+              <button id="btnInitStdWorkspace" class="btn-outline-xs" type="button" title="在当前项目目录一键创建 01_原始数据~05_出版与工程 标准目录">初始化标准目录</button>
               <button id="btnRefreshPipeline" class="btn-outline-xs">刷新</button>
               <button id="btnClearPipeline" class="btn-outline-xs">清空规划</button>
             </div>
@@ -233,6 +320,22 @@
             <div class="empty-tip">暂无执行规划。由外部 Agent 推送规划或运行 QGIS / 科研积木后自动生成。</div>
           </div>
         </section>
+
+        <!-- 全屏高清出版图缩放灯箱 -->
+        <div id="pubLightbox" class="pub-lightbox" hidden>
+          <div class="lb-bar">
+            <span id="lbZoomBadge" class="mono-dim">100%</span>
+            <div class="row-gap">
+              <button id="lbZoomOut" class="btn-outline-xs" type="button">−</button>
+              <button id="lbZoomReset" class="btn-outline-xs" type="button">100%</button>
+              <button id="lbZoomIn" class="btn-outline-xs" type="button">+</button>
+              <button id="lbClose" class="btn-primary-xs" type="button">关闭 (Esc)</button>
+            </div>
+          </div>
+          <div id="lbViewport" class="lb-viewport">
+            <img id="lbImg" class="lb-img" alt="高清放大预览" />
+          </div>
+        </div>
 
         <!-- 底部可折叠专业属性表抽屉（不遮挡地图） -->
         <section id="tableDrawer" class="table-drawer" hidden>
@@ -296,7 +399,7 @@
       </div>
     </footer>
 
-    <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+    <script src="/vendor/maplibre-gl.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

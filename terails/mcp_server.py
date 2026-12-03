@@ -193,12 +193,56 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "required": ["layer_paths"],
         },
     },
+    {
+        "name": "terails_await_user_decision",
+        "description": "发起人机决策闸门：在 Terails 出版布局页弹出交付决策确认栏（排布模式、是否生成 .aprx 工程、备注需求），阻塞等待用户点击确认后返回编译好的结构化决策提示词以驱动后续执行。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "stage": {"type": "string", "default": "publication_delivery"},
+                "summary": {"type": "string", "default": "请确认出图排布、是否生成 .aprx 工程及补充备注"},
+                "defaults": {"type": "object"},
+                "timeout_s": {"type": "number", "default": 300},
+            },
+        },
+    },
+    {
+        "name": "terails_get_latest_decision",
+        "description": "读取用户在 Terails 界面最新确认提交的出图/交付决策单与编译后的结构化提示词。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
 def _call_tool(name: str, args: dict[str, Any]) -> Any:
     if name == "terails_get_ui_state":
         return _fetch_desktop_ui_state()
+    if name == "terails_await_user_decision":
+        base = _resolve_desktop_url()
+        timeout_s = float(args.get("timeout_s", 300))
+        try:
+            with httpx.Client(timeout=timeout_s + 10.0, trust_env=False) as client:
+                r = client.post(
+                    f"{base}/api/decision/request",
+                    json={
+                        "stage": args.get("stage", "publication_delivery"),
+                        "summary": args.get("summary", "请确认出图排布、是否生成 .aprx 工程及补充备注"),
+                        "defaults": args.get("defaults") or {},
+                        "wait": True,
+                        "timeout_s": timeout_s,
+                    },
+                )
+                return r.json() if r.status_code == 200 else {"ok": False, "error": f"HTTP {r.status_code}"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    if name == "terails_get_latest_decision":
+        base = _resolve_desktop_url()
+        try:
+            with httpx.Client(timeout=2.0, trust_env=False) as client:
+                r = client.get(f"{base}/api/decision/latest")
+                return r.json() if r.status_code == 200 else {"ok": False, "error": f"HTTP {r.status_code}"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
     if name == "terails_poll_user_messages":
         base = _resolve_desktop_url()
         try:
