@@ -26,7 +26,12 @@ description: >-
 4. `engine` / `alg_id`: 执行引擎（QGIS / ArcPy / Python / MapEngine）与精确算法 ID
 5. `verification`: **确定性验收门禁**（怎样才算合格，例如：「值域 `0~65°`、AOI 外 100% NoData、无 `Inf/NaN`」）
 6. `status`: 严格枚举 `completed` | `running` | `pending` | `failed`
-7. `output`: **仅在真实产出文件/目录已生成时填写**；待执行步骤留空字符串 `""`，绝不编造不存在的路径。
+7. `qa_status`: 机器校验结论 `PASS` | `FAIL` | `PENDING`（遵循 `superpowers:verification-before-completion`，**严禁口头宣称完成，必须先调用 `meridian_run_qa_gate` 通过后才可置为 `PASS`**）
+8. `output`: **仅在真实产出文件/目录已生成时填写**；待执行步骤留空字符串 `""`，绝不编造不存在的路径。
 
-## 3. 人工干预协议
+## 3. 口径强声明与防幻觉铁律
+- 若环境缺少原生专业引擎（如 `InVEST`）而采用简化代理公式，必须在 `meta.proxy_warning` 中显式声明「代理近似口径」及差异说明，绝不伪装为原生模型输出。
+- 任何统计数字、图层路径与字段名必须来自工具实测输出或 `qa_report.json` 单源真相，严禁凭记忆估算。
+
+## 4. 人工干预协议
 用户在 Meridian 规划卡片点击「复制结构化上下文」或「直发 Agent 干预」时，消息自动包含总目标、锁定 CRS、本步参数、验收门禁与用户修改要求，Agent 收到后应按需更新对应步骤并回推最新规划状态。

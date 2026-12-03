@@ -33,6 +33,7 @@ from .core.qgis_bridge import (
     run_qgis_algorithm,
     search_qgis_algorithms,
 )
+from .core.qa_gate import run_qa_gate
 from .core.recipes import (
     build_real_aprx_project,
     clear_pipeline_steps,
@@ -40,6 +41,7 @@ from .core.recipes import (
     load_active_plan,
     load_pipeline_steps,
     recipe_buffer_coverage,
+    recipe_data_audit,
     recipe_entropy_weight,
     set_interactive_plan,
 )
@@ -513,6 +515,21 @@ async def api_recipe_entropy_weight(req: EntropyRecipeRequest) -> dict[str, Any]
         return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/recipes/data-audit")
+async def api_recipe_data_audit(req: ScanRequest) -> dict[str, Any]:
+    try:
+        res = await asyncio.to_thread(recipe_data_audit, req.folder)
+        await control_bus.dispatch("refresh_pipeline", {})
+        return res
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/qa/run")
+async def api_run_qa_gate(spec: dict[str, Any]) -> dict[str, Any]:
+    return await asyncio.to_thread(run_qa_gate, spec)
 
 
 @app.post("/api/aprx/build")

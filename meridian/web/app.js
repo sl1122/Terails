@@ -480,7 +480,9 @@ function applyBasemap(key) {
     }
   }
   state.map.setStyle(BASEMAPS[key] || BASEMAPS.esri_dark_gray);
-  state.map.once("style.load", syncMapLayers);
+  // 双保险重绘图层：解决 MapLibre 切换深浅材质/底图时 style.load 瞬间 isStyleLoaded() 为 false 导致图层丢失
+  state.map.once("style.load", () => _doSyncMapLayers(true));
+  setTimeout(() => _doSyncMapLayers(true), 240);
 }
 
 function switchRail(name) {
@@ -571,6 +573,7 @@ async function refreshPipelineView() {
           ${meta.crs ? `<span class="tree-tag">CRS: ${escapeHtml(meta.crs)}</span>` : ""}
           ${meta.scope ? `<span class="tree-tag">${escapeHtml(meta.scope)}</span>` : ""}
         </div>
+        ${meta.proxy_warning ? `<div class="plan-warn">⚠ ${escapeHtml(meta.proxy_warning)}</div>` : ""}
         ${findingsHtml}
       </div>`
       : "";
@@ -581,11 +584,20 @@ async function refreshPipelineView() {
         const stKey = s.status === "done" ? "completed" : s.status || "pending";
         const actSpec = getStepActionSpec(s);
         const paramTxt = s.params && Object.keys(s.params).length ? JSON.stringify(s.params) : "";
+        const qaBadge =
+          s.qa_status === "PASS"
+            ? `<span class="tree-tag qa-pass">QA 通过</span>`
+            : s.qa_status === "FAIL"
+            ? `<span class="tree-tag qa-fail">QA 未过</span>`
+            : "";
         return `
         <div class="plan-step-card st-${escapeHtml(stKey)}" data-idx="${idx}">
           <div class="row-gap" style="justify-content:space-between;">
             <strong>${idx + 1}. ${escapeHtml(s.title)}</strong>
-            <span class="tree-tag">${escapeHtml(statusLabel[stKey] || stKey)} · ${escapeHtml(s.engine)}${s.elapsed_s ? ` · ${s.elapsed_s}s` : ""}</span>
+            <div class="row-gap">
+              ${qaBadge}
+              <span class="tree-tag">${escapeHtml(statusLabel[stKey] || stKey)} · ${escapeHtml(s.engine)}${s.elapsed_s ? ` · ${s.elapsed_s}s` : ""}</span>
+            </div>
           </div>
           <div class="step-meta-grid">
             ${s.goal ? `<span class="step-meta-k">阶段目标</span><span>${escapeHtml(s.goal)}</span>` : ""}
@@ -713,8 +725,11 @@ function syncMapLayers() {
   });
 }
 
-async function _doSyncMapLayers() {
-  if (!state.map || !state.map.isStyleLoaded()) return;
+async function _doSyncMapLayers(force = false) {
+  if (!state.map) return;
+  const styleReady = Boolean(state.map.getStyle && state.map.getStyle());
+  if (!force && !state.map.isStyleLoaded()) return;
+  if (force && !styleReady) return;
   if (_syncMapRunning) {
     _syncMapPending = true;
     return;
@@ -726,13 +741,13 @@ async function _doSyncMapLayers() {
     _syncMapRunning = false;
     if (_syncMapPending) {
       _syncMapPending = false;
-      _doSyncMapLayers();
+      _doSyncMapLayers(true);
     }
   }
 }
 
 async function _renderMapLayersInner() {
-  if (!state.map || !state.map.isStyleLoaded()) return;
+  if (!state.map || !state.map.getStyle()) return;
 
   for (const id of state.map.getStyle().layers.map((l) => l.id)) {
     if (id.startsWith("meridian_lyr_")) state.map.removeLayer(id);

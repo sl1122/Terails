@@ -208,3 +208,23 @@ def test_agent_bridge_bidirectional_chat():
     )
     assert r_reply.status_code == 200
     assert r_reply.json()["ok"] is True
+
+
+def test_qa_gate_and_extended_toolchain():
+    tc = detect_toolchain(fast=True)
+    assert "invest" in tc["engines"]
+    assert "whitebox" in tc["engines"]
+
+    r_pass = client.post(
+        "/api/qa/run",
+        json={"metrics": {"r_base_min": 1.0, "road_corr": -0.92, "water_corr": 0.91, "corridor_components": 1, "corridor_count": 63, "buffer_count": 63}},
+    )
+    assert r_pass.status_code == 200
+    assert r_pass.json()["passed"] is True
+
+    r_fail = client.post(
+        "/api/qa/run",
+        json={"metrics": {"r_base_min": 0.4, "road_corr": 0.5, "corridor_components": 3}},
+    )
+    assert r_fail.status_code == 200
+    assert r_fail.json()["passed"] is False

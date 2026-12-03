@@ -1151,3 +1151,22 @@ table.attr-table th {
   border-radius: 5px;
   padding: 5px 8px;
 }
+
+.plan-warn {
+  font-size: 11.5px;
+  color: #f59e0b;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  border-radius: 5px;
+  padding: 5px 8px;
+}
+
+.qa-pass {
+  color: #22c55e;
+  border-color: rgba(34, 197, 94, 0.45);
+}
+
+.qa-fail {
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.45);
+}

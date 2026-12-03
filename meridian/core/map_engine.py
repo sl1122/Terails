@@ -550,10 +550,26 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         )
 
     if spec.show_scalebar and not is_deg:
+        from matplotlib.patches import FancyBboxPatch
+
         total_len, mid_lbl, unit_label = _nice_scale_length(xmax - xmin)
         bx = xmin
         by = ymin - dy * 0.15
         half = total_len / 2.0
+        pad_x = total_len * 0.12
+        pad_y = dy * 0.24
+        sb_bg = FancyBboxPatch(
+            (bx - pad_x * 0.5, by - pad_y * 0.8),
+            total_len + pad_x * 1.4,
+            pad_y * 2.9,
+            boxstyle="round,pad=0.02,rounding_size=0.01",
+            facecolor="#FAF9F5",
+            edgecolor="#CBD5E1",
+            linewidth=0.55,
+            alpha=0.88,
+            zorder=19,
+        )
+        ax.add_patch(sb_bg)
         ax.plot([bx, bx + half], [by, by], color="#1E293B", lw=2.2, zorder=20)
         ax.plot([bx + half, bx + total_len], [by, by], color="#94A3B8", lw=2.2, zorder=20)
         for off, txt in [(0, "0"), (half, mid_lbl), (total_len, unit_label)]:

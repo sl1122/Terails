@@ -18,8 +18,9 @@ import httpx
 
 from .config import STATE_DIR, load_config, save_config
 from .core.map_engine import MapLayerSpec, MapRenderSpec, render_real_map
+from .core.qa_gate import run_qa_gate
 from .core.qgis_bridge import describe_qgis_algorithm, run_qgis_algorithm, search_qgis_algorithms
-from .core.recipes import build_real_aprx_project, recipe_buffer_coverage, recipe_entropy_weight, set_interactive_plan
+from .core.recipes import build_real_aprx_project, recipe_buffer_coverage, recipe_data_audit, recipe_entropy_weight, set_interactive_plan
 from .core.workspace import read_attribute_table, scan_workspace
 
 
@@ -171,6 +172,16 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "meridian_recipe_data_audit",
+        "description": "对指定目录全部栅格执行确定性体检（检出 U16 65535 / S8 -128 假 NoData、海岸负高程与分辨率差异）。",
+        "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}}, "required": ["folder"]},
+    },
+    {
+        "name": "meridian_run_qa_gate",
+        "description": "执行硬性 QA 质量门禁校验（校验栅格值域/NoData/阻力下界/道路水域相关性/廊道连通性），输出单源真相 qa_report.json。",
+        "inputSchema": {"type": "object", "properties": {"spec": {"type": "object"}}, "required": ["spec"]},
+    },
+    {
         "name": "meridian_build_aprx",
         "description": "调用本机 ArcGIS Pro arcpy 一键生成原生可编辑 .aprx 工程文件。",
         "inputSchema": {
@@ -286,6 +297,15 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
                 "title": spec.title,
             },
         )
+        return res
+    if name == "meridian_recipe_data_audit":
+        _notify_desktop("live_status", {"text": f"AI 正在体检目录栅格数据: {args['folder']}"})
+        res = recipe_data_audit(args["folder"])
+        _notify_desktop("refresh_pipeline", {})
+        return res
+    if name == "meridian_run_qa_gate":
+        res = run_qa_gate(args.get("spec") or {})
+        _notify_desktop("live_status", {"text": f"QA 门禁校验完成：{res['passed_count']}/{res['total_count']} 通过"})
         return res
     if name == "meridian_build_aprx":
         _notify_desktop("live_status", {"text": "AI 正在生成原生 ArcGIS Pro (.aprx) 工程..."})

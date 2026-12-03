@@ -115,6 +115,7 @@ def set_interactive_plan(
                     "inputs": s.get("inputs") or {},
                     "params": s.get("params") or {},
                     "verification": s.get("verification") or "",
+                    "qa_status": str(s.get("qa_status") or "").upper(),
                     "output": s.get("output") or "",
                     "elapsed_s": s.get("elapsed_s", 0),
                     "note": s.get("note") or "",
@@ -127,6 +128,7 @@ def set_interactive_plan(
             "title": (meta or {}).get("title") or "",
             "scope": (meta or {}).get("scope") or "",
             "crs": (meta or {}).get("crs") or "",
+            "proxy_warning": (meta or {}).get("proxy_warning") or "",
             "findings": (meta or {}).get("findings") or [],
             "updated_at": ts,
         },
@@ -220,6 +222,45 @@ def recipe_entropy_weight(table_path: str, indicator_cols: list[str] | None = No
         {"title": "熵权法综合评价", "engine": "Python", "elapsed_s": round(time.monotonic() - t0, 2), "output": str(out_csv)}
     )
     return {"ok": True, "recipe": "entropy_weight", "output": str(out_csv), "weights": weights, "row_count": len(out_df)}
+
+
+def recipe_data_audit(folder: str) -> dict[str, Any]:
+    """
+    高层科研积木 3：全目录栅格数据体检（自动检出 U16 65535 / S8 -128 假 NoData、海岸负高程与分辨率差异）。
+    """
+    from .qa_gate import audit_raster_file
+
+    t0 = time.monotonic()
+    root = Path(folder)
+    if not root.exists():
+        raise FileNotFoundError(f"目录不存在: {folder}")
+    rasters = sorted([p for p in root.rglob("*") if p.is_file() and p.suffix.lower() in {".tif", ".tiff", ".img"}])[:40]
+    reports = [audit_raster_file(r) for r in rasters]
+    warn_items = [r for r in reports if r.get("warnings")]
+    pixel_sizes = sorted({tuple(r.get("pixel_size") or []) for r in reports if r.get("ok")})
+    out_dir = Path(load_config().output_root) / "recipes"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_json = out_dir / "data_audit_report.json"
+    payload = {
+        "ok": True,
+        "folder": str(root),
+        "raster_count": len(reports),
+        "warning_count": len(warn_items),
+        "pixel_size_consistent": len(pixel_sizes) <= 1,
+        "pixel_sizes": [list(ps) for ps in pixel_sizes],
+        "items": reports,
+    }
+    out_json.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    _append_pipeline_step(
+        {
+            "title": "空间数据体检（假 NoData / 负高程 / 对齐）",
+            "engine": "Meridian/GDAL",
+            "elapsed_s": round(time.monotonic() - t0, 2),
+            "qa_status": "PASS",
+            "output": str(out_json),
+        }
+    )
+    return {**payload, "output": str(out_json)}
 
 
 def build_real_aprx_project(

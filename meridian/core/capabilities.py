@@ -98,9 +98,44 @@ def _find_qgis_gdal() -> dict[str, str | None]:
     return found
 
 
+def _find_invest_and_wbt() -> dict[str, str | None]:
+    """向上兼容探测本机 InVEST CLI 与 WhiteboxTools（不硬编码单一版本号）。"""
+    invest = shutil.which("invest")
+    wbt = shutil.which("whitebox_tools")
+    if platform.system() == "Windows":
+        if not invest:
+            for base in (
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")),
+                Path(os.environ.get("LOCALAPPDATA", "")),
+                Path("C:\\"),
+                Path("D:\\"),
+            ):
+                if not base.exists():
+                    continue
+                for cand in sorted(base.glob("*InVEST*"), reverse=True):
+                    for exe in cand.rglob("invest.exe"):
+                        invest = str(exe)
+                        break
+                    if invest:
+                        break
+                if invest:
+                    break
+        if not wbt:
+            for cand in (
+                Path.home() / ".whitebox" / "whitebox_tools.exe",
+                Path(r"C:\WhiteboxTools\whitebox_tools.exe"),
+                Path(r"D:\WhiteboxTools\whitebox_tools.exe"),
+            ):
+                if cand.exists():
+                    wbt = str(cand)
+                    break
+    return {"invest": invest, "whitebox_tools": wbt}
+
+
 def detect_toolchain(fast: bool = True) -> dict[str, Any]:
     arcpy_py = _find_arcgis_python()
     qg = _find_qgis_gdal()
+    ext_bins = _find_invest_and_wbt()
     engines = {
         "arcgis_pro": EngineInfo(
             "ArcGIS Pro",
@@ -123,6 +158,20 @@ def detect_toolchain(fast: bool = True) -> dict[str, Any]:
             None if (fast or not qg["gdalinfo"]) else _probe_ver([qg["gdalinfo"], "--version"]),
             ["gdalinfo", "ogrinfo", "ogr2ogr"] if qg["ogr2ogr"] else [],
         ).to_dict(),
+        "invest": EngineInfo(
+            "InVEST",
+            bool(ext_bins["invest"]),
+            ext_bins["invest"],
+            None if (fast or not ext_bins["invest"]) else _probe_ver([ext_bins["invest"], "--version"]),
+            ["habitat_quality", "annual_water_yield", "sdr"] if ext_bins["invest"] else [],
+        ).to_dict(),
+        "whitebox": EngineInfo(
+            "WhiteboxTools",
+            bool(ext_bins["whitebox_tools"]),
+            ext_bins["whitebox_tools"],
+            None if (fast or not ext_bins["whitebox_tools"]) else _probe_ver([ext_bins["whitebox_tools"], "--version"]),
+            ["fill_depressions", "breach_depressions"] if ext_bins["whitebox_tools"] else [],
+        ).to_dict(),
         "python": EngineInfo(
             "Python",
             True,
@@ -134,5 +183,5 @@ def detect_toolchain(fast: bool = True) -> dict[str, Any]:
     return {
         "os": f"{platform.system()} {platform.release()}",
         "engines": engines,
-        "binaries": {"arcgis_python": arcpy_py, **qg},
+        "binaries": {"arcgis_python": arcpy_py, **qg, **ext_bins},
     }
