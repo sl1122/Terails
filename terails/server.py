@@ -397,6 +397,7 @@ async def api_capabilities() -> dict[str, Any]:
             "switch_tab",
             "switch_rail",
             "add_and_focus_layer",
+            "set_active_layers",
             "set_layer_style",
             "set_basemap",
             "open_table",

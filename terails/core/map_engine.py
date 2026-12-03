@@ -496,9 +496,10 @@ def _draw_scalebar(
     half = total_len / 2.0
     qtr = total_len / 4.0
 
-    margin_x = span_x * 0.045
+    margin_x_l = span_x * 0.045
+    margin_x_r = span_x * 0.095
     margin_y = span_y * 0.055
-    bx = (xmin + margin_x) if loc in {"bl", "tl"} else (xmax - margin_x - total_len)
+    bx = (xmin + margin_x_l) if loc in {"bl", "tl"} else (xmax - margin_x_r - total_len)
     by = (ymin + margin_y) if loc in {"bl", "br"} else (ymax - margin_y - span_y * 0.035)
     bar_h = span_y * 0.014
 
@@ -506,7 +507,7 @@ def _draw_scalebar(
     pad_y = span_y * 0.018
     sb_bg = FancyBboxPatch(
         (bx - pad_x * 0.55, by - pad_y * 0.85),
-        total_len + pad_x * 1.35,
+        total_len + pad_x * 1.85,
         bar_h + pad_y * 3.1,
         boxstyle="round,pad=0.01,rounding_size=0.005",
         facecolor=bg_color,
@@ -898,7 +899,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             arr_masked, extent, vmin, vmax = data
             low_n = (raw_name + " " + p_obj.name).lower()
             valid_vals = arr_masked.compressed()
-            discrete_five = is_discrete_five_level(valid_vals)
+            discrete_five = is_discrete_five_level(valid_vals) or (lyr.cmap.strip() in DISCRETE_PALETTES)
             if discrete_five:
                 default_cmap = "water_cap_lv" if ("水" in low_n or "water" in low_n) else "dual_eval_lv"
             else:
@@ -922,8 +923,8 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                     zorder=z_idx,
                 )
                 if spec.show_legend:
-                    present = {int(round(x)) for x in np.unique(valid_vals)}
-                    for col_hex, lvl_lbl in get_discrete_legend_entries(cmap_name, present):
+                    present = {int(round(x)) for x in np.unique(valid_vals) if 1 <= int(round(x)) <= 5}
+                    for col_hex, lvl_lbl in get_discrete_legend_entries(cmap_name, present or None):
                         legend_handles.append(
                             mpatches.Patch(facecolor=col_hex, edgecolor="#334155", linewidth=0.45, label=f"{short_label} · {lvl_lbl}")
                         )
@@ -1122,10 +1123,13 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         cur_y0, cur_y1 = ax.get_ylim()
         _draw_scalebar(ax, cur_x0, cur_x1, cur_y0, cur_y1, spec.scale_style, spec.scale_loc, preset["label_pt"], theme["legend_bg"], theme["ink"])
 
-    title_y = 0.935 if spec.subtitle else 0.915
-    fig.text(0.10, title_y, spec.title, fontsize=preset["title_pt"], fontweight="bold", color=theme["ink"])
+    ax.apply_aspect()
+    ax_pos = ax.get_position()
+    title_x = ax_pos.x0
+    title_y = min(0.955, ax_pos.y1 + (0.058 if spec.subtitle else 0.036))
+    fig.text(title_x, title_y, spec.title, fontsize=preset["title_pt"], fontweight="bold", color=theme["ink"])
     if spec.subtitle:
-        fig.text(0.10, 0.895, spec.subtitle, fontsize=max(5.8, preset["label_pt"] - 0.1), color=theme["muted"])
+        fig.text(title_x, ax_pos.y1 + 0.022, spec.subtitle, fontsize=max(5.8, preset["label_pt"] - 0.1), color=theme["muted"])
     if spec.author_info and spec.author_info.strip():
         fig.text(
             0.96, 0.015, spec.author_info.strip(),

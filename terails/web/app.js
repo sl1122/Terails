@@ -470,6 +470,32 @@ async function handleUiAction(action, payload = {}) {
   } else if (action === "set_basemap" && p.basemap) {
     $("basemapSelect").value = p.basemap;
     applyBasemap(p.basemap);
+  } else if (action === "set_active_layers" && Array.isArray(p.layers)) {
+    state.activeOrder = [];
+    state.checkedPaths.clear();
+    state.hiddenPaths.clear();
+    for (const item of p.layers) {
+      const fp = typeof item === "string" ? item : item?.path;
+      if (!fp) continue;
+      const lbl = typeof item === "object" ? (item.label || "") : "";
+      registerProducedLayer(fp, lbl);
+      if (typeof item === "object") {
+        const cur = state.layerStyles.get(fp) || {};
+        if (item.label) cur.label = item.label;
+        if (item.color) cur.color = item.color;
+        if (item.cmap) cur.cmap = item.cmap;
+        if (typeof item.alpha === "number") cur.alpha = item.alpha;
+        state.layerStyles.set(fp, cur);
+      }
+    }
+    renderActiveLayers();
+    renderLayerTree();
+    renderLayerStyleEditor();
+    renderPanelAssignSelectors();
+    if (p.switch_to_map) switchTopTab("interactive");
+    await syncMapLayers({ fitBounds: true, forceRebuild: true });
+    scheduleSaveSession();
+    showAgentTelemetry(p.note || `已精准切换工作图层（${state.activeOrder.length} 层）`);
   } else if (action === "set_layer_style" && p.path) {
     const cur = state.layerStyles.get(p.path) || {};
     if (p.label !== undefined) cur.label = p.label;
@@ -503,6 +529,8 @@ async function handleUiAction(action, payload = {}) {
   reportUiState();
 }
 
+let _wsActionChain = Promise.resolve();
+
 function connectControlBus() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   try {
@@ -512,15 +540,17 @@ function connectControlBus() {
       state.wsRetryMs = 1000;
       reportUiState();
     };
-    ws.onmessage = async (ev) => {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type !== "action") return;
-        await handleUiAction(msg.action, msg.payload || {});
-      } catch (err) {
-        state.uiErrors.push(String(err));
-        reportUiState();
-      }
+    ws.onmessage = (ev) => {
+      _wsActionChain = _wsActionChain.then(async () => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type !== "action") return;
+          await handleUiAction(msg.action, msg.payload || {});
+        } catch (err) {
+          state.uiErrors.push(String(err));
+          reportUiState();
+        }
+      });
     };
     ws.onclose = () => {
       const wait = state.wsRetryMs;
@@ -1282,8 +1312,14 @@ async function addLayerFilesFromDialog() {
 async function loadWorkspace(folder) {
   setStatus("正在静默扫描工作区（含 .gdb 展开）...");
   try {
+    const prevRoot = state.workspace?.root || "";
     const data = await api("/api/workspace/scan", { method: "POST", body: JSON.stringify({ folder }) });
     state.workspace = data;
+    if (prevRoot && prevRoot !== data.root) {
+      state.producedItems = [];
+      state.pubGallery = [];
+      state.activePubIdx = -1;
+    }
     state.checkedPaths.clear();
     state.activeOrder = [];
     state.hiddenPaths.clear();
