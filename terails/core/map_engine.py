@@ -926,7 +926,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                     present = {int(round(x)) for x in np.unique(valid_vals) if 1 <= int(round(x)) <= 5}
                     for col_hex, lvl_lbl in get_discrete_legend_entries(cmap_name, present or None):
                         legend_handles.append(
-                            mpatches.Patch(facecolor=col_hex, edgecolor="#334155", linewidth=0.45, label=f"{short_label} · {lvl_lbl}")
+                            Patch(facecolor=col_hex, edgecolor="#334155", linewidth=0.45, label=f"{short_label} · {lvl_lbl}")
                         )
             else:
                 im = ax.imshow(
