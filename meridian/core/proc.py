@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import ctypes
 import os
 import platform
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
 
 NO_WINDOW_FLAGS: int = getattr(subprocess, "CREATE_NO_WINDOW", 0) if platform.system() == "Windows" else 0
+_DLL_DIR_LOCK = threading.Lock()
 
 
 def _build_clean_env(cmd: list[str]) -> dict[str, str]:
@@ -53,4 +56,42 @@ def run_silent(cmd: list[str], timeout: int = 60, cwd: str | None = None) -> sub
         kwargs["cwd"] = cwd
     if NO_WINDOW_FLAGS:
         kwargs["creationflags"] = NO_WINDOW_FLAGS
+
+    # PyInstaller 打包态会调用 SetDllDirectoryW(_MEIPASS) 并被子进程继承（优先级高于 PATH），
+    # 导致 QGIS 的 gdal313.dll 误加载 _internal/sqlite3.dll 报入口缺失。创建子进程期间临时清空。
+    if platform.system() == "Windows" and getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        popen_kwargs: dict[str, Any] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "env": kwargs["env"],
+        }
+        if cwd:
+            popen_kwargs["cwd"] = cwd
+        if NO_WINDOW_FLAGS:
+            popen_kwargs["creationflags"] = NO_WINDOW_FLAGS
+        with _DLL_DIR_LOCK:
+            try:
+                ctypes.windll.kernel32.SetDllDirectoryW(None)
+            except Exception:
+                pass
+            try:
+                proc = subprocess.Popen(cmd, **popen_kwargs)
+            finally:
+                if meipass:
+                    try:
+                        ctypes.windll.kernel32.SetDllDirectoryW(str(meipass))
+                    except Exception:
+                        pass
+        try:
+            stdout, stderr = proc.communicate(timeout=timeout)
+            return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            stdout, stderr = proc.communicate()
+            raise subprocess.TimeoutExpired(cmd, timeout, output=stdout, stderr=stderr)
+
     return subprocess.run(cmd, timeout=timeout, **kwargs)
