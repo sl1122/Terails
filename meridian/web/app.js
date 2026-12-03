@@ -699,7 +699,39 @@ function toggleTheme() {
   }
 }
 
-async function syncMapLayers() {
+let _syncMapRunning = false;
+let _syncMapPending = false;
+let _syncMapTimer = null;
+
+function syncMapLayers() {
+  return new Promise((resolve) => {
+    clearTimeout(_syncMapTimer);
+    _syncMapTimer = setTimeout(async () => {
+      await _doSyncMapLayers();
+      resolve();
+    }, 90);
+  });
+}
+
+async function _doSyncMapLayers() {
+  if (!state.map || !state.map.isStyleLoaded()) return;
+  if (_syncMapRunning) {
+    _syncMapPending = true;
+    return;
+  }
+  _syncMapRunning = true;
+  try {
+    await _renderMapLayersInner();
+  } finally {
+    _syncMapRunning = false;
+    if (_syncMapPending) {
+      _syncMapPending = false;
+      _doSyncMapLayers();
+    }
+  }
+}
+
+async function _renderMapLayersInner() {
   if (!state.map || !state.map.isStyleLoaded()) return;
 
   for (const id of state.map.getStyle().layers.map((l) => l.id)) {

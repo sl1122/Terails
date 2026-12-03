@@ -335,35 +335,43 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     accent_cycle = [pal["polygon_accent"], "#E07A5F", "#5B8FB9", "#D4A373", "#8E7DBE"]
 
     parsed_layers: list[tuple[int, MapLayerSpec, str, Any]] = []
+    skipped_layers: list[str] = []
     for lyr in visible_layers:
         p, gdb_layer = split_layer_spec(lyr.path)
         ext = p.suffix.lower()
-        if ext in {".tif", ".tiff", ".img"}:
-            raster_payload = _read_raster_for_map(p, bins)
-            if raster_payload is not None:
-                parsed_layers.append((-1, lyr, "Raster", raster_payload))
-        elif ext in {".csv", ".xlsx", ".xls"}:
-            df = pd.read_csv(p) if ext == ".csv" else pd.read_excel(p)
-            x_cands = [c for c in df.columns if c.strip().upper() in {"X", "POINT_X", "LON", "LONGITUDE", "经度"}]
-            y_cands = [c for c in df.columns if c.strip().upper() in {"Y", "POINT_Y", "LAT", "LATITUDE", "纬度"}]
-            if not x_cands or not y_cands:
-                continue
-            pts = df[[x_cands[0], y_cands[0]]].dropna().values.astype(float)
-            parsed_layers.append((3, lyr, "PointTable", (pts, df)))
-        elif ext in {".shp", ".gpkg", ".geojson", ".kml", ".gdb"}:
-            gj_path = p if (ext == ".geojson" and not gdb_layer) else _to_cached_geojson(lyr.path, ogr2ogr or "ogr2ogr")
-            gj = json.loads(gj_path.read_text(encoding="utf-8", errors="replace"))
-            feats = gj.get("features") or []
-            if not feats:
-                continue
-            gtype = (feats[0].get("geometry") or {}).get("type", "")
-            if "Polygon" in gtype:
-                z_rank = 0 if len(feats) <= 10 else 1
-                parsed_layers.append((z_rank, lyr, "Polygon", feats))
-            elif "Line" in gtype:
-                parsed_layers.append((2, lyr, "Line", feats))
-            elif "Point" in gtype:
-                parsed_layers.append((3, lyr, "Point", feats))
+        try:
+            if ext in {".tif", ".tiff", ".img"}:
+                raster_payload = _read_raster_for_map(p, bins)
+                if raster_payload is not None:
+                    parsed_layers.append((-1, lyr, "Raster", raster_payload))
+                else:
+                    skipped_layers.append(f"{p.name} (栅格读取为空)")
+            elif ext in {".csv", ".xlsx", ".xls"}:
+                df = pd.read_csv(p) if ext == ".csv" else pd.read_excel(p)
+                x_cands = [c for c in df.columns if c.strip().upper() in {"X", "POINT_X", "LON", "LONGITUDE", "经度"}]
+                y_cands = [c for c in df.columns if c.strip().upper() in {"Y", "POINT_Y", "LAT", "LATITUDE", "纬度"}]
+                if not x_cands or not y_cands:
+                    skipped_layers.append(f"{p.name} (缺少 X/Y 列)")
+                    continue
+                pts = df[[x_cands[0], y_cands[0]]].dropna().values.astype(float)
+                parsed_layers.append((3, lyr, "PointTable", (pts, df)))
+            elif ext in {".shp", ".gpkg", ".geojson", ".kml", ".gdb"}:
+                gj_path = p if (ext == ".geojson" and not gdb_layer) else _to_cached_geojson(lyr.path, ogr2ogr or "ogr2ogr")
+                gj = json.loads(gj_path.read_text(encoding="utf-8", errors="replace"))
+                feats = gj.get("features") or []
+                if not feats:
+                    skipped_layers.append(f"{p.name} (无矢量要素)")
+                    continue
+                gtype = (feats[0].get("geometry") or {}).get("type", "")
+                if "Polygon" in gtype:
+                    z_rank = 0 if len(feats) <= 10 else 1
+                    parsed_layers.append((z_rank, lyr, "Polygon", feats))
+                elif "Line" in gtype:
+                    parsed_layers.append((2, lyr, "Line", feats))
+                elif "Point" in gtype:
+                    parsed_layers.append((3, lyr, "Point", feats))
+        except Exception as exc:
+            skipped_layers.append(f"{p.name} ({str(exc)[:80]})")
 
     if not parsed_layers:
         plt.close(fig)
@@ -584,5 +592,6 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         "publication_pdf": str(out_pdf),
         "native_aprx_script": str(aprx_script),
         "rendered_layers": rendered_names,
+        "skipped_layers": skipped_layers,
         "preset": preset,
     }

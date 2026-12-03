@@ -39,6 +39,16 @@ def _build_clean_env(cmd: list[str]) -> dict[str, str]:
             bin_dir = str(first.parent)
             cur_path = env.get("PATH", "")
             env["PATH"] = f"{bin_dir}{os.pathsep}{cur_path}" if cur_path else bin_dir
+            # 调用 QGIS 下的 ogr2ogr/gdal* 时自动注入 GDAL_DATA 与 PROJ_LIB，消除警告与投影异常
+            qgis_root = first.parent.parent
+            gdal_data = qgis_root / "apps" / "gdal" / "share" / "gdal"
+            if not gdal_data.exists():
+                gdal_data = qgis_root / "share" / "gdal"
+            if gdal_data.exists():
+                env.setdefault("GDAL_DATA", str(gdal_data))
+            proj_lib = qgis_root / "share" / "proj"
+            if proj_lib.exists():
+                env.setdefault("PROJ_LIB", str(proj_lib))
     return env
 
 

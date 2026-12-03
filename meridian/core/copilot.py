@@ -162,14 +162,37 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 
+def _resolve_science_python() -> str:
+    """
+    智能选择科学计算 Python 解释器：
+    1. 优先使用本机 ArcGIS Pro Python（内置 scipy/numpy/pandas/osgeo/arcpy）；
+    2. 其次使用系统常规 python.exe（严禁在 PyInstaller 打包态下调用 sys.executable 引发递归弹窗死机）。
+    """
+    import shutil
+    from .capabilities import detect_toolchain
+
+    bins = detect_toolchain(fast=True).get("binaries") or {}
+    arc_py = bins.get("arcgis_python")
+    if arc_py and Path(arc_py).exists():
+        return str(arc_py)
+    if not getattr(sys, "frozen", False):
+        return sys.executable
+    sys_py = shutil.which("python") or shutil.which("python3")
+    if sys_py:
+        return sys_py
+    raise RuntimeError("打包态未找到可用的外部 Python 解释器（请确认系统 PATH 中存在 python.exe 或已安装 ArcGIS Pro）。")
+
+
 def _run_python_sandbox(code: str, timeout: int = 60) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="meridian_py_") as td:
         script = Path(td) / "task.py"
         script.write_text(code, encoding="utf-8")
         try:
-            res = run_silent([sys.executable, str(script)], timeout=timeout, cwd=td)
+            py_exe = _resolve_science_python()
+            res = run_silent([py_exe, str(script)], timeout=timeout, cwd=td)
             return {
                 "ok": res.returncode == 0,
+                "python": py_exe,
                 "returncode": res.returncode,
                 "stdout": (res.stdout or "")[-3000:],
                 "stderr": (res.stderr or "")[-2000:],
