@@ -257,6 +257,10 @@ def _read_raster_for_map(tif_path: Path, bins: dict[str, Any]) -> tuple[Any, lis
 
     gdalinfo = bins.get("gdalinfo")
     gdal_translate = bins.get("gdal_translate")
+    if not gdal_translate and gdalinfo:
+        sib = Path(gdalinfo).with_name("gdal_translate.exe")
+        if sib.exists():
+            gdal_translate = str(sib)
     if not gdalinfo or not gdal_translate:
         return None
     try:
