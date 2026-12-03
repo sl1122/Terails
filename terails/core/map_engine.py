@@ -1130,13 +1130,66 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     span_x = max(xmax - xmin, 1e-6)
     span_y = max(ymax - ymin, 1e-6)
     aspect_data = span_x / span_y
-    # 按数据长宽比与要素占用动态预留图框内边距（窄长图幅自动微扩水平留白，扁宽图幅微扩垂直留白）
-    pad_rx = 0.085 if aspect_data < 0.78 else 0.055
-    pad_ry = 0.095 if aspect_data > 1.35 else 0.075
-    dx = span_x * pad_rx or 100.0
-    dy = span_y * pad_ry or 100.0
-    ax.set_xlim(xmin - dx, xmax + dx)
-    ax.set_ylim(ymin - dy, ymax + dy)
+
+    # 要素优先动态外扩图框（Element-First Framing）：
+    # 先根据图例条目数/所在象限、比例尺与指北针位置主动外扩四边留白，
+    # 确保所有整饰要素与数据本体 0 像素压盖后再画图框与经纬网。
+    pad_l = 0.085 if aspect_data < 0.78 else 0.065
+    pad_r = 0.085 if aspect_data < 0.78 else 0.065
+    pad_b = 0.095 if aspect_data > 1.35 else 0.080
+    pad_t = 0.085 if aspect_data > 1.35 else 0.075
+
+    if spec.show_legend and legend_handles:
+        leg_loc = spec.legend_loc or "inside_br"
+        n_leg = len(legend_handles)
+        max_lbl = max((len(str(getattr(h, "get_label", lambda: "")())) for h in legend_handles), default=10)
+        ext_x = min(0.28, 0.14 + max_lbl * 0.0065)
+        ext_y = min(0.24, 0.09 + n_leg * 0.022)
+        if spec.legend_xy and len(spec.legend_xy) >= 2:
+            lx, ly = float(spec.legend_xy[0]), float(spec.legend_xy[1])
+            if lx < 0.42:
+                pad_l = max(pad_l, ext_x)
+            elif lx > 0.58:
+                pad_r = max(pad_r, ext_x)
+            if ly < 0.42:
+                pad_b = max(pad_b, ext_y)
+            elif ly > 0.58:
+                pad_t = max(pad_t, ext_y)
+        elif leg_loc == "inside_bl":
+            pad_l = max(pad_l, ext_x)
+            pad_b = max(pad_b, ext_y)
+        elif leg_loc == "inside_br":
+            pad_r = max(pad_r, ext_x)
+            pad_b = max(pad_b, ext_y)
+        elif leg_loc == "inside_tr":
+            pad_r = max(pad_r, ext_x)
+            pad_t = max(pad_t, ext_y)
+
+    if spec.show_scalebar:
+        if spec.scale_xy and len(spec.scale_xy) >= 2:
+            if float(spec.scale_xy[1]) < 0.4:
+                pad_b = max(pad_b, 0.14)
+            else:
+                pad_t = max(pad_t, 0.13)
+        elif spec.scale_loc in {"bl", "br"}:
+            pad_b = max(pad_b, 0.14)
+        else:
+            pad_t = max(pad_t, 0.13)
+
+    if spec.show_north_arrow:
+        if spec.north_xy and len(spec.north_xy) >= 2:
+            nx_v, ny_v = float(spec.north_xy[0]), float(spec.north_xy[1])
+            if nx_v < 0.35:
+                pad_l = max(pad_l, 0.11)
+            elif nx_v > 0.65:
+                pad_r = max(pad_r, 0.11)
+            if ny_v > 0.65:
+                pad_t = max(pad_t, 0.11)
+            elif ny_v < 0.35:
+                pad_b = max(pad_b, 0.11)
+
+    ax.set_xlim(xmin - span_x * pad_l, xmax + span_x * pad_r)
+    ax.set_ylim(ymin - span_y * pad_b, ymax + span_y * pad_t)
     ax.set_aspect("equal")
 
     # 期刊图框 + 经纬网/投影网格实时密度与模式
