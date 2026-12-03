@@ -378,6 +378,38 @@ async def api_map_catalog() -> dict[str, Any]:
     return get_map_catalog()
 
 
+@app.get("/api/capabilities")
+async def api_capabilities() -> dict[str, Any]:
+    """统一能力自省接口：向外部 Agent 完整披露 Terails 当前全部制图风格、要素枚举、工具引擎与 UI 控制动作。"""
+    from .core.map_engine import get_map_catalog
+
+    tc = await asyncio.to_thread(detect_toolchain, True)
+    return {
+        "ok": True,
+        "app": "Terails",
+        "version": "2.0.0",
+        "cartography": get_map_catalog(),
+        "engines": tc.get("engines", {}),
+        "ui_actions": [
+            "live_status",
+            "agent_spotlight",
+            "open_folder",
+            "switch_tab",
+            "switch_rail",
+            "add_and_focus_layer",
+            "set_layer_style",
+            "set_basemap",
+            "open_table",
+            "update_carto_style",
+            "show_publication",
+            "refresh_pipeline",
+            "request_decision",
+            "agent_chat_reply",
+        ],
+        "standard_workspace_dirs": ["01_原始数据", "02_规划与决策", "03_过程与脚本", "04_成果数据", "05_出版与工程"],
+    }
+
+
 _TILE_UPSTREAMS: dict[str, str] = {
     "amap_light": "https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}",
     "amap_sat": "https://webst01.is.autonavi.com/appmaptile?style=6&x={x}&y={y}&z={z}",

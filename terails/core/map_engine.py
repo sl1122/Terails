@@ -199,6 +199,33 @@ def get_map_catalog() -> dict[str, Any]:
         "presets": list(JOURNAL_PRESETS.values()),
         "palettes": list(PALETTES.values()),
         "journal_styles": list(JOURNAL_STYLES.values()),
+        "layout_modes": ["1x1", "1x2", "2x2"],
+        "graticule_modes": [
+            {"id": "lonlat_ticks", "name": "经纬度外刻度 (极简)"},
+            {"id": "lonlat_grid", "name": "经纬网虚线 + 度分"},
+            {"id": "proj_grid", "name": "投影米网格"},
+            {"id": "none", "name": "关闭坐标网"},
+        ],
+        "graticule_densities": [3, 4, 6],
+        "legend_locs": [
+            {"id": "inside_br", "name": "图内右下 (Nature 推荐)"},
+            {"id": "inside_bl", "name": "图内左下"},
+            {"id": "inside_tr", "name": "图内右上"},
+            {"id": "outside_right", "name": "图外右侧 (防裁切)"},
+            {"id": "outside_bottom", "name": "图外底部横排"},
+        ],
+        "north_styles": [
+            {"id": "classic_swallow", "name": "双色燕尾针"},
+            {"id": "minimal_arrow", "name": "极简细箭头"},
+            {"id": "compass_star", "name": "四向指南星"},
+        ],
+        "north_locs": ["tr", "tl", "br", "bl"],
+        "scale_styles": [
+            {"id": "alternating", "name": "黑白交替杆"},
+            {"id": "line_ticks", "name": "极简刻度线"},
+            {"id": "dual_bar", "name": "双色学术杆"},
+        ],
+        "scale_locs": ["bl", "br", "tl", "tr"],
     }
 
 

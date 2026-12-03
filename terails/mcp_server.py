@@ -211,12 +211,56 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "description": "读取用户在 Terails 界面最新确认提交的出图/交付决策单与编译后的结构化提示词。",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "terails_get_capabilities",
+        "description": "能力自省：读取 Terails 当前已注册的全部科研期刊风格、经纬网/图例/指北针/比例尺枚举、本机 GIS 引擎与 UI 动作清单，用于制定特色出图方案与缺口自进化。",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "terails_apply_carto_style",
+        "description": "实时驱动 Terails 桌面端「版面与要素」面板：同步拨动期刊风格、经纬网模式/密度、图例/指北针/比例尺样式与摆位，点亮控件聚光灯并自动触发出版预览或 600 DPI 渲染。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "subtitle": {"type": "string"},
+                "journal_style": {"type": "string"},
+                "preset_id": {"type": "string"},
+                "palette_id": {"type": "string"},
+                "graticule_mode": {"type": "string"},
+                "graticule_density": {"type": "integer"},
+                "legend_loc": {"type": "string"},
+                "north_style": {"type": "string"},
+                "north_loc": {"type": "string"},
+                "scale_style": {"type": "string"},
+                "scale_loc": {"type": "string"},
+                "render": {"type": "boolean", "default": True},
+                "fast_preview": {"type": "boolean", "default": False},
+                "note": {"type": "string", "default": ""},
+            },
+        },
+    },
 ]
 
 
 def _call_tool(name: str, args: dict[str, Any]) -> Any:
     if name == "terails_get_ui_state":
         return _fetch_desktop_ui_state()
+    if name == "terails_get_capabilities":
+        base = _resolve_desktop_url()
+        try:
+            with httpx.Client(timeout=6.0, trust_env=False) as client:
+                r = client.get(f"{base}/api/capabilities")
+                if r.status_code == 200:
+                    return r.json()
+        except Exception:
+            pass
+        from .core.map_engine import get_map_catalog
+
+        return {"ok": True, "cartography": get_map_catalog(), "engines": detect_toolchain(fast=True).get("engines", {})}
+    if name == "terails_apply_carto_style":
+        _push_to_desktop("update_carto_style", dict(args))
+        return {"ok": True, "dispatched": "update_carto_style", "params": dict(args)}
     if name == "terails_await_user_decision":
         base = _resolve_desktop_url()
         timeout_s = float(args.get("timeout_s", 300))

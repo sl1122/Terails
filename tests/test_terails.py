@@ -402,4 +402,24 @@ def test_scientific_map_styles_and_fast_preview(tmp_path: Path) -> None:
     assert Path(body["preview_png"]).exists()
 
 
+def test_capabilities_introspection_and_mcp_carto_tools() -> None:
+    """验证 /api/capabilities 能力自省接口与 MCP 科研制图联动工具注册。"""
+    from terails.mcp_server import handle_rpc
+
+    c = TestClient(app)
+    r = c.get("/api/capabilities")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert len(body["cartography"]["journal_styles"]) >= 3
+    assert "update_carto_style" in body["ui_actions"]
+    assert "agent_spotlight" in body["ui_actions"]
+
+    tools_resp = handle_rpc({"jsonrpc": "2.0", "id": 99, "method": "tools/list"})
+    names = {t["name"] for t in tools_resp["result"]["tools"]}
+    assert "terails_get_capabilities" in names
+    assert "terails_apply_carto_style" in names
+
+
+
 

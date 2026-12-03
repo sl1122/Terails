@@ -300,7 +300,37 @@ function reportUiState() {
   );
 }
 
+function showAgentTelemetry(text, ttlMs = 4800) {
+  const pill = $("agentTelemetryPill");
+  const txt = $("agentTelemetryText");
+  if (!pill || !txt || !text) return;
+  txt.textContent = text;
+  pill.hidden = false;
+  clearTimeout(showAgentTelemetry._timer);
+  showAgentTelemetry._timer = setTimeout(() => {
+    pill.hidden = true;
+  }, ttlMs);
+}
+
+function spotlightElement(elOrId, durationMs = 1700) {
+  const el = typeof elOrId === "string" ? $(elOrId) : elOrId;
+  if (!el) return;
+  el.classList.remove("agent-spotlight");
+  void el.offsetWidth;
+  el.classList.add("agent-spotlight");
+  try {
+    el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (_) {}
+  setTimeout(() => el.classList.remove("agent-spotlight"), durationMs);
+}
+
+function setPubRendering(on) {
+  const stage = document.querySelector("#viewPublication .pub-stage");
+  if (stage) stage.classList.toggle("is-rendering", Boolean(on));
+}
+
 function showLiveBanner(text, ttlMs = 4500) {
+  showAgentTelemetry(text, ttlMs);
   const b = $("liveBanner");
   b.textContent = text;
   b.hidden = false;
@@ -382,6 +412,59 @@ async function handleUiAction(action, payload = {}) {
     showLiveBanner(`已同步工作区：${p.folder}`);
   } else if (action === "switch_tab" && p.tab) {
     switchTopTab(p.tab);
+    showAgentTelemetry(`切换视图 → ${p.tab === "publication" ? "出版布局" : p.tab === "pipeline" ? "执行规划" : "交互地图"}`);
+  } else if (action === "switch_rail" && p.rail) {
+    switchRail(p.rail);
+    showAgentTelemetry(`展开面板 → ${p.rail}`);
+  } else if (action === "agent_spotlight") {
+    if (p.rail) switchRail(p.rail);
+    if (p.tab) switchTopTab(p.tab);
+    if (p.text) showAgentTelemetry(p.text, p.ttl_ms || 4800);
+    if (p.element_id) spotlightElement(p.element_id, p.duration_ms || 1800);
+  } else if (action === "update_carto_style" || action === "update_map_style") {
+    switchRail("carto");
+    switchTopTab("publication");
+    await ensureMapCatalogLoaded();
+    const fieldMap = [
+      ["title", "mapTitle"],
+      ["subtitle", "mapSubtitle"],
+      ["journal_style", "mapJournalStyle"],
+      ["preset_id", "mapPreset"],
+      ["palette_id", "mapPalette"],
+      ["graticule_mode", "mapGraticuleMode"],
+      ["graticule_density", "mapGraticuleDensity"],
+      ["legend_loc", "mapLegendLoc"],
+      ["north_style", "mapNorthStyle"],
+      ["north_loc", "mapNorthLoc"],
+      ["scale_style", "mapScaleStyle"],
+      ["scale_loc", "mapScaleLoc"],
+    ];
+    const touchedIds = [];
+    for (const [key, domId] of fieldMap) {
+      if (p[key] !== undefined && p[key] !== null && $(domId)) {
+        $(domId).value = String(p[key]);
+        touchedIds.push(domId);
+      }
+    }
+    const chkMap = [
+      ["show_graticule", "optGraticule"],
+      ["show_north_arrow", "optNorth"],
+      ["show_scalebar", "optScale"],
+      ["show_legend", "optLegend"],
+    ];
+    for (const [key, domId] of chkMap) {
+      if (typeof p[key] === "boolean" && $(domId)) {
+        $(domId).checked = p[key];
+        touchedIds.push(domId);
+      }
+    }
+    touchedIds.forEach((id, idx) => {
+      setTimeout(() => spotlightElement(id, 1750), idx * 140);
+    });
+    showAgentTelemetry(p.note || `Agent 正在调校科研制图参数（${touchedIds.length} 项）`, 5200);
+    if (p.render !== false) {
+      await renderPublicationMap(false, Boolean(p.fast_preview));
+    }
   } else if (action === "set_mode" && p.mode) {
     setCollabMode(p.mode);
   } else if (action === "set_basemap" && p.basemap) {
@@ -395,12 +478,6 @@ async function handleUiAction(action, payload = {}) {
     state.layerStyles.set(p.path, cur);
     renderLayerStyleEditor();
     await syncMapLayers();
-  } else if (action === "update_map_style") {
-    if (p.title) $("mapTitle").value = p.title;
-    if (p.subtitle !== undefined) $("mapSubtitle").value = p.subtitle;
-    if (p.preset_id) $("mapPreset").value = p.preset_id;
-    if (p.palette_id) $("mapPalette").value = p.palette_id;
-    await renderPublicationMap();
   } else if (action === "render_publication") {
     await renderPublicationMap();
   } else if (action === "open_table" && p.path) {
@@ -2053,6 +2130,7 @@ async function renderPublicationMap(alsoBuildAprx = false, fastPreview = false) 
     : Array.from(document.querySelectorAll("#pubPanelAssignBox .panel-sel")).map((s) => s.value).filter(Boolean);
 
   setStatus(fastPreview ? "正在实时刷新科研排版预览..." : `正在生成 600 DPI 科研出版图（${layoutMode}）...`);
+  setPubRendering(true);
   try {
     const res = await api("/api/map/render", {
       method: "POST",
@@ -2084,8 +2162,11 @@ async function renderPublicationMap(alsoBuildAprx = false, fastPreview = false) 
     if (fastPreview) {
       const img = $("pubMapImg");
       if (img) {
+        img.classList.remove("fresh-in");
         img.src = previewUrl;
         img.hidden = false;
+        void img.offsetWidth;
+        img.classList.add("fresh-in");
       }
       if ($("pubEmpty")) $("pubEmpty").hidden = true;
       if ($("pubBarTitle")) $("pubBarTitle").textContent = `${titleVal} · 实时预览（满意后点「出 600DPI」保存终稿）`;
@@ -2122,6 +2203,8 @@ async function renderPublicationMap(alsoBuildAprx = false, fastPreview = false) 
     setStatus("出版级地图已生成并加入底部图幅队列");
   } catch (err) {
     setStatus(`生成失败: ${err.message}`);
+  } finally {
+    setPubRendering(false);
   }
 }
 
