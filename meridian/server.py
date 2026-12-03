@@ -27,7 +27,6 @@ from .core.copilot import (
     resolve_permission,
     stream_chat_with_copilot,
 )
-from .core.map_engine import MapLayerSpec, MapRenderSpec, get_map_catalog, render_real_map
 from .core.qgis_bridge import (
     describe_qgis_algorithm,
     load_processing_history,
@@ -295,6 +294,8 @@ async def api_raster_overlay_file(filename: str) -> FileResponse:
 
 @app.get("/api/map/catalog")
 async def api_map_catalog() -> dict[str, Any]:
+    from .core.map_engine import get_map_catalog
+
     return get_map_catalog()
 
 
@@ -357,6 +358,8 @@ async def api_tile_proxy(style: str, z: int, x: int, y: int) -> Response:
 @app.post("/api/map/render")
 async def api_render_map(req: RenderMapRequest) -> dict[str, Any]:
     try:
+        from .core.map_engine import MapLayerSpec, MapRenderSpec, render_real_map
+
         spec = MapRenderSpec(
             title=req.title,
             subtitle=req.subtitle,

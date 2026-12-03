@@ -99,7 +99,7 @@ class ProviderEntry:
 @dataclass
 class MeridianConfig:
     last_workspace: str = ""
-    output_root: str = field(default_factory=lambda: str(PROJECT_ROOT / "outputs"))
+    output_root: str = field(default_factory=lambda: str(STATE_DIR / "outputs"))
     theme: str = "dark"
     active_provider_id: str = "deepseek"
     providers: list[dict[str, Any]] = field(default_factory=list)

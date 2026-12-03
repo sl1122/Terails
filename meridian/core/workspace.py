@@ -7,8 +7,6 @@ from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
-
 from .capabilities import detect_toolchain
 from .proc import run_silent
 
@@ -225,6 +223,8 @@ def read_attribute_table(file_path: str | Path, limit: int = 100) -> dict[str, A
 
     ext = p.suffix.lower()
     if ext in {".csv", ".xlsx", ".xls"}:
+        import pandas as pd
+
         df = pd.read_csv(p, nrows=limit) if ext == ".csv" else pd.read_excel(p, nrows=limit)
         return {
             "name": p.name,

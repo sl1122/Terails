@@ -10,9 +10,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import pandas as pd
-
 from ..config import STATE_DIR, load_config
 from .capabilities import detect_toolchain
 from .proc import run_silent
@@ -125,6 +122,9 @@ def recipe_entropy_weight(table_path: str, indicator_cols: list[str] | None = No
     src = Path(table_path)
     if not src.exists():
         raise FileNotFoundError(f"表格不存在: {table_path}")
+    import numpy as np
+    import pandas as pd
+
     df = pd.read_csv(src) if src.suffix.lower() == ".csv" else pd.read_excel(src)
 
     cols = indicator_cols or [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]

@@ -135,6 +135,40 @@ def _start_backend(port: int) -> None:
     server.run()
 
 
+_SPLASH_HTML = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<style>
+  html,body{margin:0;height:100%;background:#09090b;color:#e4e4e7;font-family:"Microsoft YaHei UI",system-ui,sans-serif;display:flex;align-items:center;justify-content:center;user-select:none;}
+  .box{text-align:center;width:280px;}
+  .logo{font-size:20px;font-weight:600;letter-spacing:.08em;color:#fafafa;margin-bottom:8px;}
+  .sub{font-size:12px;color:#a1a1aa;margin-bottom:18px;}
+  .bar{height:2px;width:100%;background:#27272a;border-radius:2px;overflow:hidden;position:relative;}
+  .bar::after{content:"";position:absolute;left:-40%;width:40%;height:100%;background:#e4e4e7;animation:slide 1.1s ease-in-out infinite;}
+  @keyframes slide{0%{left:-40%}100%{left:100%}}
+</style>
+</head>
+<body>
+  <div class="box">
+    <div class="logo">Meridian</div>
+    <div class="sub">正在初始化空间分析引擎与工作台...</div>
+    <div class="bar"></div>
+  </div>
+</body>
+</html>"""
+
+
+def _wait_and_load_main(win, port: int, url: str) -> None:
+    if _wait_for_port(port, timeout=20.0):
+        win.load_url(url)
+    else:
+        win.load_html(
+            "<html><body style='background:#09090b;color:#f87171;font-family:sans-serif;padding:40px;'>"
+            f"<h3>本地服务启动超时（端口 {port}）</h3><p>请检查 ~/.meridian/desktop.log 获取详细日志。</p></body></html>"
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     _ensure_std_streams()
     parser = argparse.ArgumentParser(prog="meridian", description="Meridian Desktop GIS Studio")
@@ -155,16 +189,12 @@ def main(argv: list[str] | None = None) -> int:
     t = threading.Thread(target=_start_backend, args=(port,), daemon=True)
     t.start()
 
-    if not _wait_for_port(port, timeout=15.0):
-        print(f"[Meridian] 后台服务在 15 秒内未能监听端口 {port}", file=sys.stderr)
-        return 1
-
     import webview
 
     bridge = DesktopBridge()
     win = webview.create_window(
         title="Meridian",
-        url=url,
+        html=_SPLASH_HTML,
         width=1460,
         height=920,
         min_size=(1100, 680),
@@ -173,7 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     bridge.attach(win)
     threading.Thread(target=_apply_windows_dark_titlebar, args=("Meridian",), daemon=True).start()
-    webview.start(debug=False)
+    webview.start(func=_wait_and_load_main, args=(win, port, url), debug=False)
     return 0
 
 

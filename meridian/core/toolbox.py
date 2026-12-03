@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import pandas as pd
 
 from ..config import STATE_DIR, load_config
 from .capabilities import detect_toolchain
@@ -44,6 +43,8 @@ def layer_to_wgs84_geojson(file_path: str | Path) -> dict[str, Any]:
 
     ext = src.suffix.lower()
     if ext in {".csv", ".xlsx", ".xls"}:
+        import pandas as pd
+
         df = pd.read_csv(src) if ext == ".csv" else pd.read_excel(src)
         x_cands = [c for c in df.columns if c.strip().upper() in {"X", "POINT_X", "LON", "LONGITUDE", "经度"}]
         y_cands = [c for c in df.columns if c.strip().upper() in {"Y", "POINT_Y", "LAT", "LATITUDE", "纬度"}]

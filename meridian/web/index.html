@@ -79,18 +79,30 @@
 
       <!-- Left Inspector -->
       <aside class="inspector">
-        <!-- 1. 图层与文件（可搜索 + 分类折叠） -->
+        <!-- 1. 工作与出图图层 + 项目文件目录（Contents & Catalog 分离） -->
         <div id="paneExplorer" class="pane active">
           <div class="pane-head">
-            <span>图层与文件</span>
+            <span>图层管理</span>
             <button id="btnOpenFolder" class="btn-primary-xs">打开文件夹</button>
           </div>
           <div class="pad-sm stack-xs">
             <input id="folderInput" type="text" placeholder="输入目录路径并回车..." />
-            <input id="layerFilterInput" type="text" placeholder="筛选图层名称..." />
+            <input id="layerFilterInput" type="text" placeholder="筛选项目文件..." />
+          </div>
+          <div class="active-layers-section">
+            <div class="section-bar">
+              <span>当前工作与出图图层 <strong id="activeLayerCount" class="mono-dim">0</strong></span>
+              <button id="btnClearActiveLayers" class="btn-link-xs" title="清空画布图层（不删原文件）">清空</button>
+            </div>
+            <div id="activeLayersList" class="active-layers-list">
+              <div class="empty-tip" style="padding:10px 6px;">从下方目录点击「+」加入实际分析与出图图层。</div>
+            </div>
+          </div>
+          <div class="section-bar catalog-bar">
+            <span>项目文件目录</span>
           </div>
           <div id="layerTree" class="tree-scroll">
-            <div class="empty-tip">点击「打开文件夹」加载本地项目，图层将按类型自动分组折叠，勾选即实时渲染。</div>
+            <div class="empty-tip">点击「打开文件夹」加载本地项目，点击「+」将需要使用的矢量或栅格加入上方工作图层。</div>
           </div>
         </div>
 

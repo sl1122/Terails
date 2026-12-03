@@ -40,7 +40,9 @@ const state = {
   workspace: null,
   producedItems: [],
   checkedPaths: new Set(),
-  layerStyles: new Map(), // path -> { label, color, label_field }
+  activeOrder: [], // 有序的工作与出图图层路径（从底到顶渲染，列表顶部显示最上层）
+  hiddenPaths: new Set(), // 仍在工作图层中但临时隐藏显示的图层
+  layerStyles: new Map(), // path -> { label, color, alpha, label_field }
   geojsonCache: new Map(),
   rasterBoundsCache: new Map(), // path -> [[lng, lat], ...]
   map: null,
@@ -111,6 +113,101 @@ function allAvailableLayers() {
   return [...state.producedItems, ...base];
 }
 
+function getLayerMeta(path) {
+  return allAvailableLayers().find((i) => i.path === path) || null;
+}
+
+function isInternalTableName(name = "") {
+  const low = String(name).toLowerCase();
+  return low.includes("dirtyareas") || low.includes("dirtyobjects") || low.includes("nd_junctions") || low.includes("/n_1_") || low.startsWith("n_1_");
+}
+
+function getSmartLayerStyle(path, geomType = "", idx = 0) {
+  const saved = state.layerStyles.get(path) || {};
+  const low = String(path || "").toLowerCase();
+  const isLight = getCurrentTheme() === "light";
+  const isRaster = /\.(tif|tiff|img)$/i.test(low);
+  let defColor = LAYER_COLORS[idx % LAYER_COLORS.length];
+  let defAlpha = 0.45;
+  let isBoundary = false;
+
+  if (isRaster) {
+    defColor = "#f59e0b";
+    defAlpha = 0.78;
+  } else if (/(street|bound|district|admin|county|city|街道|边界|行政|区划)/i.test(low) && geomType.includes("Polygon")) {
+    defColor = isLight ? "#475569" : "#94a3b8";
+    defAlpha = 0.06;
+    isBoundary = true;
+  } else if (/(park|green|forest|eco|veg|公园|绿地|林地)/i.test(low)) {
+    defColor = "#2e8b57";
+    defAlpha = geomType.includes("Polygon") ? 0.46 : 0.88;
+  } else if (/(qgis_runs|buffer|clip|cover|count|service|缓冲|覆盖|选址)/i.test(low)) {
+    defColor = "#f59e0b";
+    defAlpha = geomType.includes("Polygon") ? 0.34 : 0.92;
+  } else if (/(road|highway|street_line|路网|道路)/i.test(low) || geomType.includes("Line")) {
+    defColor = isLight ? "#64748b" : "#94a3b8";
+    defAlpha = 0.65;
+  } else if (/(water|river|lake|水系|河流)/i.test(low)) {
+    defColor = "#38bdf8";
+    defAlpha = 0.55;
+  } else if (geomType.includes("Point")) {
+    defColor = "#34d399";
+    defAlpha = 0.8;
+  } else if (geomType.includes("Polygon")) {
+    defAlpha = 0.28;
+  }
+
+  return {
+    color: saved.color || defColor,
+    alpha: typeof saved.alpha === "number" ? saved.alpha : defAlpha,
+    label: saved.label || "",
+    label_field: saved.label_field || "",
+    isBoundary,
+  };
+}
+
+function getGisZRank(path) {
+  const low = String(path || "").toLowerCase();
+  if (/\.(tif|tiff|img)$/i.test(low)) return 0;
+  const meta = getLayerMeta(path);
+  const g = (meta?.geom_type || "").toLowerCase();
+  if (g.includes("polygon")) {
+    return /(street|bound|district|admin|街道|边界|行政)/i.test(low) ? 1 : 2;
+  }
+  if (g.includes("line")) return 3;
+  if (g.includes("point")) return 4;
+  return 2;
+}
+
+function addActiveLayer(path, autoSort = true) {
+  if (!path) return;
+  state.checkedPaths.add(path);
+  state.hiddenPaths.delete(path);
+  if (!state.activeOrder.includes(path)) {
+    state.activeOrder.push(path);
+    if (autoSort) {
+      state.activeOrder.sort((a, b) => getGisZRank(a) - getGisZRank(b));
+    }
+  }
+}
+
+function removeActiveLayer(path) {
+  state.checkedPaths.delete(path);
+  state.hiddenPaths.delete(path);
+  state.activeOrder = state.activeOrder.filter((p) => p !== path);
+}
+
+function moveActiveLayer(path, delta) {
+  const idx = state.activeOrder.indexOf(path);
+  const next = idx + delta;
+  if (idx < 0 || next < 0 || next >= state.activeOrder.length) return;
+  const [item] = state.activeOrder.splice(idx, 1);
+  state.activeOrder.splice(next, 0, item);
+  renderActiveLayers();
+  renderLayerStyleEditor();
+  syncMapLayers();
+}
+
 function registerProducedLayer(filePath, labelHint = "") {
   if (!filePath) return;
   const exists = state.producedItems.some((i) => i.path === filePath);
@@ -124,10 +221,12 @@ function registerProducedLayer(filePath, labelHint = "") {
       path: filePath,
       kind: isRaster ? "raster" : isTable ? "table" : "vector",
       geom_type: isRaster ? "Raster" : isTable ? "Table" : "Output",
+      is_produced: true,
     });
   }
-  if (!isTable) state.checkedPaths.add(filePath);
+  if (!isTable) addActiveLayer(filePath, true);
   state.lastOutput = filePath;
+  renderActiveLayers();
   renderLayerTree();
   renderLayerStyleEditor();
   if (state.currentQgisSchema) renderQgisParamForm(state.currentQgisSchema);
@@ -135,15 +234,19 @@ function registerProducedLayer(filePath, labelHint = "") {
 }
 
 function getCheckedLayersSnapshot() {
-  return [...state.checkedPaths].map((p) => {
-    const st = state.layerStyles.get(p) || {};
-    return {
-      path: p,
-      label: st.label || "",
-      color: st.color || "",
-      label_field: st.label_field || "",
-    };
-  });
+  return state.activeOrder
+    .filter((p) => !state.hiddenPaths.has(p))
+    .map((p, idx) => {
+      const meta = getLayerMeta(p);
+      const st = getSmartLayerStyle(p, meta?.geom_type || "", idx);
+      return {
+        path: p,
+        label: st.label,
+        color: st.color,
+        alpha: st.alpha,
+        label_field: st.label_field,
+      };
+    });
 }
 
 function reportUiState() {
@@ -529,15 +632,18 @@ async function syncMapLayers() {
     if (sid.startsWith("meridian_src_")) state.map.removeSource(sid);
   }
 
+  const visiblePaths = state.activeOrder.filter((p) => !state.hiddenPaths.has(p));
   let idx = 0;
-  for (const path of state.checkedPaths) {
+  for (const path of visiblePaths) {
     try {
       const srcId = `meridian_src_${idx}`;
+      const meta = getLayerMeta(path);
       if (/\.(tif|tiff|img)$/i.test(path)) {
+        const st = getSmartLayerStyle(path, "Raster", idx);
         const ov = await api("/api/map/raster", { method: "POST", body: JSON.stringify({ path, cmap: "viridis" }) });
         state.rasterBoundsCache.set(path, ov.coordinates);
         state.map.addSource(srcId, { type: "image", url: `${ov.image_url}?t=${Date.now()}`, coordinates: ov.coordinates });
-        state.map.addLayer({ id: `meridian_lyr_ras_${idx}`, type: "raster", source: srcId, paint: { "raster-opacity": 0.82 } });
+        state.map.addLayer({ id: `meridian_lyr_ras_${idx}`, type: "raster", source: srcId, paint: { "raster-opacity": st.alpha } });
         idx += 1;
         continue;
       }
@@ -547,41 +653,47 @@ async function syncMapLayers() {
         gj = await api("/api/map/geojson", { method: "POST", body: JSON.stringify({ path }) });
         state.geojsonCache.set(path, gj);
       }
-      const custom = state.layerStyles.get(path) || {};
-      const color = custom.color || LAYER_COLORS[idx % LAYER_COLORS.length];
+      const firstType = gj.features?.[0]?.geometry?.type || meta?.geom_type || "";
+      const st = getSmartLayerStyle(path, firstType, idx);
       state.map.addSource(srcId, { type: "geojson", data: gj });
 
-      const firstType = gj.features?.[0]?.geometry?.type || "";
       if (firstType.includes("Polygon")) {
         state.map.addLayer({
           id: `meridian_lyr_fill_${idx}`,
           type: "fill",
           source: srcId,
-          paint: { "fill-color": color, "fill-opacity": 0.24 },
+          paint: { "fill-color": st.color, "fill-opacity": st.alpha },
         });
         state.map.addLayer({
           id: `meridian_lyr_line_${idx}`,
           type: "line",
           source: srcId,
-          paint: { "line-color": color, "line-width": 1.5, "line-opacity": 0.9 },
+          paint: {
+            "line-color": st.color,
+            "line-width": st.isBoundary ? 1.6 : 1.1,
+            "line-opacity": st.isBoundary ? 0.92 : 0.85,
+          },
         });
       } else if (firstType.includes("Line")) {
         state.map.addLayer({
           id: `meridian_lyr_line_${idx}`,
           type: "line",
           source: srcId,
-          paint: { "line-color": custom.color || "#cbd5e1", "line-width": 1.1, "line-opacity": 0.78 },
+          paint: { "line-color": st.color, "line-width": 0.95, "line-opacity": st.alpha },
         });
       } else {
+        const featCount = gj.features?.length || 0;
+        const isDense = featCount > 300;
         state.map.addLayer({
           id: `meridian_lyr_pt_${idx}`,
           type: "circle",
           source: srcId,
           paint: {
-            "circle-radius": 5,
-            "circle-color": color,
-            "circle-stroke-color": "#ffffff",
-            "circle-stroke-width": 1.2,
+            "circle-radius": isDense ? 2.6 : 4.8,
+            "circle-color": st.color,
+            "circle-opacity": st.alpha,
+            "circle-stroke-color": isDense ? "rgba(15,23,42,0.55)" : "#ffffff",
+            "circle-stroke-width": isDense ? 0.5 : 1.1,
           },
         });
       }
@@ -645,11 +757,17 @@ async function loadWorkspace(folder) {
     const data = await api("/api/workspace/scan", { method: "POST", body: JSON.stringify({ folder }) });
     state.workspace = data;
     state.checkedPaths.clear();
+    state.activeOrder = [];
+    state.hiddenPaths.clear();
     $("folderInput").value = data.root;
     $("workspaceBadge").textContent = data.root;
     $("sbCrs").textContent = data.crs_list.length ? `CRS: ${data.crs_list[0]}` : "CRS: —";
 
-    data.items.filter((i) => i.kind === "vector").slice(0, 3).forEach((v) => state.checkedPaths.add(v.path));
+    data.items
+      .filter((i) => i.kind === "vector" && !isInternalTableName(i.name))
+      .slice(0, 3)
+      .forEach((v) => addActiveLayer(v.path, true));
+    renderActiveLayers();
     renderLayerTree();
     renderLayerStyleEditor();
     if (state.currentQgisSchema) renderQgisParamForm(state.currentQgisSchema);
@@ -660,22 +778,123 @@ async function loadWorkspace(folder) {
   }
 }
 
+function renderActiveLayers() {
+  const box = $("activeLayersList");
+  const countEl = $("activeLayerCount");
+  if (!box) return;
+  if (countEl) countEl.textContent = String(state.activeOrder.length);
+  if (!state.activeOrder.length) {
+    box.innerHTML = `<div class="empty-tip" style="padding:10px 6px;">从下方目录点击「+」加入实际分析与出图图层。</div>`;
+    return;
+  }
+
+  // 列表顶部展示最上层绘制的图层（即 activeOrder 逆序）
+  const displayList = [...state.activeOrder].reverse();
+  box.innerHTML = displayList
+    .map((p, dispIdx) => {
+      const orderIdx = state.activeOrder.length - 1 - dispIdx;
+      const meta = getLayerMeta(p);
+      const isRaster = /\.(tif|tiff|img)$/i.test(p) || meta?.kind === "raster";
+      const isProduced = Boolean(meta?.is_produced) || /[\\/]qgis_runs[\\/]/i.test(p);
+      const st = getSmartLayerStyle(p, meta?.geom_type || "", orderIdx);
+      const visible = !state.hiddenPaths.has(p);
+      const shortName = st.label || meta?.name || p.split(/[\\/]/).pop();
+      const kindBadge = isRaster ? `<span class="tree-tag kind-badge-ras">栅格</span>` : `<span class="tree-tag kind-badge-vec">矢量</span>`;
+      const outBadge = isProduced ? `<span class="tree-tag">产出</span>` : "";
+      return `
+        <div class="active-card ${visible ? "" : "is-hidden"}" data-path="${escapeHtml(p)}">
+          <div class="active-row-top">
+            <input type="checkbox" class="act-vis" data-path="${escapeHtml(p)}" ${visible ? "checked" : ""} title="显示/隐藏" />
+            ${isRaster ? "" : `<input type="color" class="active-swatch act-color" data-path="${escapeHtml(p)}" value="${escapeHtml(st.color)}" title="调整图层颜色" />`}
+            <span class="tree-name act-name" data-path="${escapeHtml(p)}" data-raster="${isRaster ? "1" : "0"}" title="${escapeHtml(p)}">${escapeHtml(shortName)}</span>
+            ${outBadge}${kindBadge}
+            <button class="mini-icon-btn act-up" data-path="${escapeHtml(p)}" title="上移一层">↑</button>
+            <button class="mini-icon-btn act-down" data-path="${escapeHtml(p)}" title="下移一层">↓</button>
+            <button class="mini-icon-btn act-rm" data-path="${escapeHtml(p)}" title="移出工作图层">×</button>
+          </div>
+          <div class="active-row-ctrl">
+            <span>透明</span>
+            <input type="range" class="active-alpha act-alpha" data-path="${escapeHtml(p)}" min="0.04" max="1" step="0.02" value="${st.alpha}" />
+            <span class="mono-dim">${Math.round(st.alpha * 100)}%</span>
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  box.querySelectorAll(".act-vis").forEach((el) => {
+    el.addEventListener("change", () => {
+      const p = el.getAttribute("data-path");
+      if (el.checked) state.hiddenPaths.delete(p);
+      else state.hiddenPaths.add(p);
+      renderActiveLayers();
+      syncMapLayers();
+    });
+  });
+  box.querySelectorAll(".act-color").forEach((el) => {
+    el.addEventListener("change", () => {
+      const p = el.getAttribute("data-path");
+      const cur = state.layerStyles.get(p) || {};
+      cur.color = el.value;
+      state.layerStyles.set(p, cur);
+      renderLayerStyleEditor();
+      syncMapLayers();
+    });
+  });
+  box.querySelectorAll(".act-alpha").forEach((el) => {
+    el.addEventListener("change", () => {
+      const p = el.getAttribute("data-path");
+      const cur = state.layerStyles.get(p) || {};
+      cur.alpha = Number(el.value);
+      state.layerStyles.set(p, cur);
+      renderActiveLayers();
+      syncMapLayers();
+    });
+  });
+  box.querySelectorAll(".act-up").forEach((el) => {
+    el.addEventListener("click", () => moveActiveLayer(el.getAttribute("data-path"), 1));
+  });
+  box.querySelectorAll(".act-down").forEach((el) => {
+    el.addEventListener("click", () => moveActiveLayer(el.getAttribute("data-path"), -1));
+  });
+  box.querySelectorAll(".act-rm").forEach((el) => {
+    el.addEventListener("click", () => {
+      removeActiveLayer(el.getAttribute("data-path"));
+      renderActiveLayers();
+      renderLayerTree();
+      renderLayerStyleEditor();
+      syncMapLayers();
+    });
+  });
+  box.querySelectorAll(".act-name").forEach((el) => {
+    el.addEventListener("click", () => {
+      if (el.getAttribute("data-raster") !== "1") openTable(el.getAttribute("data-path"));
+    });
+  });
+}
+
 function renderLayerTree() {
   const box = $("layerTree");
   const filter = ($("layerFilterInput").value || "").trim().toLowerCase();
   const baseItems = (state.workspace?.items || []).filter((i) => !filter || i.name.toLowerCase().includes(filter));
   const outItems = state.producedItems.filter((i) => !filter || i.name.toLowerCase().includes(filter));
 
+  const mainVectors = baseItems.filter((i) => i.kind === "vector" && !isInternalTableName(i.name));
+  const mainRasters = baseItems.filter((i) => i.kind === "raster");
+  const mainTables = baseItems.filter((i) => i.kind === "table" && !isInternalTableName(i.name));
+  const internalItems = baseItems.filter((i) => isInternalTableName(i.name));
+  const otherItems = baseItems.filter((i) => !["vector", "table", "raster"].includes(i.kind) && !isInternalTableName(i.name));
+
   const groups = [
-    { key: "produced", label: "分析产出图层", open: true, list: outItems },
-    { key: "vector", label: "矢量图层 (含 GDB)", open: true, list: baseItems.filter((i) => i.kind === "vector") },
-    { key: "table", label: "表格与点位", open: true, list: baseItems.filter((i) => i.kind === "table") },
-    { key: "raster", label: "栅格与 DEM", open: Boolean(filter), list: baseItems.filter((i) => i.kind === "raster") },
-    { key: "other", label: "工程与文档", open: false, list: baseItems.filter((i) => !["vector", "table", "raster"].includes(i.kind)) },
+    { key: "produced", label: "分析产出文件", open: true, list: outItems },
+    { key: "vector", label: "矢量数据", open: true, list: mainVectors },
+    { key: "raster", label: "栅格与 DEM", open: true, list: mainRasters },
+    { key: "table", label: "表格与点位", open: Boolean(filter), list: mainTables },
+    { key: "internal", label: "系统内部表 (GDB)", open: Boolean(filter), list: internalItems },
+    { key: "other", label: "工程与文档", open: false, list: otherItems },
   ].filter((g) => g.list.length > 0);
 
   if (!groups.length) {
-    box.innerHTML = `<div class="empty-tip">未匹配到图层文件。</div>`;
+    box.innerHTML = `<div class="empty-tip">未匹配到项目文件。</div>`;
     return;
   }
 
@@ -688,12 +907,14 @@ function renderLayerTree() {
           ${g.list
             .map((item) => {
               const mappable = item.kind === "vector" || item.kind === "table" || item.kind === "raster";
-              const chk = state.checkedPaths.has(item.path) ? "checked" : "";
+              const added = state.activeOrder.includes(item.path);
+              const kindCls = item.kind === "raster" ? "kind-badge-ras" : item.kind === "vector" ? "kind-badge-vec" : "";
+              const kindTxt = item.kind === "raster" ? "栅格" : item.kind === "vector" ? (item.geom_type || "矢量") : item.kind;
               return `
                 <div class="tree-row" data-path="${escapeHtml(item.path)}" data-kind="${escapeHtml(item.kind)}">
-                  ${mappable ? `<input type="checkbox" class="lyr-chk" data-path="${escapeHtml(item.path)}" ${chk} />` : `<span style="width:14px"></span>`}
+                  ${mappable ? `<button class="cat-add-btn ${added ? "added" : ""}" data-path="${escapeHtml(item.path)}" title="${added ? "已在工作图层中（点击移出）" : "加入工作与出图图层"}">${added ? "✓" : "+"}</button>` : `<span style="width:20px"></span>`}
                   <span class="tree-name" title="${escapeHtml(item.path)}">${escapeHtml(item.name)}</span>
-                  <span class="tree-tag">${escapeHtml(item.geom_type || item.kind)}</span>
+                  <span class="tree-tag ${kindCls}">${escapeHtml(kindTxt)}</span>
                 </div>`;
             })
             .join("")}
@@ -702,19 +923,21 @@ function renderLayerTree() {
     )
     .join("");
 
-  box.querySelectorAll(".lyr-chk").forEach((el) => {
-    el.addEventListener("change", (ev) => {
+  box.querySelectorAll(".cat-add-btn").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      const p = el.getAttribute("data-path");
-      if (el.checked) state.checkedPaths.add(p);
-      else state.checkedPaths.delete(p);
+      const p = btn.getAttribute("data-path");
+      if (state.activeOrder.includes(p)) removeActiveLayer(p);
+      else addActiveLayer(p, true);
+      renderActiveLayers();
+      renderLayerTree();
       renderLayerStyleEditor();
       syncMapLayers();
     });
   });
   box.querySelectorAll(".tree-row").forEach((row) => {
     row.addEventListener("click", (ev) => {
-      if (ev.target.classList.contains("lyr-chk")) return;
+      if (ev.target.classList.contains("cat-add-btn")) return;
       const p = row.getAttribute("data-path");
       const k = row.getAttribute("data-kind");
       if (k === "vector" || k === "table") openTable(p);
@@ -724,20 +947,20 @@ function renderLayerTree() {
 
 function renderLayerStyleEditor() {
   const box = $("layerStyleEditor");
-  const paths = [...state.checkedPaths];
+  const paths = state.activeOrder.filter((p) => !state.hiddenPaths.has(p));
   if (!paths.length) {
-    box.innerHTML = `<div class="mono-dim">勾选左侧图层后在此自定义中文图例名、颜色与标注字段。</div>`;
+    box.innerHTML = `<div class="mono-dim">将图层加入左侧「工作与出图图层」后，在此自定义中文图例名、颜色与标注字段。</div>`;
     return;
   }
   box.innerHTML = paths
     .map((p, idx) => {
-      const st = state.layerStyles.get(p) || {};
+      const meta = getLayerMeta(p);
+      const st = getSmartLayerStyle(p, meta?.geom_type || "", idx);
       const defaultName = p.includes("|layername=") ? p.split("|layername=")[1] : p.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
-      const defColor = st.color || LAYER_COLORS[idx % LAYER_COLORS.length];
       return `
         <div class="tool-group" style="padding:7px;">
           <div class="row-gap">
-            <input type="color" class="st-color" data-path="${escapeHtml(p)}" value="${escapeHtml(defColor)}" style="width:32px;height:26px;padding:1px;" />
+            <input type="color" class="st-color" data-path="${escapeHtml(p)}" value="${escapeHtml(st.color)}" style="width:32px;height:26px;padding:1px;" />
             <input type="text" class="st-label" data-path="${escapeHtml(p)}" value="${escapeHtml(st.label || defaultName)}" placeholder="中文图例名" />
           </div>
           <input type="text" class="st-lfield" data-path="${escapeHtml(p)}" value="${escapeHtml(st.label_field || "")}" placeholder="可选标注字段（如：街道 / NAME）" />
@@ -866,12 +1089,15 @@ async function openTable(path) {
 }
 
 async function renderPublicationMap() {
-  const layers = [...state.checkedPaths].map((p) => {
-    const st = state.layerStyles.get(p) || {};
-    return { path: p, label: st.label || "", color: st.color || "", label_field: st.label_field || "", visible: true };
-  });
+  const layers = state.activeOrder
+    .filter((p) => !state.hiddenPaths.has(p))
+    .map((p, idx) => {
+      const meta = getLayerMeta(p);
+      const st = getSmartLayerStyle(p, meta?.geom_type || "", idx);
+      return { path: p, label: st.label || "", color: st.color || "", alpha: st.alpha, label_field: st.label_field || "", visible: true };
+    });
   if (!layers.length) {
-    setStatus("请先在左侧勾选至少一个图层");
+    setStatus("请先在左侧「工作与出图图层」中加入至少一个图层");
     return;
   }
   switchTopTab("publication");
@@ -1126,9 +1352,9 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   $("btnBuildAprx").addEventListener("click", async () => {
-    const layers = [...state.checkedPaths];
+    const layers = state.activeOrder.filter((p) => !state.hiddenPaths.has(p));
     if (!layers.length) {
-      setStatus("请先在左侧勾选至少一个图层");
+      setStatus("请先在左侧「工作与出图图层」中加入至少一个图层");
       return;
     }
     setStatus("正在调用本机 ArcPy 生成原生 .aprx 工程...");
@@ -1160,6 +1386,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
   $("btnTheme").addEventListener("click", toggleTheme);
   $("btnOpenFolder").addEventListener("click", openFolder);
+  $("btnClearActiveLayers").addEventListener("click", () => {
+    state.activeOrder = [];
+    state.checkedPaths.clear();
+    state.hiddenPaths.clear();
+    renderActiveLayers();
+    renderLayerTree();
+    renderLayerStyleEditor();
+    syncMapLayers();
+    setStatus("已清空当前工作图层");
+  });
   $("folderInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && e.target.value.trim()) loadWorkspace(e.target.value.trim());
   });
