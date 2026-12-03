@@ -1,19 +1,22 @@
-# Meridian
+# Terails
 
-面向日常 GIS 分析与科研出版级制图的本地桌面工作台。
+> 前身：`sl1122/gis-advisor` → 原型代号 `Meridian` → 正式品牌名 **`Terails`**（避免与 GitHub 同名项目冲突，精准呼应 AI-Native 空间科研工作台定位）。
 
-## 核心能力
+**Terails** 是一个面向日常 GIS 分析、科研建模与 600 DPI 出版级制图的 **Windows 桌面 AI-Native 空间工作台**，连接外部 AI Agent / 大模型与本机专业 GIS 引擎（ArcGIS Pro / QGIS / GDAL / Python 科学栈 / InVEST / WhiteboxTools）。
 
-- **原生桌面工作台**：独立窗口运行，支持系统原生文件夹选择、多图层空间树、坐标系与字段即时检视、属性表透视。
-- **真实多图层科研出图**：直接加载本地 `.shp` / `.geojson` / `.tif` / 点位表，实时调节配色、图例、期刊物理尺寸（SCI 单栏/双栏、地理学报、国土规划）、整数比例尺与投影坐标网，一键导出 300/600 DPI 矢量 PDF/PNG 及可二次编辑的原生 ArcGIS Pro `.aprx` 脚本。
-- **实时大模型协作（Copilot）**：接入任意 OpenAI 兼容 API（DeepSeek / OpenAI / Gemini / Ollama），流式对话、自动感知当前项目图层、支持联网检索公开 GIS 资源、直接生成并沙箱运行 Python/ArcPy 脚本或对话调整地图样式。
-- **底层工具链自动适配**：动态发现本机 ArcGIS Pro (`arcpy`)、QGIS、GDAL/OGR 与 WhiteboxTools，向上兼容不绑定死版本号。
+## 核心定位与能力
 
-项目演进背景见 [docs/STORY.md](docs/STORY.md)。
+- **零虚拟桌面人机共驾（AI-Operable）**：内置标准 MCP Server（`python -m meridian.mcp_server`）与 WebSocket `/ws/control` 双向同步总线；支持 Antigravity / Cursor / Claude Code / Gemini CLI 等外部 Agent 直接操控桌面视窗实时变图，同时支持窗口内双引擎 AI 助手（自动感知本机环境变量 API 秒回 + 外部 IDE Agent 队列）。
+- **多引擎统筹与静默调度**：动态探测本机 ArcGIS Pro (`arcpy`)、QGIS（712+ Processing 算法动态参数表单）、GDAL/OGR、InVEST、WhiteboxTools 与科学 GIS Python 环境，向上兼容不硬编码版本号；已彻底隔离 Windows 打包态 `SetDllDirectoryW` / `GDAL_DATA` / `PROJ_LIB` 冲突与黑框弹窗。
+- **极简桌面工作台与高速画布**：秒弹原生深色/浅色联动窗口（DWM 标题栏同步）、本地磁盘瓦片缓存与极简底图开关、左侧分离「当前工作与出图图层（Contents）」与「项目文件目录（Catalog）」、底部可折叠专业属性表抽屉（过滤/排序/数值统计/CSV 导出）。
+- **防幻觉结构化执行规划与硬性 QA 门禁**：遵循 `meridian-gis-planning` Skill（融合 `superpowers` 与 `planning-with-files`），支持目标/口径/CRS/Findings 持久落盘、真实产物按钮直达、单源真相 `qa_report.json` 机器门禁校验与数据体检积木。
+- **600 DPI 出版级出图与原生 `.aprx`**：支持 `.tif` 栅格 + Colorbar 色带与 `.shp`/`.gpkg`/`.gdb` 矢量混合出图、防压字比例尺与一键真机生成原生 `.aprx` 工程。
+
+项目演进背景见 [docs/STORY.md](docs/STORY.md)，最新工程交接快照见 [docs/HANDOFF.md](docs/HANDOFF.md)。
 
 ## 启动方式
 
-双击根目录 `Meridian.bat` 启动独立桌面程序，或在终端运行：
+双击打包产物 `dist/Meridian/Meridian.exe`（待下一里程碑整体更名为 `Terails.exe`）或在终端运行：
 
 ```powershell
 python -m meridian
