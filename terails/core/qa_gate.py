@@ -76,7 +76,7 @@ def audit_raster_file(tif_path: str | Path) -> dict[str, Any]:
 
 def run_qa_gate(spec: dict[str, Any]) -> dict[str, Any]:
     """
-    Meridian 硬性 QA 门禁校验器（借鉴 superpowers: verification-before-completion）：
+    Terails 硬性 QA 门禁校验器（借鉴 superpowers: verification-before-completion）：
     绝不依赖大模型口头宣称完成，必须对磁盘真实产物执行机器断言并落盘 qa_report.json。
     支持断言项：
     - rasters: [{name, path, min_allowed?, max_allowed?, require_nodata_nonzero?}]

@@ -176,10 +176,10 @@ def _nice_scale_length(span_m: float) -> tuple[float, str, str]:
 def _write_native_aprx_script(spec: MapRenderSpec, out_dir: Path) -> Path:
     preset = JOURNAL_PRESETS.get(spec.preset_id, JOURNAL_PRESETS["nature_double"])
     layer_paths = [l.path for l in spec.layers if l.visible]
-    script_path = out_dir / "meridian_native_layout_aprx.py"
+    script_path = out_dir / "terails_native_layout_aprx.py"
     code = f'''# -*- coding: utf-8 -*-
 """
-Meridian — ArcGIS Pro 原生科研布局构建脚本 (CIM V3)
+Terails — ArcGIS Pro 原生科研布局构建脚本 (CIM V3)
 版面尺寸: {preset["width_mm"]} mm × {preset["height_mm"]} mm | 导出分辨率: {spec.export_dpi} DPI
 """
 import arcpy
@@ -200,7 +200,7 @@ def build(base_aprx: str | None = None):
         page_width={preset["width_mm"]},
         page_height={preset["height_mm"]},
         page_units="MILLIMETER",
-        name="Meridian_Publication_Layout",
+        name="Terails_Publication_Layout",
     )
     mf = lyt.createMapFrame(
         arcpy.Extent(10, 12, {preset["width_mm"] - 10}, {preset["height_mm"] - 16}),
@@ -209,12 +209,12 @@ def build(base_aprx: str | None = None):
     )
     cim = lyt.getDefinition("V3")
     lyt.setDefinition(cim)
-    out_aprx = OUT_DIR / "meridian_layout.aprx"
-    out_pdf = OUT_DIR / "meridian_publication_{spec.export_dpi}dpi.pdf"
+    out_aprx = OUT_DIR / "terails_layout.aprx"
+    out_pdf = OUT_DIR / "terails_publication_{spec.export_dpi}dpi.pdf"
     aprx.saveACopy(str(out_aprx))
     lyt.exportToPDF(str(out_pdf), resolution={spec.export_dpi}, image_quality="BEST", embed_fonts=True)
-    print(f"[Meridian] 原生工程已保存: {{out_aprx}}")
-    print(f"[Meridian] 矢量 PDF 已导出: {{out_pdf}}")
+    print(f"[Terails] 原生工程已保存: {{out_aprx}}")
+    print(f"[Terails] 矢量 PDF 已导出: {{out_pdf}}")
 
 if __name__ == "__main__":
     build()
@@ -595,8 +595,8 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             labelspacing=0.78,
         )
 
-    out_png = out_dir / "meridian_live_map.png"
-    out_pdf = out_dir / f"meridian_publication_{spec.export_dpi}dpi.pdf"
+    out_png = out_dir / "terails_live_map.png"
+    out_pdf = out_dir / f"terails_publication_{spec.export_dpi}dpi.pdf"
     fig.savefig(out_png, dpi=220, facecolor="#FFFFFF")
     fig.savefig(out_pdf, dpi=spec.export_dpi, facecolor="#FFFFFF")
     plt.close(fig)

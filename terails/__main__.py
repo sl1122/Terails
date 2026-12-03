@@ -1,4 +1,4 @@
-from meridian.desktop import main
+from terails.desktop import main
 
 if __name__ == "__main__":
     raise SystemExit(main())

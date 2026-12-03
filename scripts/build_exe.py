@@ -1,4 +1,4 @@
-"""一键打包 Meridian.exe（PyInstaller windowed onedir，秒开无黑框）。"""
+"""一键打包 Terails.exe（PyInstaller windowed onedir，秒开无黑框）。"""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def main() -> int:
-    entry = ROOT / "run_meridian.py"
-    web_src = ROOT / "meridian" / "web"
+    entry = ROOT / "run_terails.py"
+    web_src = ROOT / "terails" / "web"
     cmd = [
         sys.executable,
         "-m",
@@ -22,9 +22,9 @@ def main() -> int:
         "--windowed",
         "--onedir",
         "--name",
-        "Meridian",
+        "Terails",
         "--add-data",
-        f"{web_src};meridian/web",
+        f"{web_src};terails/web",
         "--hidden-import",
         "uvicorn.logging",
         "--hidden-import",
@@ -40,16 +40,16 @@ def main() -> int:
         "--hidden-import",
         "uvicorn.lifespan.on",
         "--hidden-import",
-        "meridian.server",
+        "terails.server",
         "--hidden-import",
-        "meridian.mcp_server",
+        "terails.mcp_server",
         str(entry),
     ]
-    print("[Meridian Build] Running:", " ".join(cmd))
+    print("[Terails Build] Running:", " ".join(cmd))
     res = subprocess.run(cmd, cwd=str(ROOT), check=False, timeout=600)
     if res.returncode == 0:
-        exe = ROOT / "dist" / "Meridian" / "Meridian.exe"
-        print(f"[Meridian Build] 打包成功: {exe}")
+        exe = ROOT / "dist" / "Terails" / "Terails.exe"
+        print(f"[Terails Build] 打包成功: {exe}")
     return res.returncode
 
 

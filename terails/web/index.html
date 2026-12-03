@@ -7,10 +7,10 @@
     <script>
       try {
         document.querySelector('meta[name="color-scheme"]').content =
-          localStorage.getItem("meridian-scheme") ?? "dark";
+          localStorage.getItem("terails-scheme") ?? "dark";
       } catch (_) {}
     </script>
-    <title>Meridian</title>
+    <title>Terails</title>
     <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
@@ -22,7 +22,7 @@
           <ellipse cx="12" cy="12" rx="4" ry="9" />
           <line x1="3" y1="12" x2="21" y2="12" />
         </svg>
-        <span class="logo-text">Meridian</span>
+        <span class="logo-text">Terails</span>
         <span class="divider-v"></span>
         <span id="workspaceBadge" class="workspace-crumb">未打开项目</span>
       </div>
@@ -223,7 +223,7 @@
 
         <section id="viewPipeline" class="view" hidden>
           <div class="subbar">
-            <span class="mono-dim">结构化执行规划（遵循 Meridian GIS 规划规范 · 验收门禁与真实产物直达）</span>
+            <span class="mono-dim">结构化执行规划（遵循 Terails GIS 规划规范 · 验收门禁与真实产物直达）</span>
             <div class="row-gap">
               <button id="btnRefreshPipeline" class="btn-outline-xs">刷新</button>
               <button id="btnClearPipeline" class="btn-outline-xs">清空规划</button>

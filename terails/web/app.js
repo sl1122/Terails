@@ -291,7 +291,7 @@ function showLiveBanner(text, ttlMs = 4500) {
 function formatRichStepContext(step, planMeta = null) {
   const m = planMeta || state.currentPlanMeta || {};
   return [
-    `[Meridian GIS Plan Intervention · #${step.id || "step"}]`,
+    `[Terails GIS Plan Intervention · #${step.id || "step"}]`,
     m.title ? `- 总任务目标: ${m.title}` : "",
     m.crs ? `- 锁定坐标系: ${m.crs}` : "",
     m.scope ? `- 方法口径: ${m.scope}` : "",
@@ -433,7 +433,7 @@ function updateBasemapToggleUI() {
 function toggleBasemap() {
   state.basemapEnabled = !state.basemapEnabled;
   try {
-    localStorage.setItem("meridian-basemap-on", state.basemapEnabled ? "1" : "0");
+    localStorage.setItem("terails-basemap-on", state.basemapEnabled ? "1" : "0");
   } catch (_) {}
   updateBasemapToggleUI();
   applyBasemap(getEffectiveBasemapKey());
@@ -446,7 +446,7 @@ function initMapLibre() {
     return;
   }
   try {
-    if (localStorage.getItem("meridian-basemap-on") === "0") {
+    if (localStorage.getItem("terails-basemap-on") === "0") {
       state.basemapEnabled = false;
     }
   } catch (_) {}
@@ -694,7 +694,7 @@ function toggleTheme() {
   const next = meta.content === "light" ? "dark" : "light";
   meta.content = next;
   try {
-    localStorage.setItem("meridian-scheme", next);
+    localStorage.setItem("terails-scheme", next);
   } catch (_) {}
   syncTitlebarTheme(next);
   if (!state.basemapEnabled) {
@@ -750,24 +750,24 @@ async function _renderMapLayersInner() {
   if (!state.map || !state.map.getStyle()) return;
 
   for (const id of state.map.getStyle().layers.map((l) => l.id)) {
-    if (id.startsWith("meridian_lyr_")) state.map.removeLayer(id);
+    if (id.startsWith("terails_lyr_")) state.map.removeLayer(id);
   }
   for (const sid of Object.keys(state.map.getStyle().sources)) {
-    if (sid.startsWith("meridian_src_")) state.map.removeSource(sid);
+    if (sid.startsWith("terails_src_")) state.map.removeSource(sid);
   }
 
   const visiblePaths = state.activeOrder.filter((p) => !state.hiddenPaths.has(p));
   let idx = 0;
   for (const path of visiblePaths) {
     try {
-      const srcId = `meridian_src_${idx}`;
+      const srcId = `terails_src_${idx}`;
       const meta = getLayerMeta(path);
       if (/\.(tif|tiff|img)$/i.test(path)) {
         const st = getSmartLayerStyle(path, "Raster", idx);
         const ov = await api("/api/map/raster", { method: "POST", body: JSON.stringify({ path, cmap: st.cmap || "viridis" }) });
         state.rasterBoundsCache.set(path, ov.coordinates);
         state.map.addSource(srcId, { type: "image", url: `${ov.image_url}?t=${Date.now()}`, coordinates: ov.coordinates });
-        state.map.addLayer({ id: `meridian_lyr_ras_${idx}`, type: "raster", source: srcId, paint: { "raster-opacity": st.alpha } });
+        state.map.addLayer({ id: `terails_lyr_ras_${idx}`, type: "raster", source: srcId, paint: { "raster-opacity": st.alpha } });
         idx += 1;
         continue;
       }
@@ -783,13 +783,13 @@ async function _renderMapLayersInner() {
 
       if (firstType.includes("Polygon")) {
         state.map.addLayer({
-          id: `meridian_lyr_fill_${idx}`,
+          id: `terails_lyr_fill_${idx}`,
           type: "fill",
           source: srcId,
           paint: { "fill-color": st.color, "fill-opacity": st.alpha },
         });
         state.map.addLayer({
-          id: `meridian_lyr_line_${idx}`,
+          id: `terails_lyr_line_${idx}`,
           type: "line",
           source: srcId,
           paint: {
@@ -800,7 +800,7 @@ async function _renderMapLayersInner() {
         });
       } else if (firstType.includes("Line")) {
         state.map.addLayer({
-          id: `meridian_lyr_line_${idx}`,
+          id: `terails_lyr_line_${idx}`,
           type: "line",
           source: srcId,
           paint: { "line-color": st.color, "line-width": 0.95, "line-opacity": st.alpha },
@@ -809,7 +809,7 @@ async function _renderMapLayersInner() {
         const featCount = gj.features?.length || 0;
         const isDense = featCount > 300;
         state.map.addLayer({
-          id: `meridian_lyr_pt_${idx}`,
+          id: `terails_lyr_pt_${idx}`,
           type: "circle",
           source: srcId,
           paint: {
@@ -1285,7 +1285,7 @@ function exportCurrentTableCsv() {
   const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `${(td.name || "meridian_table").replace(/[^\w\u4e00-\u9fa5-]/g, "_")}.csv`;
+  a.download = `${(td.name || "terails_table").replace(/[^\w\u4e00-\u9fa5-]/g, "_")}.csv`;
   a.click();
   URL.revokeObjectURL(a.href);
   setStatus(`已导出 ${rows.length} 行至 CSV`);
@@ -1365,7 +1365,7 @@ async function loadConfigUI() {
     state.config = cfg;
 
     try {
-      const savedEngine = localStorage.getItem("meridian-chat-engine");
+      const savedEngine = localStorage.getItem("terails-chat-engine");
       if (savedEngine) {
         state.chatEngine = savedEngine;
       } else {
@@ -1460,7 +1460,7 @@ async function sendChatStream() {
       });
       const tip = document.createElement("div");
       tip.className = "msg assistant";
-      tip.innerHTML = `<div class="mono-dim">⚡ 已投递至外部 IDE Agent 队列 (${escapeHtml(res.message?.id || "")}，含 ${ctxPayload.checked_layers.length} 个图层上下文)。切回 Antigravity 说一句「处理 Meridian 指令」即可执行；如需在窗口内直接秒回，请在下方切至带绿点 ● 的实时模型。</div>`;
+      tip.innerHTML = `<div class="mono-dim">⚡ 已投递至外部 IDE Agent 队列 (${escapeHtml(res.message?.id || "")}，含 ${ctxPayload.checked_layers.length} 个图层上下文)。切回 Antigravity 说一句「处理 Terails 指令」即可执行；如需在窗口内直接秒回，请在下方切至带绿点 ● 的实时模型。</div>`;
       $("chatMessages").appendChild(tip);
       $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
       setStatus("指令已投递至外部 Agent 桥接队列");
@@ -1631,7 +1631,7 @@ document.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await api("/api/aprx/build", {
         method: "POST",
-        body: JSON.stringify({ layer_paths: layers, project_name: "Meridian_Scientific" }),
+        body: JSON.stringify({ layer_paths: layers, project_name: "Terails_Scientific" }),
       });
       if (res.ok) {
         state.lastPubPdf = res.aprx_path;
@@ -1687,7 +1687,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const val = e.target.value;
     state.chatEngine = val;
     try {
-      localStorage.setItem("meridian-chat-engine", val);
+      localStorage.setItem("terails-chat-engine", val);
     } catch (_) {}
     if (val === "__agent_bridge__") {
       setStatus("已切换至外部 Agent 双向桥接模式（免 API Key）");

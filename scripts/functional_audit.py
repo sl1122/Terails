@@ -9,7 +9,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-PKG_DIR = ROOT / "meridian"
+PKG_DIR = ROOT / "terails"
 WEB_DIR = PKG_DIR / "web"
 
 HARDCODED_PATH_RE = re.compile(

@@ -184,7 +184,7 @@ def _resolve_science_python() -> str:
 
 
 def _run_python_sandbox(code: str, timeout: int = 60) -> dict[str, Any]:
-    with tempfile.TemporaryDirectory(prefix="meridian_py_") as td:
+    with tempfile.TemporaryDirectory(prefix="terails_py_") as td:
         script = Path(td) / "task.py"
         script.write_text(code, encoding="utf-8")
         try:
@@ -206,7 +206,7 @@ def _fetch_web_resource(url: str) -> dict[str, Any]:
         return {"ok": False, "error": "仅允许 http/https URL"}
     try:
         with httpx.Client(timeout=15.0, follow_redirects=True) as client:
-            r = client.get(url, headers={"User-Agent": "Meridian-GIS/1.1"})
+            r = client.get(url, headers={"User-Agent": "Terails-GIS/1.1"})
             text = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>|<[^>]+>", " ", r.text)
             text = re.sub(r"\s+", " ", text).strip()
             return {"ok": r.status_code == 200, "status": r.status_code, "url": str(r.url), "excerpt": text[:2400]}
@@ -296,7 +296,7 @@ def stream_chat_with_copilot(
         )
 
     system_prompt = (
-        "你是 Meridian 桌面 GIS 工作台的内置空间分析与科研制图助手。"
+        "你是 Terails 桌面 GIS 工作台的内置空间分析与科研制图助手。"
         "你擅长 ArcGIS Pro (arcpy)、QGIS、GDAL、空间统计、科研专题制图与 Python 数据处理。"
         "请使用清晰的 Markdown（标题、列表、代码块）简洁专业地用中文回答。"
         "严禁编造不存在的字段名或文件路径；需要查看数据、联网检索、运行脚本或修改出图样式时，直接调用对应工具。"

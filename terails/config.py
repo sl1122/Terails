@@ -14,7 +14,7 @@ if getattr(sys, "frozen", False):
     PROJECT_ROOT = Path(sys.executable).resolve().parent
 else:
     PROJECT_ROOT = Path(__file__).resolve().parent.parent
-STATE_DIR = Path.home() / ".meridian"
+STATE_DIR = Path.home() / ".terails"
 CONFIG_PATH = STATE_DIR / "config.json"
 
 
@@ -73,7 +73,7 @@ PROVIDER_PRESETS: list[dict[str, Any]] = [
         "name": "自定义 OpenAI 兼容接口",
         "base_url": "",
         "models": [],
-        "env_key": "MERIDIAN_API_KEY",
+        "env_key": "TERAILS_API_KEY",
     },
 ]
 
@@ -97,7 +97,7 @@ class ProviderEntry:
 
 
 @dataclass
-class MeridianConfig:
+class TerailsConfig:
     last_workspace: str = ""
     output_root: str = field(default_factory=lambda: str(STATE_DIR / "outputs"))
     theme: str = "dark"
@@ -137,7 +137,7 @@ class MeridianConfig:
                 val = os.environ.get(p["env_key"], "").strip()
                 if val:
                     return val
-        return os.environ.get("MERIDIAN_API_KEY", "").strip()
+        return os.environ.get("TERAILS_API_KEY", "").strip()
 
     @property
     def llm_base_url(self) -> str:
@@ -164,13 +164,21 @@ class MeridianConfig:
 
 
 def _config_file() -> Path:
-    override = os.environ.get("MERIDIAN_CONFIG_PATH")
+    override = os.environ.get("TERAILS_CONFIG_PATH")
     return Path(override) if override else CONFIG_PATH
 
 
-def load_config() -> MeridianConfig:
-    cfg = MeridianConfig()
+def load_config() -> TerailsConfig:
+    cfg = TerailsConfig()
     path = _config_file()
+    if not os.environ.get("TERAILS_CONFIG_PATH") and not path.exists():
+        legacy = Path.home() / ".meridian" / "config.json"
+        if legacy.exists():
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(legacy.read_text(encoding="utf-8"), encoding="utf-8")
+            except OSError:
+                pass
     if path.exists():
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
@@ -181,7 +189,7 @@ def load_config() -> MeridianConfig:
             pass
     cfg.ensure_defaults()
     # 运行时自动感知系统环境变量中的 API Key（免手工重复填 Key，且不落盘覆盖用户配置）
-    if not os.environ.get("MERIDIAN_CONFIG_PATH"):
+    if not os.environ.get("TERAILS_CONFIG_PATH"):
         preset_env = {p["id"]: p.get("env_key", "") for p in PROVIDER_PRESETS}
         for raw in cfg.providers:
             if not raw.get("api_key"):
@@ -191,7 +199,7 @@ def load_config() -> MeridianConfig:
     return cfg
 
 
-def save_config(cfg: MeridianConfig) -> MeridianConfig:
+def save_config(cfg: TerailsConfig) -> TerailsConfig:
     cfg.ensure_defaults()
     path = _config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -206,7 +214,7 @@ def upsert_provider(
     model: str,
     api_key: str = "",
     activate: bool = True,
-) -> MeridianConfig:
+) -> TerailsConfig:
     cfg = load_config()
     found = False
     for raw in cfg.providers:

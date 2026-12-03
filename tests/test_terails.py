@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from meridian.core.capabilities import detect_toolchain
-from meridian.server import app
+from terails.core.capabilities import detect_toolchain
+from terails.server import app
 
 
 @pytest.fixture(autouse=True)
@@ -18,7 +18,7 @@ def isolated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     out_dir = tmp_path / "test_outputs"
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(json.dumps({"output_root": str(out_dir)}), encoding="utf-8")
-    monkeypatch.setenv("MERIDIAN_CONFIG_PATH", str(cfg_path))
+    monkeypatch.setenv("TERAILS_CONFIG_PATH", str(cfg_path))
 
 
 client = TestClient(app)
@@ -27,7 +27,7 @@ client = TestClient(app)
 def test_health_and_toolchain():
     r = client.get("/api/health")
     assert r.status_code == 200
-    assert r.json()["app"] == "Meridian"
+    assert r.json()["app"] == "Terails"
 
     tc = detect_toolchain(fast=True)
     assert tc["engines"]["python"]["available"] is True
@@ -92,7 +92,7 @@ def test_real_geojson_and_csv_map_render(tmp_path: Path):
     r = client.post(
         "/api/map/render",
         json={
-            "title": "Meridian 真实矢量多图层测试",
+            "title": "Terails 真实矢量多图层测试",
             "preset_id": "nature_double",
             "palette_id": "eco_atlas",
             "layers": [
@@ -117,10 +117,10 @@ def test_attribute_table_and_script_sandbox(tmp_path: Path):
     assert r_tbl.status_code == 200
     assert r_tbl.json()["columns"] == ["name", "val"]
 
-    r_py = client.post("/api/script/run", json={"code": "print('meridian-ok', 2 + 3)"})
+    r_py = client.post("/api/script/run", json={"code": "print('terails-ok', 2 + 3)"})
     assert r_py.status_code == 200
     assert r_py.json()["ok"] is True
-    assert "meridian-ok 5" in r_py.json()["stdout"]
+    assert "terails-ok 5" in r_py.json()["stdout"]
 
 
 def test_control_bus_and_permission_gate():
@@ -138,10 +138,10 @@ def test_control_bus_and_permission_gate():
 
 
 def test_mcp_server_and_entropy_recipe(tmp_path: Path):
-    from meridian.mcp_server import handle_rpc
+    from terails.mcp_server import handle_rpc
 
     init_resp = handle_rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
-    assert init_resp is not None and init_resp["result"]["serverInfo"]["name"] == "meridian-gis"
+    assert init_resp is not None and init_resp["result"]["serverInfo"]["name"] == "terails-gis"
 
     list_resp = handle_rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
     assert list_resp is not None and len(list_resp["result"]["tools"]) >= 8
@@ -155,9 +155,9 @@ def test_mcp_server_and_entropy_recipe(tmp_path: Path):
 
 
 def test_bidirectional_sync_actions_and_ui_state(tmp_path: Path):
-    from meridian.core.control_bus import control_bus
-    from meridian.core.copilot import _execute_tool
-    from meridian.mcp_server import handle_rpc
+    from terails.core.control_bus import control_bus
+    from terails.core.copilot import _execute_tool
+    from terails.mcp_server import handle_rpc
 
     (tmp_path / "demo.csv").write_text("id,val\n1,42\n", encoding="utf-8")
     fx: dict = {}
@@ -184,9 +184,9 @@ def test_bidirectional_sync_actions_and_ui_state(tmp_path: Path):
 
     tools_resp = handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
     tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
-    assert "meridian_get_ui_state" in tool_names
-    assert "meridian_poll_user_messages" in tool_names
-    assert "meridian_post_assistant_message" in tool_names
+    assert "terails_get_ui_state" in tool_names
+    assert "terails_poll_user_messages" in tool_names
+    assert "terails_post_assistant_message" in tool_names
 
 
 def test_agent_bridge_bidirectional_chat():
@@ -204,7 +204,7 @@ def test_agent_bridge_bidirectional_chat():
 
     r_reply = client.post(
         "/api/agent-bridge/reply",
-        json={"content": "已收到指令，正在执行坡度与阻力面分析。", "agent_name": "Antigravity", "tools": ["meridian_qgis_run"]},
+        json={"content": "已收到指令，正在执行坡度与阻力面分析。", "agent_name": "Antigravity", "tools": ["terails_qgis_run"]},
     )
     assert r_reply.status_code == 200
     assert r_reply.json()["ok"] is True

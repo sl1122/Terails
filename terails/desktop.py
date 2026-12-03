@@ -20,7 +20,7 @@ RUNTIME_FILE = STATE_DIR / "runtime.json"
 
 
 def _write_runtime_info(port: int) -> None:
-    """将当前桌面实例的真实监听地址写入 .meridian/runtime.json，供 MCP Server 自动发现。"""
+    """将当前桌面实例的真实监听地址写入 .terails/runtime.json，供 MCP Server 自动发现。"""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     payload = {
         "url": f"http://127.0.0.1:{port}",
@@ -52,7 +52,7 @@ def _ensure_std_streams() -> None:
             sys.stderr = log_file
 
 
-def _set_windows_titlebar_theme(theme: str = "dark", window_title: str = "Meridian", bring_front: bool = False) -> bool:
+def _set_windows_titlebar_theme(theme: str = "dark", window_title: str = "Terails", bring_front: bool = False) -> bool:
     """调用 Windows 10/11 DWM API 动态同步原生标题栏深浅色，彻底消除切换割裂感。"""
     if platform.system() != "Windows":
         return False
@@ -80,7 +80,7 @@ def _set_windows_titlebar_theme(theme: str = "dark", window_title: str = "Meridi
     return False
 
 
-def _apply_windows_dark_titlebar(window_title: str = "Meridian") -> None:
+def _apply_windows_dark_titlebar(window_title: str = "Terails") -> None:
     _set_windows_titlebar_theme("dark", window_title=window_title, bring_front=True)
 
 
@@ -151,7 +151,7 @@ _SPLASH_HTML = """<!doctype html>
 </head>
 <body>
   <div class="box">
-    <div class="logo">Meridian</div>
+    <div class="logo">Terails</div>
     <div class="sub">正在初始化空间分析引擎与工作台...</div>
     <div class="bar"></div>
   </div>
@@ -165,13 +165,13 @@ def _wait_and_load_main(win, port: int, url: str) -> None:
     else:
         win.load_html(
             "<html><body style='background:#09090b;color:#f87171;font-family:sans-serif;padding:40px;'>"
-            f"<h3>本地服务启动超时（端口 {port}）</h3><p>请检查 ~/.meridian/desktop.log 获取详细日志。</p></body></html>"
+            f"<h3>本地服务启动超时（端口 {port}）</h3><p>请检查 ~/.terails/desktop.log 获取详细日志。</p></body></html>"
         )
 
 
 def main(argv: list[str] | None = None) -> int:
     _ensure_std_streams()
-    parser = argparse.ArgumentParser(prog="meridian", description="Meridian Desktop GIS Studio")
+    parser = argparse.ArgumentParser(prog="terails", description="Terails Desktop GIS Studio")
     parser.add_argument("--web-only", action="store_true", help="仅启动本地 HTTP 服务，不拉起桌面窗口")
     parser.add_argument("--port", type=int, default=8766)
     args = parser.parse_args(argv)
@@ -182,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
     atexit.register(_cleanup_runtime_info)
 
     if args.web_only:
-        print(f"Meridian running at {url}")
+        print(f"Terails running at {url}")
         _start_backend(port)
         return 0
 
@@ -193,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
 
     bridge = DesktopBridge()
     win = webview.create_window(
-        title="Meridian",
+        title="Terails",
         html=_SPLASH_HTML,
         width=1460,
         height=920,
@@ -202,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
         background_color="#09090b",
     )
     bridge.attach(win)
-    threading.Thread(target=_apply_windows_dark_titlebar, args=("Meridian",), daemon=True).start()
+    threading.Thread(target=_apply_windows_dark_titlebar, args=("Terails",), daemon=True).start()
     webview.start(func=_wait_and_load_main, args=(win, port, url), debug=False)
     return 0
 

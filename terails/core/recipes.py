@@ -254,7 +254,7 @@ def recipe_data_audit(folder: str) -> dict[str, Any]:
     _append_pipeline_step(
         {
             "title": "空间数据体检（假 NoData / 负高程 / 对齐）",
-            "engine": "Meridian/GDAL",
+            "engine": "Terails/GDAL",
             "elapsed_s": round(time.monotonic() - t0, 2),
             "qa_status": "PASS",
             "output": str(out_json),
@@ -265,7 +265,7 @@ def recipe_data_audit(folder: str) -> dict[str, Any]:
 
 def build_real_aprx_project(
     layer_paths: list[str],
-    project_name: str = "Meridian_Project",
+    project_name: str = "Terails_Project",
     width_mm: float = 175.0,
     height_mm: float = 125.0,
 ) -> dict[str, Any]:
@@ -306,7 +306,7 @@ arcpy.SetLogHistory(False)
 arcpy.env.parallelProcessingFactor = "0"
 arcpy.env.overwriteOutput = True
 maps = aprx.listMaps()
-m = maps[0] if maps else aprx.createMap("MeridianMap")
+m = maps[0] if maps else aprx.createMap("TerailsMap")
 
 for lp in layers:
     real_p = lp.replace("|layername=", "\\\\") if "|layername=" in lp else lp
@@ -327,7 +327,7 @@ for lp in layers:
             print("WARN_ADD_LAYER:", tp, e)
 
 try:
-    lyt = aprx.createLayout({width_mm}, {height_mm}, "MILLIMETER", "Meridian_Layout")
+    lyt = aprx.createLayout({width_mm}, {height_mm}, "MILLIMETER", "Terails_Layout")
     lyt.createMapFrame(arcpy.Extent(10, 12, {width_mm - 10}, {height_mm - 16}), m, "MainFrame")
 except Exception as e:
     print("WARN_LAYOUT:", e)

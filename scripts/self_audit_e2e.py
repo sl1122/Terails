@@ -1,4 +1,4 @@
-"""Meridian 反向功能自检器：模拟真实用户端到端核查无黑框调用、无水印底图、API 全链路与前端规范。"""
+"""Terails 反向功能自检器：模拟真实用户端到端核查无黑框调用、无水印底图、API 全链路与前端规范。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT))
 
 def audit_no_raw_subprocess() -> list[str]:
     issues: list[str] = []
-    for py in sorted((ROOT / "meridian").rglob("*.py")):
+    for py in sorted((ROOT / "terails").rglob("*.py")):
         if py.name == "proc.py":
             continue
         txt = py.read_text(encoding="utf-8", errors="replace")
@@ -23,9 +23,9 @@ def audit_no_raw_subprocess() -> list[str]:
 
 def audit_no_watermarked_basemaps() -> list[str]:
     issues: list[str] = []
-    app_js = (ROOT / "meridian" / "web" / "app.js").read_text(encoding="utf-8", errors="replace")
+    app_js = (ROOT / "terails" / "web" / "app.js").read_text(encoding="utf-8", errors="replace")
     if "basemaps.cartocdn.com" in app_js:
-        issues.append("meridian/web/app.js 仍包含会产生 API KEY REQUIRED 水印的 Carto 瓦片地址")
+        issues.append("terails/web/app.js 仍包含会产生 API KEY REQUIRED 水印的 Carto 瓦片地址")
     return issues
 
 

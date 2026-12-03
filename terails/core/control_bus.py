@@ -13,7 +13,7 @@ from ..config import STATE_DIR
 class ControlBus:
     """
     AI-Operable 双向事件总线 + Agent Bridge 双向消息队列：
-    - 外部 AI / 自动化自检器通过 dispatch() 像真实用户一样操作 Meridian 桌面端（无需虚拟桌面）
+    - 外部 AI / 自动化自检器通过 dispatch() 像真实用户一样操作 Terails 桌面端（无需虚拟桌面）
     - 桌面前端通过 WebSocket 实时同步执行动作，并回传真实界面状态与前端异常
     - 支持用户直接在桌面 AI 助手发消息进入 Agent 收件箱，并接收外部 Agent 实时推回的回复
     """

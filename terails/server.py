@@ -59,11 +59,11 @@ from .core.workspace import read_attribute_table, scan_workspace
 
 
 if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-    WEB_DIR = Path(sys._MEIPASS) / "meridian" / "web"
+    WEB_DIR = Path(sys._MEIPASS) / "terails" / "web"
 else:
     WEB_DIR = Path(__file__).resolve().parent / "web"
 
-app = FastAPI(title="Meridian", version="2.0.0")
+app = FastAPI(title="Terails", version="2.0.0")
 
 
 class ScanRequest(BaseModel):
@@ -110,7 +110,7 @@ class EntropyRecipeRequest(BaseModel):
 
 class BuildAprxRequest(BaseModel):
     layer_paths: list[str] = Field(default_factory=list)
-    project_name: str = "Meridian_Project"
+    project_name: str = "Terails_Project"
     width_mm: float = 175.0
     height_mm: float = 125.0
 
@@ -222,7 +222,7 @@ class ScriptRunRequest(BaseModel):
 
 @app.get("/api/health")
 async def api_health() -> dict[str, Any]:
-    return {"ok": True, "app": "Meridian", "version": "2.0.0"}
+    return {"ok": True, "app": "Terails", "version": "2.0.0"}
 
 
 @app.get("/api/toolchain")
@@ -338,7 +338,7 @@ def _get_tile_http() -> httpx.AsyncClient:
     if _TILE_HTTP is None or _TILE_HTTP.is_closed:
         _TILE_HTTP = httpx.AsyncClient(
             timeout=httpx.Timeout(8.0, connect=4.0),
-            headers={"User-Agent": "Meridian-GIS/2.2"},
+            headers={"User-Agent": "Terails-GIS/2.2"},
             follow_redirects=True,
         )
     return _TILE_HTTP
