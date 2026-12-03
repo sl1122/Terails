@@ -185,3 +185,26 @@ def test_bidirectional_sync_actions_and_ui_state(tmp_path: Path):
     tools_resp = handle_rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
     tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
     assert "meridian_get_ui_state" in tool_names
+    assert "meridian_poll_user_messages" in tool_names
+    assert "meridian_post_assistant_message" in tool_names
+
+
+def test_agent_bridge_bidirectional_chat():
+    r_send = client.post(
+        "/api/agent-bridge/send",
+        json={"text": "帮我提取生态廊道并出图", "context": {"workspace": "D:\\Exp19"}},
+    )
+    assert r_send.status_code == 200
+    assert r_send.json()["ok"] is True
+
+    r_inbox = client.get("/api/agent-bridge/inbox?only_pending=true&mark_read=true")
+    assert r_inbox.status_code == 200
+    msgs = r_inbox.json()["messages"]
+    assert any("生态廊道" in m["text"] for m in msgs)
+
+    r_reply = client.post(
+        "/api/agent-bridge/reply",
+        json={"content": "已收到指令，正在执行坡度与阻力面分析。", "agent_name": "Antigravity", "tools": ["meridian_qgis_run"]},
+    )
+    assert r_reply.status_code == 200
+    assert r_reply.json()["ok"] is True

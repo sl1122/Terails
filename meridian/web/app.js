@@ -57,6 +57,7 @@ const state = {
   wsRetryMs: 1000,
   basemapEnabled: true,
   lastOnlineBasemap: "esri_dark_gray",
+  chatEngine: "__agent_bridge__",
   currentQgisSchema: null,
   lastPubPdf: "",
 };
@@ -361,6 +362,19 @@ async function handleUiAction(action, payload = {}) {
     if (p.terminal) {
       $("terminalOut").textContent = (p.terminal.stdout || "") + (p.terminal.stderr ? `\n[STDERR]\n${p.terminal.stderr}` : "");
     }
+  } else if (action === "agent_chat_reply" && p.content) {
+    if ($("copilotPane").hidden) setCollabMode("assist");
+    const aWrap = document.createElement("div");
+    aWrap.className = "msg assistant";
+    const toolsHtml = (p.tools || []).map((t) => `<span class="tool-badge">✓ ${escapeHtml(t)}</span>`).join("");
+    const reasonHtml = p.reasoning
+      ? `<details class="reasoning-box"><summary>Agent 思路 (${p.reasoning.length} 字)</summary><div class="reasoning-content">${escapeHtml(p.reasoning)}</div></details>`
+      : "";
+    aWrap.innerHTML = `<div class="tools-slot"><span class="tool-badge">⚡ ${escapeHtml(p.agent_name || "External Agent")}</span>${toolsHtml}</div>${reasonHtml}<div class="md-body">${renderMarkdown(p.content)}</div>`;
+    $("chatMessages").appendChild(aWrap);
+    $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
+    state.chatHistory.push({ role: "assistant", content: p.content });
+    showLiveBanner(`⚡ ${p.agent_name || "External Agent"} 已回复`);
   } else if (action === "toggle_copilot") {
     toggleCopilot();
   }
@@ -1162,12 +1176,19 @@ async function loadConfigUI() {
     const cfg = await api("/api/config");
     state.config = cfg;
 
-    $("quickModelSelect").innerHTML = cfg.providers
+    try {
+      const savedEngine = localStorage.getItem("meridian-chat-engine");
+      if (savedEngine) state.chatEngine = savedEngine;
+    } catch (_) {}
+
+    const bridgeOpt = `<option value="__agent_bridge__" ${state.chatEngine === "__agent_bridge__" ? "selected" : ""}>⚡ 外部 Agent 桥接 (免 API)</option>`;
+    const provOpts = cfg.providers
       .map(
         (p) =>
-          `<option value="${escapeHtml(p.id)}" ${p.id === cfg.active_provider_id ? "selected" : ""}>${escapeHtml(p.name)} · ${escapeHtml(p.model || "未设")}</option>`
+          `<option value="${escapeHtml(p.id)}" ${state.chatEngine === p.id ? "selected" : ""}>${escapeHtml(p.name)} · ${escapeHtml(p.model || "未设")}</option>`
       )
       .join("");
+    $("quickModelSelect").innerHTML = bridgeOpt + provOpts;
 
     $("presetProviderSelect").innerHTML = cfg.presets
       .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
@@ -1226,6 +1247,34 @@ async function sendChatStream() {
   uDiv.textContent = text;
   $("chatMessages").appendChild(uDiv);
   state.chatHistory.push({ role: "user", content: text });
+
+  const ctxPayload = {
+    ...(state.workspace || {}),
+    produced_items: state.producedItems,
+    checked_layers: getCheckedLayersSnapshot(),
+    active_mode: state.activeMode,
+    active_tab: state.activeTab,
+    selected_table: state.selectedTable,
+  };
+
+  // 双引擎分流：外部 Agent 双向桥接模式（免 API Key）
+  if ($("quickModelSelect").value === "__agent_bridge__") {
+    try {
+      const res = await api("/api/agent-bridge/send", {
+        method: "POST",
+        body: JSON.stringify({ text, context: ctxPayload }),
+      });
+      const tip = document.createElement("div");
+      tip.className = "msg assistant";
+      tip.innerHTML = `<div class="mono-dim">⚡ 已发送至外部 Agent 桥接队列 (${escapeHtml(res.message?.id || "")})，附带 ${ctxPayload.checked_layers.length} 个当前工作图层上下文，等待 Agent 响应...</div>`;
+      $("chatMessages").appendChild(tip);
+      $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
+      setStatus("指令已投递至外部 Agent 桥接队列");
+    } catch (err) {
+      setStatus(`投递失败: ${err.message}`);
+    }
+    return;
+  }
 
   const aWrap = document.createElement("div");
   aWrap.className = "msg assistant";
@@ -1461,7 +1510,16 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   $("quickModelSelect").addEventListener("change", async (e) => {
-    const found = state.config?.providers?.find((x) => x.id === e.target.value);
+    const val = e.target.value;
+    state.chatEngine = val;
+    try {
+      localStorage.setItem("meridian-chat-engine", val);
+    } catch (_) {}
+    if (val === "__agent_bridge__") {
+      setStatus("已切换至外部 Agent 双向桥接模式（免 API Key）");
+      return;
+    }
+    const found = state.config?.providers?.find((x) => x.id === val);
     if (found) await activateProvider(found);
   });
   $("btnOpenApiCenter").addEventListener("click", () => switchRail("settings"));

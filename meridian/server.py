@@ -199,6 +199,19 @@ class ControlDispatchRequest(BaseModel):
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
+class AgentBridgeSendRequest(BaseModel):
+    text: str = Field(..., min_length=1)
+    context: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentBridgeReplyRequest(BaseModel):
+    content: str = Field(..., min_length=1)
+    agent_name: str = "External Agent"
+    reasoning: str = ""
+    tools: list[str] = Field(default_factory=list)
+    reply_to: str = ""
+
+
 class ScriptRunRequest(BaseModel):
     code: str = Field(..., min_length=1)
 
@@ -563,6 +576,29 @@ async def api_control_state() -> dict[str, Any]:
 @app.post("/api/control/dispatch")
 async def api_control_dispatch(req: ControlDispatchRequest) -> dict[str, Any]:
     return await control_bus.dispatch(req.action, req.payload)
+
+
+@app.post("/api/agent-bridge/send")
+async def api_agent_bridge_send(req: AgentBridgeSendRequest) -> dict[str, Any]:
+    msg = control_bus.enqueue_user_message(req.text, req.context)
+    return {"ok": True, "message": msg}
+
+
+@app.get("/api/agent-bridge/inbox")
+async def api_agent_bridge_inbox(only_pending: bool = True, mark_read: bool = True) -> dict[str, Any]:
+    items = control_bus.poll_user_messages(only_pending=only_pending, mark_read=mark_read)
+    return {"ok": True, "count": len(items), "messages": items}
+
+
+@app.post("/api/agent-bridge/reply")
+async def api_agent_bridge_reply(req: AgentBridgeReplyRequest) -> dict[str, Any]:
+    return await control_bus.post_agent_reply(
+        content=req.content,
+        agent_name=req.agent_name,
+        reasoning=req.reasoning,
+        tools=req.tools,
+        reply_to=req.reply_to,
+    )
 
 
 @app.websocket("/ws/control")

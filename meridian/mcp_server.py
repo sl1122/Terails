@@ -67,6 +67,31 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "meridian_poll_user_messages",
+        "description": "拉取用户在 Meridian 桌面端 AI 助手输入框中发送给外部 Agent 的待处理指令（含当前工作区与图层上下文）。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "only_pending": {"type": "boolean", "default": True},
+                "mark_read": {"type": "boolean", "default": True},
+            },
+        },
+    },
+    {
+        "name": "meridian_post_assistant_message",
+        "description": "向 Meridian 桌面端右侧 AI 助手对话框实时推送外部 Agent 的 Markdown 回复、思考过程与已调用工具徽标。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string"},
+                "agent_name": {"type": "string", "default": "Antigravity Agent"},
+                "reasoning": {"type": "string", "default": ""},
+                "tools": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["content"],
+        },
+    },
+    {
         "name": "meridian_scan_workspace",
         "description": "扫描本地 GIS 项目目录（自动展开 .gdb 内部图层，过滤杂项，返回 CRS 与字段清单）。",
         "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}}, "required": ["folder"]},
@@ -160,6 +185,36 @@ MCP_TOOLS: list[dict[str, Any]] = [
 def _call_tool(name: str, args: dict[str, Any]) -> Any:
     if name == "meridian_get_ui_state":
         return _fetch_desktop_ui_state()
+    if name == "meridian_poll_user_messages":
+        base = _resolve_desktop_url()
+        try:
+            with httpx.Client(timeout=1.5, trust_env=False) as client:
+                r = client.get(
+                    f"{base}/api/agent-bridge/inbox",
+                    params={
+                        "only_pending": bool(args.get("only_pending", True)),
+                        "mark_read": bool(args.get("mark_read", True)),
+                    },
+                )
+                return r.json() if r.status_code == 200 else {"ok": False, "error": f"HTTP {r.status_code}"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    if name == "meridian_post_assistant_message":
+        base = _resolve_desktop_url()
+        try:
+            with httpx.Client(timeout=1.5, trust_env=False) as client:
+                r = client.post(
+                    f"{base}/api/agent-bridge/reply",
+                    json={
+                        "content": args.get("content", ""),
+                        "agent_name": args.get("agent_name", "Antigravity Agent"),
+                        "reasoning": args.get("reasoning", ""),
+                        "tools": args.get("tools") or [],
+                    },
+                )
+                return r.json() if r.status_code == 200 else {"ok": False, "error": f"HTTP {r.status_code}"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
     if name == "meridian_scan_workspace":
         _notify_desktop("live_status", {"text": f"AI 正在扫描项目目录: {args['folder']}"})
         res = scan_workspace(args["folder"])
