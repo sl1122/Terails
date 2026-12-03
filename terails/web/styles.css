@@ -801,7 +801,7 @@ button:active:not(:disabled),
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 1fr 308px;
+  grid-template-columns: 1fr 236px;
   background: var(--bg-0);
 }
 
@@ -818,7 +818,7 @@ button:active:not(:disabled),
   min-height: 0;
   display: grid;
   place-items: center;
-  padding: 20px 26px;
+  padding: 10px 14px;
   overflow: auto;
 }
 
@@ -830,12 +830,30 @@ button:active:not(:disabled),
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  overflow: hidden;
+}
+
+.pub-bar-title {
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  color: var(--fg-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pub-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .pub-img {
   max-width: 100%;
-  max-height: calc(100vh - 230px);
+  max-height: calc(100vh - 170px);
   object-fit: contain;
   background: #ffffff;
   border-radius: 5px;
@@ -1657,68 +1675,6 @@ table.attr-table th {
   box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.34), 0 0 16px rgba(16, 185, 129, 0.24) !important;
   transition: box-shadow 0.35s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.35s ease;
   animation: spotlightBreath 2.4s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-/* 出版画布自由拖拽锚点层 */
-.pub-img-frame {
-  position: relative;
-  display: inline-flex;
-  max-width: 100%;
-  max-height: 100%;
-  align-items: center;
-  justify-content: center;
-}
-
-.pub-img-frame[hidden] {
-  display: none !important;
-}
-
-.pub-drag-overlay {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  z-index: 8;
-}
-
-.pub-drag-overlay[hidden] {
-  display: none !important;
-}
-
-.drag-handle {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  pointer-events: auto;
-  cursor: grab;
-  user-select: none;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: #064e3b;
-  background: rgba(236, 253, 245, 0.72);
-  border: 1px dashed rgba(16, 185, 129, 0.75);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
-  opacity: 0.38;
-  transition: opacity 0.2s ease, transform 0.12s ease, background 0.2s ease;
-}
-
-.pub-img-frame:hover .drag-handle {
-  opacity: 0.88;
-}
-
-.drag-handle:hover,
-.drag-handle.is-dragging {
-  opacity: 1 !important;
-  background: rgba(209, 250, 229, 0.96);
-  border-style: solid;
-  border-color: #10b981;
-  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.35);
-}
-
-.drag-handle.is-dragging {
-  cursor: grabbing;
-  z-index: 15;
 }
 
 @keyframes spotlightBreath {

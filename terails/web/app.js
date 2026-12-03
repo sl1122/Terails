@@ -80,11 +80,10 @@ const state = {
   plansDir: "",
   activePlanId: "",
   lightboxZoom: 1,
-  dragLayoutOn: true,
   cartoCoords: {
-    legend: [0.95, 0.06],
-    north: [0.92, 0.89],
-    scale: [0.18, 0.08],
+    legend: null,
+    north: null,
+    scale: null,
   },
 };
 
@@ -464,7 +463,6 @@ async function handleUiAction(action, payload = {}) {
     if (Array.isArray(p.legend_xy) && p.legend_xy.length >= 2) state.cartoCoords.legend = [Number(p.legend_xy[0]), Number(p.legend_xy[1])];
     if (Array.isArray(p.north_xy) && p.north_xy.length >= 2) state.cartoCoords.north = [Number(p.north_xy[0]), Number(p.north_xy[1])];
     if (Array.isArray(p.scale_xy) && p.scale_xy.length >= 2) state.cartoCoords.scale = [Number(p.scale_xy[0]), Number(p.scale_xy[1])];
-    syncDragHandlesUI();
 
     showAgentTelemetry(p.note || `Agent 正在从容调校科研制图参数（${touchedIds.length} 项）`, 7200);
     for (let i = 0; i < touchedIds.length; i++) {
@@ -2036,67 +2034,6 @@ function closePubLightbox() {
   if (lb) lb.hidden = true;
 }
 
-function syncDragHandlesUI() {
-  const ov = $("pubDragOverlay");
-  if (ov) ov.hidden = !state.dragLayoutOn;
-  const mapDef = [
-    ["dragLegend", state.cartoCoords.legend, Boolean($("optLegend")?.checked ?? true)],
-    ["dragNorth", state.cartoCoords.north, Boolean($("optNorth")?.checked ?? true)],
-    ["dragScale", state.cartoCoords.scale, Boolean($("optScale")?.checked ?? true)],
-  ];
-  for (const [id, xy, vis] of mapDef) {
-    const el = $(id);
-    if (!el) continue;
-    el.hidden = !vis;
-    if (Array.isArray(xy) && xy.length >= 2) {
-      // 将图框内归一化坐标 (x∈[0,1], y∈[0,1] 自底向上) 映射至整图近似画布百分比
-      const leftPct = Math.max(8, Math.min(92, 12 + xy[0] * 76));
-      const topPct = Math.max(12, Math.min(90, 14 + (1 - xy[1]) * 74));
-      el.style.left = `${leftPct.toFixed(1)}%`;
-      el.style.top = `${topPct.toFixed(1)}%`;
-    }
-  }
-}
-
-function initPubDragHandles() {
-  const frame = $("pubImgFrame");
-  if (!frame) return;
-  frame.querySelectorAll(".drag-handle").forEach((el) => {
-    const role = el.getAttribute("data-role");
-    if (!role) return;
-    el.addEventListener("pointerdown", (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      el.setPointerCapture(ev.pointerId);
-      el.classList.add("is-dragging");
-      const rect = frame.getBoundingClientRect();
-
-      const onMove = (mv) => {
-        const px = Math.max(0.08, Math.min(0.92, (mv.clientX - rect.left) / Math.max(rect.width, 1)));
-        const py = Math.max(0.12, Math.min(0.90, (mv.clientY - rect.top) / Math.max(rect.height, 1)));
-        el.style.left = `${(px * 100).toFixed(1)}%`;
-        el.style.top = `${(py * 100).toFixed(1)}%`;
-        const normX = Math.max(0.02, Math.min(0.98, (px - 0.12) / 0.76));
-        const normY = Math.max(0.02, Math.min(0.98, 1 - (py - 0.14) / 0.74));
-        state.cartoCoords[role] = [Number(normX.toFixed(3)), Number(normY.toFixed(3))];
-      };
-
-      const onUp = () => {
-        el.classList.remove("is-dragging");
-        el.removeEventListener("pointermove", onMove);
-        el.removeEventListener("pointerup", onUp);
-        el.removeEventListener("pointercancel", onUp);
-        renderPublicationMap(false, true);
-      };
-
-      el.addEventListener("pointermove", onMove);
-      el.addEventListener("pointerup", onUp);
-      el.addEventListener("pointercancel", onUp);
-    });
-  });
-  syncDragHandlesUI();
-}
-
 async function runAutoLayoutAnalysis() {
   const layers = state.activeOrder.filter((p) => !state.hiddenPaths.has(p));
   if (!layers.length) {
@@ -2113,7 +2050,6 @@ async function runAutoLayoutAnalysis() {
     if (rec.legend_xy) state.cartoCoords.legend = rec.legend_xy;
     if (rec.north_xy) state.cartoCoords.north = rec.north_xy;
     if (rec.scale_xy) state.cartoCoords.scale = rec.scale_xy;
-    syncDragHandlesUI();
     showAgentTelemetry(`✨ 智能避让完成：${res.note || ""}`, 7000);
     await renderPublicationMap(false, true);
   } catch (err) {
@@ -2125,13 +2061,10 @@ function showPubGalleryAt(idx) {
   const item = state.pubGallery[idx];
   if (!item) return;
   state.activePubIdx = idx;
-  const frame = $("pubImgFrame");
   const img = $("pubMapImg");
-  if (frame) frame.hidden = false;
   img.src = item.previewUrl;
   img.hidden = false;
   $("pubEmpty").hidden = true;
-  syncDragHandlesUI();
   if ($("pubBarTitle")) {
     $("pubBarTitle").textContent = `${item.title || "科研专题图"} · ${item.layoutMode || "1x1"}（点击图幅全屏放大）`;
   }
@@ -2297,7 +2230,6 @@ async function renderPublicationMap(alsoBuildAprx = false, fastPreview = false) 
     });
     const previewUrl = `${res.preview_url}?t=${Date.now()}`;
     if (fastPreview) {
-      if ($("pubImgFrame")) $("pubImgFrame").hidden = false;
       const img = $("pubMapImg");
       if (img) {
         img.classList.remove("fresh-in");
@@ -2307,7 +2239,6 @@ async function renderPublicationMap(alsoBuildAprx = false, fastPreview = false) 
         img.classList.add("fresh-in");
       }
       if ($("pubEmpty")) $("pubEmpty").hidden = true;
-      syncDragHandlesUI();
       if ($("pubBarTitle")) $("pubBarTitle").textContent = `${titleVal} · 实时预览（满意后点「出 600DPI」保存终稿）`;
       if ($("btnZoomPub")) $("btnZoomPub").hidden = false;
       if (state.activePubIdx >= 0 && state.pubGallery[state.activePubIdx]) {
@@ -2827,22 +2758,9 @@ document.addEventListener("DOMContentLoaded", () => {
   $("btnRenderPub").addEventListener("click", () => renderPublicationMap(false));
   $("btnPubQuickRender")?.addEventListener("click", () => renderPublicationMap(true));
   $("btnAutoLayout")?.addEventListener("click", runAutoLayoutAnalysis);
-  $("btnToggleDragLayout")?.addEventListener("click", () => {
-    state.dragLayoutOn = !state.dragLayoutOn;
-    const b = $("btnToggleDragLayout");
-    if (b) {
-      b.textContent = state.dragLayoutOn ? "拖拽调位: 开" : "拖拽调位: 关";
-      b.classList.toggle("active", state.dragLayoutOn);
-    }
-    syncDragHandlesUI();
-  });
-  initPubDragHandles();
   document.querySelectorAll(".carto-live").forEach((el) => {
     const evType = el.tagName === "INPUT" && el.type === "text" ? "input" : "change";
-    el.addEventListener(evType, () => {
-      syncDragHandlesUI();
-      scheduleLiveCartoPreview();
-    });
+    el.addEventListener(evType, scheduleLiveCartoPreview);
   });
   $("btnSubmitDecision")?.addEventListener("click", submitDeliveryDecision);
   $("btnOpenPubDir").addEventListener("click", () => {

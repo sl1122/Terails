@@ -218,7 +218,7 @@
               <button id="btnBuildAprx" class="btn-outline-xs" style="flex:1">单独生成 .aprx</button>
               <button id="btnOpenPubDir" class="btn-outline-xs" hidden>打开输出目录</button>
             </div>
-            <div id="pubOutputPaths" class="mono-log">在右侧图幅上可直接拖拽「图例 / 指北针 / 比例尺」锚点自由调位，或点击「✨ 智能避让排版」自动算质心避让。</div>
+            <div id="pubOutputPaths" class="mono-log">点击「✨ 智能避让排版」可按空间占用网格自动定位各要素。</div>
           </div>
         </div>
 
@@ -279,26 +279,18 @@
           <div class="pub-workspace">
             <div class="pub-canvas-col">
               <div class="pub-bar">
-                <span id="pubBarTitle" class="mono-dim">点击图幅可全屏放大 · 开启拖拽调位可自由移动要素</span>
-                <div class="row-gap">
-                  <button id="btnToggleDragLayout" class="btn-outline-xs active" type="button" title="显示或隐藏画布上的自由拖拽要素锚点">拖拽调位: 开</button>
-                  <button id="btnZoomPub" class="btn-outline-xs" type="button" hidden>放大预览</button>
-                  <button id="btnOpenPubPng" class="btn-outline-xs" type="button" hidden>打开原图 PNG</button>
-                  <button id="btnOpenPubPdf" class="btn-outline-xs" type="button" hidden>打开 600 DPI PDF</button>
-                  <button id="btnOpenPubDirTop" class="btn-outline-xs" type="button" hidden>打开目录</button>
+                <span id="pubBarTitle" class="pub-bar-title">点击图幅全屏放大</span>
+                <div class="pub-bar-actions">
+                  <button id="btnZoomPub" class="btn-outline-xs" type="button" hidden>放大</button>
+                  <button id="btnOpenPubPng" class="btn-outline-xs" type="button" hidden>PNG</button>
+                  <button id="btnOpenPubPdf" class="btn-outline-xs" type="button" hidden>PDF</button>
+                  <button id="btnOpenPubDirTop" class="btn-outline-xs" type="button" hidden>目录</button>
                 </div>
               </div>
               <div class="pub-stage">
-                <div id="pubImgFrame" class="pub-img-frame" hidden>
-                  <img id="pubMapImg" class="pub-img" alt="出版级科研地图（点击放大预览）" title="点击全屏放大预览" />
-                  <div id="pubDragOverlay" class="pub-drag-overlay">
-                    <div id="dragNorth" class="drag-handle" data-role="north" title="拖动调整指北针位置">✥ 指北针</div>
-                    <div id="dragScale" class="drag-handle" data-role="scale" title="拖动调整比例尺位置">✥ 比例尺</div>
-                    <div id="dragLegend" class="drag-handle" data-role="legend" title="拖动调整图例位置">✥ 图例</div>
-                  </div>
-                </div>
+                <img id="pubMapImg" class="pub-img" alt="出版级科研地图（点击放大预览）" title="点击全屏放大预览" hidden />
                 <div id="pubEmpty" class="empty-tip">
-                  在右侧选择排布模式（单图 / 1×2 并列 / 2×2 四联），点击「本地直接渲染」或「确认并下发给 Agent」产出 600 DPI 科研专题图与原生 `.aprx` 工程。
+                  点击「本地直接渲染」或左侧「出 600DPI」生成科研专题图。
                 </div>
               </div>
               <div id="pubGallery" class="pub-gallery" hidden></div>
@@ -307,19 +299,19 @@
             <aside class="pub-decision-panel">
               <div id="decisionBanner" class="decision-banner">
                 <div class="row-gap" style="justify-content:space-between;">
-                  <strong>出版交付与 Agent 决策栏</strong>
-                  <span id="decisionGateBadge" class="gate-pill idle">○ Agent 空闲</span>
+                  <strong>出版交付</strong>
+                  <span id="decisionGateBadge" class="gate-pill idle">○ 空闲</span>
                 </div>
-                <span id="decisionSub" class="mono-dim">支持本地直接出图，或一键编译为结构化指令驱动 Agent</span>
+                <span id="decisionSub" class="mono-dim" hidden></span>
               </div>
 
               <div class="pub-dec-body">
                 <label class="fld">
-                  多图排布模式
+                  多图排布
                   <select id="pubLayoutMode">
                     <option value="1x1" selected>1×1 单图精排</option>
-                    <option value="1x2">1×2 双图并列对比 (a / b)</option>
-                    <option value="2x2">2×2 四联科研组图 (a–d)</option>
+                    <option value="1x2">1×2 双图并列 (a / b)</option>
+                    <option value="2x2">2×2 四联组图 (a–d)</option>
                   </select>
                 </label>
 
@@ -327,36 +319,33 @@
 
                 <label class="pub-aprx-toggle">
                   <input id="chkGenAprx" type="checkbox" checked />
-                  <span>
-                    <strong>同时生成原生 .aprx 工程</strong>
-                    <small>包含完整地图图层与原生出版布局，可在 ArcGIS Pro 二次微调</small>
-                  </span>
+                  <span><strong>同步生成原生 .aprx</strong></span>
                 </label>
 
                 <label class="fld">
-                  补充信息与需求备注（Enter 换行）
-                  <textarea id="pubAgentNotes" rows="5" placeholder="图名、作者/班级学号、图例或工程微调要求均可直接分行写在这里&#10;例如：&#10;图名：昆明市环境容量评价图&#10;地信24101班 余磊&#10;202412040132"></textarea>
+                  补充备注（Enter 换行）
+                  <textarea id="pubAgentNotes" rows="4" placeholder="图名、作者/单位或工程微调要求（支持换行）"></textarea>
                 </label>
 
                 <div class="stack-xs">
-                  <button id="btnSubmitDecision" class="btn-primary full" type="button">✓ 确认并下发给 Agent 执行</button>
-                  <button id="btnPubQuickRender" class="btn-outline full" type="button">本地直接渲染并加入图幅队列</button>
+                  <button id="btnSubmitDecision" class="btn-primary full" type="button">✓ 下发给 Agent</button>
+                  <button id="btnPubQuickRender" class="btn-outline full" type="button">本地渲染入队</button>
                 </div>
 
                 <div id="decisionCard" class="decision-summary-card">
                   <div class="row-gap" style="justify-content:space-between;">
-                    <span id="decisionCardHead" class="mono-dim">尚无已提交决策</span>
+                    <span id="decisionCardHead" class="mono-dim">决策记忆</span>
                     <div class="row-gap">
                       <button id="btnReuseDecisionNotes" class="btn-link-xs" type="button" hidden>回填</button>
                       <button id="btnCopyDecisionPrompt" class="btn-link-xs" type="button" hidden>复制</button>
                     </div>
                   </div>
-                  <div id="decisionStatus" class="decision-pre">点击下方记忆可查看当时的完整备注与指令，或点击「打开记录目录」浏览全部 .md 记忆文件。</div>
+                  <div id="decisionStatus" class="decision-pre">暂无提交记录。</div>
                 </div>
 
                 <div class="row-gap" style="justify-content:space-between;padding-top:2px;">
-                  <span class="mono-dim" style="font-size:11px;font-weight:600;">决策记忆 (.md)</span>
-                  <button id="btnOpenDecisionsDir" class="btn-link-xs" type="button" title="打开 ~/.terails/decisions/ 目录查看全部记录文件">打开记录目录</button>
+                  <span class="mono-dim" style="font-size:11px;font-weight:600;">记忆归档 (.md)</span>
+                  <button id="btnOpenDecisionsDir" class="btn-link-xs" type="button">打开目录</button>
                 </div>
                 <div id="decisionHistoryList" class="decision-history"></div>
               </div>

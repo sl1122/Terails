@@ -1003,7 +1003,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                 if fill_alpha > 0.01:
                     ax.add_collection(PatchCollection(patches, facecolor=face, edgecolor="none", alpha=fill_alpha, zorder=z_idx))
                 ax.add_collection(PatchCollection(patches, facecolor="none", edgecolor=edge, linewidths=lw, alpha=0.95, zorder=z_idx + 0.5))
-                legend_handles.append(Patch(facecolor=face if fill_alpha > 0.02 else "none", edgecolor=edge, linewidth=0.9, alpha=max(fill_alpha, 0.85), label=f"{short_label} ({len(data)})"))
+                legend_handles.append(Patch(facecolor="none" if fill_alpha <= 0.12 else face, edgecolor=edge, linewidth=1.0, alpha=0.95, label=f"{short_label} ({len(data)})"))
             else:
                 alpha_val = min(lyr.alpha, 0.55) if poly_count >= 2 else lyr.alpha
                 ax.add_collection(PatchCollection(patches, facecolor=face, edgecolor=edge, linewidths=lw, alpha=alpha_val, zorder=z_idx))
@@ -1127,8 +1127,14 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     ax.autoscale()
     xmin, xmax = ax.get_xlim()
     ymin, ymax = ax.get_ylim()
-    dx = (xmax - xmin) * 0.05 or 100.0
-    dy = (ymax - ymin) * 0.06 or 100.0
+    span_x = max(xmax - xmin, 1e-6)
+    span_y = max(ymax - ymin, 1e-6)
+    aspect_data = span_x / span_y
+    # 按数据长宽比与要素占用动态预留图框内边距（窄长图幅自动微扩水平留白，扁宽图幅微扩垂直留白）
+    pad_rx = 0.085 if aspect_data < 0.78 else 0.055
+    pad_ry = 0.095 if aspect_data > 1.35 else 0.075
+    dx = span_x * pad_rx or 100.0
+    dy = span_y * pad_ry or 100.0
     ax.set_xlim(xmin - dx, xmax + dx)
     ax.set_ylim(ymin - dy, ymax + dy)
     ax.set_aspect("equal")
@@ -1254,7 +1260,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
 
     if spec.fast_preview:
         out_png = out_dir / "_live_preview.png"
-        fig.savefig(out_png, dpi=140, facecolor="#FFFFFF", bbox_inches="tight", pad_inches=0.14)
+        fig.savefig(out_png, dpi=240, facecolor="#FFFFFF", bbox_inches="tight", pad_inches=0.14)
         plt.close(fig)
         return {
             "ok": True,
@@ -1270,7 +1276,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     base_stem = sanitize_output_stem(spec.title, fallback="研究区空间分布专题图")
     out_png = unique_output_path(out_dir, base_stem, ".png")
     out_pdf = unique_output_path(out_dir, f"{base_stem}_{spec.export_dpi}dpi", ".pdf")
-    fig.savefig(out_png, dpi=240, facecolor="#FFFFFF", bbox_inches="tight", pad_inches=0.14)
+    fig.savefig(out_png, dpi=400, facecolor="#FFFFFF", bbox_inches="tight", pad_inches=0.14)
     fig.savefig(out_pdf, dpi=spec.export_dpi, facecolor="#FFFFFF", bbox_inches="tight", pad_inches=0.14)
     plt.close(fig)
 

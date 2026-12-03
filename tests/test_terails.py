@@ -300,7 +300,7 @@ def test_session_persistence_and_disk_filtering(tmp_path: Path) -> None:
             "hidden_paths": [str(missing_file)],
             "layer_styles": {str(real_file): {"color": "#1a9850", "alpha": 0.7}},
             "produced_items": [{"path": str(real_file), "name": "layer_ok.shp", "kind": "vector"}],
-            "author_info": "地信24101班 余磊\n202412040132",
+            "author_info": "GeoLab Researcher\n20260001",
         },
     )
     assert save_r.status_code == 200
@@ -310,7 +310,7 @@ def test_session_persistence_and_disk_filtering(tmp_path: Path) -> None:
     assert body["found"] is True
     assert body["session"]["active_order"] == [str(real_file)]
     assert body["session"]["hidden_paths"] == []
-    assert "202412040132" in body["author_info"]
+    assert "20260001" in body["author_info"]
 
 
 def test_plan_markdown_archive_and_standard_workspace(tmp_path: Path) -> None:
