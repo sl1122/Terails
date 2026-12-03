@@ -4,8 +4,8 @@
 
 ## 1. 当前定位与架构
 - **项目名称**：**Meridian**（前身 `sl1122/gis-advisor`，演进记录见 `docs/STORY.md`）。
-- **核心形态**：Windows 独立桌面 GIS AI 工作台（`pywebview` WebView2 + FastAPI + MapLibre GL JS + 600 DPI 科研出版引擎 + 标准 MCP Server）。
-- **协作架构**：三态开关（`纯手工` | `AI 辅助` | `AI 接管`）+ 顶部原生交接（`ArcGIS Pro` / `QGIS`）+ 外部 Agent 零虚拟桌面直连（`python -m meridian.mcp_server` + WebSocket `/ws/control` 视窗实时直播）。
+- **核心形态**：Windows 独立桌面 GIS AI 工作台（`pywebview` 秒弹过渡窗口 + FastAPI + MapLibre 本地瓦片缓存 + 600 DPI 栅格/矢量科研出版引擎 + 标准 MCP Server）。
+- **精简界面与双引擎协作**：顶栏精简为 `交互地图 | 出版布局 | 执行规划` + `AI 助手` 开关 + `外部打开 ▾ (ArcGIS Pro/QGIS)`；左侧分离「当前工作与出图图层（Contents）」与「项目文件目录（Catalog）」；地图底部集成可折叠专业属性表抽屉；AI 助手默认「外部 Agent 双向桥接（免 API）」并保留内置 API 切换。
 
 ## 2. 核心文件索引
 | 模块 | 路径 | 职责 |

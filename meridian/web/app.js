@@ -1319,17 +1319,23 @@ async function loadConfigUI() {
 
     try {
       const savedEngine = localStorage.getItem("meridian-chat-engine");
-      if (savedEngine) state.chatEngine = savedEngine;
+      if (savedEngine) {
+        state.chatEngine = savedEngine;
+      } else {
+        // 若本机已就绪实时模型（如已配置 DEEPSEEK_API_KEY），优先默认选中实现窗口内秒回
+        const readyProv = cfg.providers.find((p) => p.has_key && p.id !== "ollama");
+        state.chatEngine = readyProv ? readyProv.id : "__agent_bridge__";
+      }
     } catch (_) {}
 
-    const bridgeOpt = `<option value="__agent_bridge__" ${state.chatEngine === "__agent_bridge__" ? "selected" : ""}>⚡ 外部 Agent 桥接 (免 API)</option>`;
+    const bridgeOpt = `<option value="__agent_bridge__" ${state.chatEngine === "__agent_bridge__" ? "selected" : ""}>⚡ 外部 IDE Agent 队列 (MCP)</option>`;
     const provOpts = cfg.providers
       .map(
         (p) =>
-          `<option value="${escapeHtml(p.id)}" ${state.chatEngine === p.id ? "selected" : ""}>${escapeHtml(p.name)} · ${escapeHtml(p.model || "未设")}</option>`
+          `<option value="${escapeHtml(p.id)}" ${state.chatEngine === p.id ? "selected" : ""}>${p.has_key ? "● " : ""}${escapeHtml(p.name)} · ${escapeHtml(p.model || "未设")}</option>`
       )
       .join("");
-    $("quickModelSelect").innerHTML = bridgeOpt + provOpts;
+    $("quickModelSelect").innerHTML = provOpts + bridgeOpt;
 
     $("presetProviderSelect").innerHTML = cfg.presets
       .map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`)
@@ -1407,7 +1413,7 @@ async function sendChatStream() {
       });
       const tip = document.createElement("div");
       tip.className = "msg assistant";
-      tip.innerHTML = `<div class="mono-dim">⚡ 已发送至外部 Agent 桥接队列 (${escapeHtml(res.message?.id || "")})，附带 ${ctxPayload.checked_layers.length} 个当前工作图层上下文，等待 Agent 响应...</div>`;
+      tip.innerHTML = `<div class="mono-dim">⚡ 已投递至外部 IDE Agent 队列 (${escapeHtml(res.message?.id || "")}，含 ${ctxPayload.checked_layers.length} 个图层上下文)。切回 Antigravity 说一句「处理 Meridian 指令」即可执行；如需在窗口内直接秒回，请在下方切至带绿点 ● 的实时模型。</div>`;
       $("chatMessages").appendChild(tip);
       $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
       setStatus("指令已投递至外部 Agent 桥接队列");

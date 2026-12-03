@@ -664,20 +664,25 @@ textarea:focus {
   left: 50%;
   transform: translateX(-50%);
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
+  max-width: calc(100% - 20px);
   padding: 6px 8px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--bg-1) 88%, transparent);
   backdrop-filter: blur(12px);
   border: 1px solid var(--border-strong);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
+  white-space: nowrap;
   z-index: 10;
 }
 
 .dock-select {
   width: auto;
-  min-width: 155px;
+  min-width: 118px;
+  max-width: 175px;
+  flex-shrink: 1;
   background: var(--bg-2);
   border-color: var(--border);
   font-size: 12px;
@@ -692,6 +697,8 @@ textarea:focus {
   padding: 5px 10px;
   font-family: var(--font-sans);
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 

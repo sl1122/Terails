@@ -180,6 +180,14 @@ def load_config() -> MeridianConfig:
         except (OSError, json.JSONDecodeError):
             pass
     cfg.ensure_defaults()
+    # 运行时自动感知系统环境变量中的 API Key（免手工重复填 Key，且不落盘覆盖用户配置）
+    if not os.environ.get("MERIDIAN_CONFIG_PATH"):
+        preset_env = {p["id"]: p.get("env_key", "") for p in PROVIDER_PRESETS}
+        for raw in cfg.providers:
+            if not raw.get("api_key"):
+                ek = preset_env.get(raw.get("id", ""), "")
+                if ek and os.environ.get(ek, "").strip():
+                    raw["api_key"] = os.environ[ek].strip()
     return cfg
 
 
