@@ -108,6 +108,7 @@ class MapLayerSpec:
     path: str
     label: str = ""
     color: str = ""
+    cmap: str = ""
     marker: str = "o"
     size: float = 24.0
     alpha: float = 0.85
@@ -222,6 +223,78 @@ if __name__ == "__main__":
     return script_path
 
 
+def _read_raster_for_map(tif_path: Path, bins: dict[str, Any]) -> tuple[Any, list[float], float, float] | None:
+    """读取栅格用于出版成图（严格 masked=True 保护真 NoData 与合法负高程，无 rasterio 时自动降级 GDAL）。"""
+    try:
+        import rasterio
+
+        with rasterio.open(tif_path) as src:
+            # 超大栅格降采样至最长边 1400px 兼顾 600 DPI 清晰度与内存安全
+            scale = max(src.width, src.height) / 1400.0
+            if scale > 1.0:
+                out_h = max(1, int(src.height / scale))
+                out_w = max(1, int(src.width / scale))
+                arr = src.read(1, out_shape=(out_h, out_w), masked=True)
+            else:
+                arr = src.read(1, masked=True)
+            valid = arr.compressed()
+            if valid.size == 0:
+                return None
+            # 过滤 U16/S8 假 NoData 哨兵值（如 65535 / -128 / >1e30），保留合法海岸负高程
+            finite = valid[np.isfinite(valid) & (np.abs(valid) < 1e20)]
+            if finite.size == 0:
+                return None
+            vmin = float(np.percentile(finite, 2))
+            vmax = float(np.percentile(finite, 98))
+            if vmax <= vmin:
+                vmin, vmax = float(finite.min()), float(finite.max())
+            if vmax <= vmin:
+                vmax = vmin + 1.0
+            b = src.bounds
+            return arr, [b.left, b.right, b.bottom, b.top], vmin, vmax
+    except Exception:
+        pass
+
+    gdalinfo = bins.get("gdalinfo")
+    gdal_translate = bins.get("gdal_translate")
+    if not gdalinfo or not gdal_translate:
+        return None
+    try:
+        info_res = run_silent([gdalinfo, "-json", "-stats", str(tif_path)], timeout=25)
+        if info_res.returncode != 0:
+            return None
+        info = json.loads(info_res.stdout)
+        corners = info.get("cornerCoordinates") or {}
+        ul, lr = corners.get("upperLeft"), corners.get("lowerRight")
+        if not ul or not lr:
+            return None
+        extent = [float(ul[0]), float(lr[0]), float(lr[1]), float(ul[1])]
+        band = (info.get("bands") or [{}])[0]
+        vmin = float(band.get("minimum", 0.0))
+        vmax = float(band.get("maximum", 1.0))
+        if vmax <= vmin:
+            vmax = vmin + 1.0
+        cache_dir = STATE_DIR / "raster_pub_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        sig = hashlib.md5(f"{tif_path.resolve()}|{tif_path.stat().st_mtime_ns}".encode("utf-8")).hexdigest()[:12]
+        out_png = cache_dir / f"{tif_path.stem}_{sig}.png"
+        if not out_png.exists():
+            run_silent([gdal_translate, "-of", "PNG", "-outsize", "1200", "0", "-scale", "-ot", "Byte", str(tif_path), str(out_png)], timeout=45)
+        if not out_png.exists():
+            return None
+        img = plt.imread(str(out_png))
+        if img.ndim == 3:
+            gray = img[:, :, 0]
+            mask = img[:, :, 3] < 0.01 if img.shape[2] >= 4 else (gray <= 0.0)
+        else:
+            gray = img
+            mask = gray <= 0.0
+        vals = vmin + gray * (vmax - vmin)
+        return np.ma.masked_array(vals, mask=mask), extent, vmin, vmax
+    except Exception:
+        return None
+
+
 def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict[str, Any]:
     """
     真实多图层科研出图渲染引擎：
@@ -240,7 +313,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     if not visible_layers:
         raise ValueError("请先在左侧资源树中勾选至少一个真实矢量或点位图层。")
 
-    plt.rcParams["font.sans-serif"] = ["SimHei", "Microsoft YaHei", "DejaVu Sans"]
+    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
     plt.rcParams["axes.unicode_minus"] = False
 
     w_in = preset["width_mm"] / 25.4
@@ -261,7 +334,11 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     for lyr in visible_layers:
         p, gdb_layer = split_layer_spec(lyr.path)
         ext = p.suffix.lower()
-        if ext in {".csv", ".xlsx", ".xls"}:
+        if ext in {".tif", ".tiff", ".img"}:
+            raster_payload = _read_raster_for_map(p, bins)
+            if raster_payload is not None:
+                parsed_layers.append((-1, lyr, "Raster", raster_payload))
+        elif ext in {".csv", ".xlsx", ".xls"}:
             df = pd.read_csv(p) if ext == ".csv" else pd.read_excel(p)
             x_cands = [c for c in df.columns if c.strip().upper() in {"X", "POINT_X", "LON", "LONGITUDE", "经度"}]
             y_cands = [c for c in df.columns if c.strip().upper() in {"Y", "POINT_Y", "LAT", "LATITUDE", "纬度"}]
@@ -286,15 +363,42 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
 
     if not parsed_layers:
         plt.close(fig)
-        raise ValueError("所选文件中没有可渲染的矢量几何或含 X/Y 坐标的点位表。")
+        raise ValueError("所选文件中没有可渲染的栅格、矢量几何或含 X/Y 坐标的点位表。")
 
     parsed_layers.sort(key=lambda x: x[0])
+    cbar_drawn = False
 
     for z_idx, (rank, lyr, kind, data) in enumerate(parsed_layers, start=1):
         p_obj, gdb_lyr = split_layer_spec(lyr.path)
         raw_name = lyr.label.strip() or (gdb_lyr or p_obj.stem)
         short_label = raw_name if len(raw_name) <= 16 else f"{raw_name[:15]}…"
         rendered_names.append(raw_name)
+
+        if kind == "Raster":
+            arr_masked, extent, vmin, vmax = data
+            low_n = (raw_name + " " + p_obj.name).lower()
+            default_cmap = "terrain" if ("dem" in low_n or "高程" in low_n) else ("YlOrRd" if ("slope" in low_n or "坡度" in low_n) else "viridis")
+            cmap_name = lyr.cmap.strip() or default_cmap
+            cmap_obj = plt.get_cmap(cmap_name).copy()
+            cmap_obj.set_bad(alpha=0.0)
+            im = ax.imshow(
+                arr_masked,
+                extent=extent,
+                cmap=cmap_obj,
+                vmin=vmin,
+                vmax=vmax,
+                alpha=min(max(lyr.alpha, 0.1), 1.0),
+                origin="upper",
+                interpolation="nearest",
+                zorder=z_idx,
+            )
+            if not cbar_drawn and spec.show_legend:
+                cax = fig.add_axes([0.77, 0.16, 0.018, 0.26])
+                cb = fig.colorbar(im, cax=cax)
+                cb.ax.tick_params(labelsize=preset["label_pt"] - 0.5, length=2.5)
+                cb.set_label(short_label, fontsize=preset["label_pt"], color="#1F2937")
+                cbar_drawn = True
+            continue
 
         if kind == "Polygon":
             patches = []
@@ -318,11 +422,21 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             if not patches:
                 continue
             is_base = (poly_count == 0 and rank == 0)
+            has_raster = any(k == "Raster" for _, _, k, _ in parsed_layers)
             face = lyr.color or (pal["polygon_base"] if is_base else accent_cycle[(poly_count - (1 if poly_count > 0 else 0)) % len(accent_cycle)])
-            edge = "#4A5568" if is_base else "#2D3748"
-            lw = 0.85 if is_base else 0.5
-            alpha_val = 0.92 if is_base else (min(lyr.alpha, 0.55) if poly_count >= 2 else lyr.alpha)
-            ax.add_collection(PatchCollection(patches, facecolor=face, edgecolor=edge, linewidths=lw, alpha=alpha_val, zorder=z_idx))
+            edge = "#334155" if is_base else "#2D3748"
+            lw = 0.95 if is_base else 0.5
+            # 若存在底图栅格或调用方明确设置了低透明度（如边界层 alpha<=0.25），严格保留低填充透明并独立绘清晰边线
+            if lyr.alpha <= 0.25 or (is_base and has_raster):
+                fill_alpha = min(lyr.alpha, 0.12) if (is_base and has_raster) else lyr.alpha
+                if fill_alpha > 0.01:
+                    ax.add_collection(PatchCollection(patches, facecolor=face, edgecolor="none", alpha=fill_alpha, zorder=z_idx))
+                ax.add_collection(PatchCollection(patches, facecolor="none", edgecolor=edge, linewidths=lw, alpha=0.95, zorder=z_idx + 0.5))
+                legend_handles.append(Patch(facecolor=face if fill_alpha > 0.02 else "none", edgecolor=edge, linewidth=0.9, alpha=max(fill_alpha, 0.85), label=f"{short_label} ({len(data)})"))
+            else:
+                alpha_val = min(lyr.alpha, 0.55) if poly_count >= 2 else lyr.alpha
+                ax.add_collection(PatchCollection(patches, facecolor=face, edgecolor=edge, linewidths=lw, alpha=alpha_val, zorder=z_idx))
+                legend_handles.append(Patch(facecolor=face, edgecolor=edge, linewidth=0.7, alpha=alpha_val, label=f"{short_label} ({len(data)})"))
             for lx, ly, ltxt in label_anchors[:25]:
                 ax.text(
                     lx, ly, ltxt, fontsize=preset["label_pt"] + 1.0, fontweight="bold", color="#1E3A5F",
@@ -330,7 +444,6 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                     bbox=dict(boxstyle="round,pad=0.15", facecolor="#FAF9F5", edgecolor="none", alpha=0.72),
                     zorder=z_idx + 12,
                 )
-            legend_handles.append(Patch(facecolor=face, edgecolor=edge, linewidth=0.7, alpha=alpha_val, label=f"{short_label} ({len(data)})"))
             poly_count += 1
 
         elif kind == "Line":

@@ -190,11 +190,12 @@ def scan_workspace(folder: str | Path, max_files: int = 300) -> dict[str, Any]:
     order = {"vector": 0, "raster": 1, "table": 2, "gdb": 3, "project": 4, "document": 5}
     items.sort(key=lambda x: (order.get(x.kind, 9), x.name.lower()))
 
-    def _item_sort_key(it: LayerItem) -> tuple[int, int, str]:
+    def _item_sort_key(it: LayerItem) -> tuple[int, int, int, str]:
         low_name = it.name.lower()
-        is_internal = 1 if ("dirtyareas" in low_name or "nd_junctions" in low_name or "/n_1_" in low_name) else 0
+        is_internal = 1 if ("dirtyareas" in low_name or "dirtyobjects" in low_name or "nd_junctions" in low_name or "/n_1_" in low_name) else 0
+        is_aux_grid = 1 if ("格网" in low_name or "grid" in low_name or "fishnet" in low_name) else 0
         is_gdb = 1 if "|layername=" in it.path else 0
-        return (is_internal, is_gdb, low_name)
+        return (is_internal, is_aux_grid, is_gdb, low_name)
 
     items.sort(key=_item_sort_key)
 

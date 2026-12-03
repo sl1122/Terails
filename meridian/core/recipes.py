@@ -198,6 +198,9 @@ out_aprx = r"{out_aprx}"
 layers = {json.dumps(valid_layers, ensure_ascii=False)}
 
 aprx = arcpy.mp.ArcGISProject(base) if (base and Path(base).exists()) else arcpy.mp.ArcGISProject("CURRENT")
+arcpy.SetLogHistory(False)
+arcpy.env.parallelProcessingFactor = "0"
+arcpy.env.overwriteOutput = True
 maps = aprx.listMaps()
 m = maps[0] if maps else aprx.createMap("MeridianMap")
 

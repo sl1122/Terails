@@ -80,6 +80,7 @@ class LayerPayload(BaseModel):
     path: str
     label: str = ""
     color: str = ""
+    cmap: str = ""
     marker: str = "o"
     size: float = 24.0
     alpha: float = 0.85

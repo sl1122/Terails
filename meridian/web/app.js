@@ -129,12 +129,17 @@ function getSmartLayerStyle(path, geomType = "", idx = 0) {
   const isRaster = /\.(tif|tiff|img)$/i.test(low);
   let defColor = LAYER_COLORS[idx % LAYER_COLORS.length];
   let defAlpha = 0.45;
+  let defCmap = "viridis";
   let isBoundary = false;
 
   if (isRaster) {
     defColor = "#f59e0b";
     defAlpha = 0.78;
-  } else if (/(street|bound|district|admin|county|city|街道|边界|行政|区划)/i.test(low) && geomType.includes("Polygon")) {
+    if (/(dem|高程|elev)/i.test(low)) defCmap = "terrain";
+    else if (/(slope|坡度|resist|阻力)/i.test(low)) defCmap = "YlOrRd";
+    else if (/(lulc|土地利用|landuse|glc)/i.test(low)) defCmap = "tab10";
+    else if (/(hq|habitat|eco|green|生态|生境)/i.test(low)) defCmap = "RdYlGn";
+  } else if (/(street|bound|district|admin|county|city|aoi|案例区|研究区|街道|边界|行政|区划)/i.test(low) && !/(格网|grid|fishnet)/i.test(low) && geomType.includes("Polygon")) {
     defColor = isLight ? "#475569" : "#94a3b8";
     defAlpha = 0.06;
     isBoundary = true;
@@ -159,6 +164,7 @@ function getSmartLayerStyle(path, geomType = "", idx = 0) {
 
   return {
     color: saved.color || defColor,
+    cmap: saved.cmap || defCmap,
     alpha: typeof saved.alpha === "number" ? saved.alpha : defAlpha,
     label: saved.label || "",
     label_field: saved.label_field || "",
@@ -172,7 +178,7 @@ function getGisZRank(path) {
   const meta = getLayerMeta(path);
   const g = (meta?.geom_type || "").toLowerCase();
   if (g.includes("polygon")) {
-    return /(street|bound|district|admin|街道|边界|行政)/i.test(low) ? 1 : 2;
+    return /(street|bound|district|admin|aoi|案例区|研究区|街道|边界|行政)/i.test(low) && !/(格网|grid)/i.test(low) ? 1 : 2;
   }
   if (g.includes("line")) return 3;
   if (g.includes("point")) return 4;
@@ -640,7 +646,7 @@ async function syncMapLayers() {
       const meta = getLayerMeta(path);
       if (/\.(tif|tiff|img)$/i.test(path)) {
         const st = getSmartLayerStyle(path, "Raster", idx);
-        const ov = await api("/api/map/raster", { method: "POST", body: JSON.stringify({ path, cmap: "viridis" }) });
+        const ov = await api("/api/map/raster", { method: "POST", body: JSON.stringify({ path, cmap: st.cmap || "viridis" }) });
         state.rasterBoundsCache.set(path, ov.coordinates);
         state.map.addSource(srcId, { type: "image", url: `${ov.image_url}?t=${Date.now()}`, coordinates: ov.coordinates });
         state.map.addLayer({ id: `meridian_lyr_ras_${idx}`, type: "raster", source: srcId, paint: { "raster-opacity": st.alpha } });
@@ -764,7 +770,7 @@ async function loadWorkspace(folder) {
     $("sbCrs").textContent = data.crs_list.length ? `CRS: ${data.crs_list[0]}` : "CRS: —";
 
     data.items
-      .filter((i) => i.kind === "vector" && !isInternalTableName(i.name))
+      .filter((i) => i.kind === "vector" && !isInternalTableName(i.name) && !/(格网|grid|fishnet)/i.test(i.name))
       .slice(0, 3)
       .forEach((v) => addActiveLayer(v.path, true));
     renderActiveLayers();
@@ -816,6 +822,17 @@ function renderActiveLayers() {
             <span>透明</span>
             <input type="range" class="active-alpha act-alpha" data-path="${escapeHtml(p)}" min="0.04" max="1" step="0.02" value="${st.alpha}" />
             <span class="mono-dim">${Math.round(st.alpha * 100)}%</span>
+            ${
+              isRaster
+                ? `<select class="act-cmap" data-path="${escapeHtml(p)}" style="width:74px;padding:1px 4px;font-size:10px;">
+                    <option value="terrain" ${st.cmap === "terrain" ? "selected" : ""}>地形</option>
+                    <option value="YlOrRd" ${st.cmap === "YlOrRd" ? "selected" : ""}>暖红</option>
+                    <option value="RdYlGn" ${st.cmap === "RdYlGn" ? "selected" : ""}>生态绿</option>
+                    <option value="viridis" ${st.cmap === "viridis" ? "selected" : ""}>翠紫</option>
+                    <option value="tab10" ${st.cmap === "tab10" ? "selected" : ""}>分类</option>
+                  </select>`
+                : ""
+            }
           </div>
         </div>`;
     })
@@ -847,6 +864,15 @@ function renderActiveLayers() {
       cur.alpha = Number(el.value);
       state.layerStyles.set(p, cur);
       renderActiveLayers();
+      syncMapLayers();
+    });
+  });
+  box.querySelectorAll(".act-cmap").forEach((el) => {
+    el.addEventListener("change", () => {
+      const p = el.getAttribute("data-path");
+      const cur = state.layerStyles.get(p) || {};
+      cur.cmap = el.value;
+      state.layerStyles.set(p, cur);
       syncMapLayers();
     });
   });
@@ -1094,7 +1120,7 @@ async function renderPublicationMap() {
     .map((p, idx) => {
       const meta = getLayerMeta(p);
       const st = getSmartLayerStyle(p, meta?.geom_type || "", idx);
-      return { path: p, label: st.label || "", color: st.color || "", alpha: st.alpha, label_field: st.label_field || "", visible: true };
+      return { path: p, label: st.label || "", color: st.color || "", cmap: st.cmap || "", alpha: st.alpha, label_field: st.label_field || "", visible: true };
     });
   if (!layers.length) {
     setStatus("请先在左侧「工作与出图图层」中加入至少一个图层");
