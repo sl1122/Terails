@@ -424,9 +424,35 @@ def recipe_data_audit(folder: str) -> dict[str, Any]:
     return {**payload, "output": str(out_json)}
 
 
+def sanitize_output_stem(raw_name: str, fallback: str = "空间分析专题图", max_len: int = 36) -> str:
+    """将任意标题/工程名清洗为自然、无机械前缀的中文/英文合法文件名词干。"""
+    text = str(raw_name or "").strip()
+    text = re.sub(r"^(?:Terails[_\-\s]*)+", "", text, flags=re.IGNORECASE).strip()
+    text = re.sub(r"[\\/:*?\"<>|\r\n\t]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip(" ._—–-()")
+    if not text or text.lower() in {"project", "publication", "scientific"}:
+        text = fallback
+    return text[:max_len].strip(" ._—–-") or fallback
+
+
+def unique_output_path(out_dir: Path, stem: str, suffix: str) -> Path:
+    """优先使用干净语义文件名 `{stem}{suffix}`；仅同名冲突时轻量递增 `(2)`、`(3)`。"""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ext = suffix if suffix.startswith(".") else f".{suffix}"
+    clean = sanitize_output_stem(stem)
+    cand = out_dir / f"{clean}{ext}"
+    if not cand.exists():
+        return cand
+    for idx in range(2, 500):
+        cand = out_dir / f"{clean} ({idx}){ext}"
+        if not cand.exists():
+            return cand
+    return out_dir / f"{clean}_{datetime.now().strftime('%H%M%S')}{ext}"
+
+
 def build_real_aprx_project(
     layer_paths: list[str],
-    project_name: str = "Terails_Project",
+    project_name: str = "空间分析工程",
     width_mm: float = 175.0,
     height_mm: float = 125.0,
 ) -> dict[str, Any]:
@@ -438,7 +464,8 @@ def build_real_aprx_project(
     arcpy_py = detect_toolchain(fast=True)["binaries"].get("arcgis_python")
     out_dir = Path(load_config().output_root) / "aprx"
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_aprx = out_dir / f"{project_name}_{datetime.now().strftime('%H%M%S')}.aprx"
+    stem = sanitize_output_stem(project_name, fallback="空间分析工程")
+    out_aprx = unique_output_path(out_dir, stem, ".aprx")
 
     if not arcpy_py:
         return {

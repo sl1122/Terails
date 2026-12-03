@@ -358,3 +358,48 @@ def test_plan_markdown_archive_and_standard_workspace(tmp_path: Path) -> None:
     assert r_del.status_code == 200
     assert not md_path.exists()
 
+
+def test_human_friendly_output_naming(tmp_path: Path) -> None:
+    """验证产物文件自然中文语义命名：去除机械前缀/非法字符，仅同名冲突时轻量递增 (2)。"""
+    from terails.core.recipes import sanitize_output_stem, unique_output_path
+
+    assert sanitize_output_stem("Terails_Exp10_Walkability") == "Exp10_Walkability"
+    assert sanitize_output_stem("Terails_Publication") == "空间分析专题图"
+    assert sanitize_output_stem("武汉汉阳：社区可步性/分布图") == "武汉汉阳：社区可步性 分布图"
+
+    p1 = unique_output_path(tmp_path, "武汉汉阳社区生活圈可步性测度", ".aprx")
+    assert p1.name == "武汉汉阳社区生活圈可步性测度.aprx"
+    p1.write_text("ok", encoding="utf-8")
+    p2 = unique_output_path(tmp_path, "武汉汉阳社区生活圈可步性测度", ".aprx")
+    assert p2.name == "武汉汉阳社区生活圈可步性测度 (2).aprx"
+
+
+def test_scientific_map_styles_and_fast_preview(tmp_path: Path) -> None:
+    """验证科研期刊风格、经纬网模式、多摆位要素与极速实时预览接口。"""
+    csv_f = tmp_path / "pts.csv"
+    csv_f.write_text("name,lon,lat,N_score\nA,114.21,30.55,12.5\nB,114.24,30.57,48.2\nC,114.26,30.56,85.4\n", encoding="utf-8")
+    c = TestClient(app)
+    r = c.post(
+        "/api/map/render",
+        json={
+            "title": "武汉汉阳科研风格实测",
+            "journal_style": "geog_acta",
+            "graticule_mode": "lonlat_grid",
+            "graticule_density": 4,
+            "legend_loc": "inside_br",
+            "north_style": "classic_swallow",
+            "north_loc": "tr",
+            "scale_style": "alternating",
+            "scale_loc": "bl",
+            "fast_preview": True,
+            "layers": [{"path": str(csv_f), "label": "采样点", "visible": True}],
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["fast_preview"] is True
+    assert Path(body["preview_png"]).exists()
+
+
+

@@ -2022,7 +2022,18 @@ async function submitDeliveryDecision() {
   }
 }
 
-async function renderPublicationMap(alsoBuildAprx = false) {
+let _liveCartoTimer = null;
+
+function scheduleLiveCartoPreview() {
+  if (!$("chkLiveCarto")?.checked) return;
+  if (!state.activeOrder.some((p) => !state.hiddenPaths.has(p))) return;
+  clearTimeout(_liveCartoTimer);
+  _liveCartoTimer = setTimeout(() => {
+    renderPublicationMap(false, true);
+  }, 320);
+}
+
+async function renderPublicationMap(alsoBuildAprx = false, fastPreview = false) {
   const layers = state.activeOrder
     .filter((p) => !state.hiddenPaths.has(p))
     .map((p, idx) => {
@@ -2031,7 +2042,7 @@ async function renderPublicationMap(alsoBuildAprx = false) {
       return { path: p, label: st.label || "", color: st.color || "", cmap: st.cmap || "", alpha: st.alpha, label_field: st.label_field || "", visible: true };
     });
   if (!layers.length) {
-    setStatus("请先在左侧「工作图层」中加入至少一个图层");
+    if (!fastPreview) setStatus("请先在左侧「工作图层」中加入至少一个图层");
     return;
   }
   switchTopTab("publication");
@@ -2041,29 +2052,56 @@ async function renderPublicationMap(alsoBuildAprx = false) {
     ? []
     : Array.from(document.querySelectorAll("#pubPanelAssignBox .panel-sel")).map((s) => s.value).filter(Boolean);
 
-  setStatus(`正在生成 600 DPI 科研出版图（${layoutMode}）...`);
+  setStatus(fastPreview ? "正在实时刷新科研排版预览..." : `正在生成 600 DPI 科研出版图（${layoutMode}）...`);
   try {
     const res = await api("/api/map/render", {
       method: "POST",
       body: JSON.stringify({
         title: titleVal,
-        subtitle: $("mapSubtitle").value.trim(),
-        preset_id: $("mapPreset").value || "nature_double",
-        palette_id: $("mapPalette").value || "eco_atlas",
+        subtitle: $("mapSubtitle")?.value?.trim() || "",
+        preset_id: $("mapPreset")?.value || "nature_double",
+        palette_id: $("mapPalette")?.value || "eco_atlas",
         layout_mode: layoutMode,
         panel_paths: panelPaths,
         layers,
-        show_graticule: $("optGraticule").checked,
-        show_north_arrow: $("optNorth").checked,
-        show_scalebar: $("optScale").checked,
-        show_legend: $("optLegend").checked,
-        export_dpi: Number($("mapDpi").value) || 600,
+        show_graticule: Boolean($("optGraticule")?.checked),
+        show_north_arrow: Boolean($("optNorth")?.checked),
+        show_scalebar: Boolean($("optScale")?.checked),
+        show_legend: Boolean($("optLegend")?.checked),
+        export_dpi: Number($("mapDpi")?.value) || 600,
+        journal_style: $("mapJournalStyle")?.value || "nature_minimal",
+        graticule_mode: $("mapGraticuleMode")?.value || "lonlat_ticks",
+        graticule_density: Number($("mapGraticuleDensity")?.value) || 4,
+        legend_loc: $("mapLegendLoc")?.value || "inside_br",
+        north_style: $("mapNorthStyle")?.value || "classic_swallow",
+        north_loc: $("mapNorthLoc")?.value || "tr",
+        scale_style: $("mapScaleStyle")?.value || "alternating",
+        scale_loc: $("mapScaleLoc")?.value || "bl",
+        fast_preview: Boolean(fastPreview),
       }),
     });
+    const previewUrl = `${res.preview_url}?t=${Date.now()}`;
+    if (fastPreview) {
+      const img = $("pubMapImg");
+      if (img) {
+        img.src = previewUrl;
+        img.hidden = false;
+      }
+      if ($("pubEmpty")) $("pubEmpty").hidden = true;
+      if ($("pubBarTitle")) $("pubBarTitle").textContent = `${titleVal} · 实时预览（满意后点「出 600DPI」保存终稿）`;
+      if ($("btnZoomPub")) $("btnZoomPub").hidden = false;
+      if (state.activePubIdx >= 0 && state.pubGallery[state.activePubIdx]) {
+        state.pubGallery[state.activePubIdx].previewUrl = previewUrl;
+        state.pubGallery[state.activePubIdx].pngPath = res.preview_png || state.pubGallery[state.activePubIdx].pngPath;
+      }
+      setStatus("✓ 实时预览已刷新");
+      return;
+    }
+
     pushPubGalleryItem({
       title: titleVal,
       layoutMode: res.layout_mode || layoutMode,
-      previewUrl: `${res.preview_url}?t=${Date.now()}`,
+      previewUrl,
       pngPath: res.preview_png || "",
       pdf: res.publication_pdf || "",
     });
@@ -2071,9 +2109,11 @@ async function renderPublicationMap(alsoBuildAprx = false) {
 
     if (alsoBuildAprx && $("chkGenAprx")?.checked) {
       setStatus("出版图已就绪，正在同步生成原生 .aprx 工程...");
+      const wsName = (state.workspace?.root || "").split(/[\\/]/).filter(Boolean).pop() || "";
+      const projName = titleVal && titleVal !== "研究区空间分布专题图" ? titleVal : (wsName || titleVal || "空间分析工程");
       const aprxRes = await api("/api/aprx/build", {
         method: "POST",
-        body: JSON.stringify({ layer_paths: layers.map((l) => l.path), project_name: "Terails_Publication" }),
+        body: JSON.stringify({ layer_paths: layers.map((l) => l.path), project_name: projName }),
       });
       if (aprxRes.ok && $("decisionStatus")) {
         $("decisionStatus").textContent = `✓ 已完成出图并生成原生 .aprx：\n${aprxRes.aprx_path}`;
@@ -2366,9 +2406,12 @@ document.addEventListener("DOMContentLoaded", () => {
     setStatus("正在调用本机 ArcPy 生成原生 .aprx 工程...");
     $("pubOutputPaths").textContent = "正在调用本机 ArcGIS Pro 生成 .aprx，请稍候...";
     try {
+      const titleVal = $("mapTitle")?.value?.trim() || "";
+      const wsName = (state.workspace?.root || "").split(/[\\/]/).filter(Boolean).pop() || "";
+      const projName = titleVal && titleVal !== "研究区空间分布专题图" ? titleVal : (wsName || titleVal || "空间分析工程");
       const res = await api("/api/aprx/build", {
         method: "POST",
-        body: JSON.stringify({ layer_paths: layers, project_name: "Terails_Scientific" }),
+        body: JSON.stringify({ layer_paths: layers, project_name: projName }),
       });
       if (res.ok) {
         state.lastPubPdf = res.aprx_path;
@@ -2561,6 +2604,10 @@ document.addEventListener("DOMContentLoaded", () => {
   $("btnGoPub").addEventListener("click", () => renderPublicationMap(false));
   $("btnRenderPub").addEventListener("click", () => renderPublicationMap(false));
   $("btnPubQuickRender")?.addEventListener("click", () => renderPublicationMap(true));
+  document.querySelectorAll(".carto-live").forEach((el) => {
+    const evType = el.tagName === "INPUT" && el.type === "text" ? "input" : "change";
+    el.addEventListener(evType, scheduleLiveCartoPreview);
+  });
   $("btnSubmitDecision")?.addEventListener("click", submitDeliveryDecision);
   $("btnOpenPubDir").addEventListener("click", () => {
     if (state.lastPubPdf) api("/api/system/open-folder", { method: "POST", body: JSON.stringify({ path: state.lastPubPdf }) });

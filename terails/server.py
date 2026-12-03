@@ -137,7 +137,16 @@ class RenderMapRequest(BaseModel):
     show_north_arrow: bool = True
     show_scalebar: bool = True
     show_legend: bool = True
-    export_dpi: int = Field(default=600, ge=150, le=600)
+    export_dpi: int = Field(default=600, ge=120, le=600)
+    journal_style: str = "nature_minimal"
+    graticule_mode: str = "lonlat_ticks"
+    graticule_density: int = Field(default=4, ge=2, le=8)
+    legend_loc: str = "inside_br"
+    north_style: str = "classic_swallow"
+    north_loc: str = "tr"
+    scale_style: str = "alternating"
+    scale_loc: str = "bl"
+    fast_preview: bool = False
 
 
 class DecisionRequestPayload(BaseModel):
@@ -444,9 +453,20 @@ async def api_render_map(req: RenderMapRequest) -> dict[str, Any]:
             show_scalebar=req.show_scalebar,
             show_legend=req.show_legend,
             export_dpi=req.export_dpi,
+            journal_style=req.journal_style,
+            graticule_mode=req.graticule_mode,
+            graticule_density=req.graticule_density,
+            legend_loc=req.legend_loc,
+            north_style=req.north_style,
+            north_loc=req.north_loc,
+            scale_style=req.scale_style,
+            scale_loc=req.scale_loc,
+            fast_preview=req.fast_preview,
         )
+        from urllib.parse import quote
+
         res = await asyncio.to_thread(render_real_map, spec)
-        res["preview_url"] = f"/api/map/preview/{Path(res['preview_png']).name}"
+        res["preview_url"] = f"/api/map/preview/{quote(Path(res['preview_png']).name)}"
         return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

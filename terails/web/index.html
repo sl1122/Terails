@@ -132,17 +132,102 @@
           </div>
         </div>
 
-        <!-- 3. 版面与制图要素精调（专注版面规格、色板与地图整饰要素） -->
+        <!-- 3. 版面与制图要素精调（专注科研期刊风格、经纬网与要素实时调节） -->
         <div id="paneCarto" class="pane" hidden>
           <div class="pane-head">
             <span>版面与要素</span>
-            <button id="btnRenderPub" class="btn-primary-xs">重渲预览</button>
+            <div class="row-gap">
+              <label class="mono-dim" style="display:flex;align-items:center;gap:4px;font-size:11px;cursor:pointer;" title="修改下方任意样式/经纬网/要素摆位时自动秒级重渲预览">
+                <input id="chkLiveCarto" type="checkbox" checked /> 实时预览
+              </label>
+              <button id="btnRenderPub" class="btn-primary-xs">出 600DPI</button>
+            </div>
           </div>
           <div class="scroll-stack">
-            <label class="fld">主标题<input id="mapTitle" type="text" value="研究区空间分布专题图" /></label>
-            <label class="fld">副标题<input id="mapSubtitle" type="text" placeholder="可选：英文图注或 EPSG 说明" /></label>
-            <label class="fld">期刊版面尺寸<select id="mapPreset"></select></label>
-            <label class="fld">学术色板<select id="mapPalette"></select></label>
+            <label class="fld">主标题<input id="mapTitle" class="carto-live" type="text" value="研究区空间分布专题图" /></label>
+            <label class="fld">副标题<input id="mapSubtitle" class="carto-live" type="text" placeholder="可选：英文图注或 EPSG 说明" /></label>
+            <label class="fld">
+              科研期刊风格
+              <select id="mapJournalStyle" class="carto-live">
+                <option value="nature_minimal" selected>Nature / Science 极简科研</option>
+                <option value="geog_acta">《地理学报》经典双线图框</option>
+                <option value="elsevier_modern">Elsevier 现代浅灰科研</option>
+              </select>
+            </label>
+            <label class="fld">期刊版面尺寸<select id="mapPreset" class="carto-live"></select></label>
+            <label class="fld">学术色板<select id="mapPalette" class="carto-live"></select></label>
+
+            <div class="row-gap">
+              <label class="fld" style="flex:1.4;">
+                经纬网 / 坐标
+                <select id="mapGraticuleMode" class="carto-live">
+                  <option value="lonlat_ticks" selected>经纬度外刻度 (极简)</option>
+                  <option value="lonlat_grid">经纬网虚线 + 度分</option>
+                  <option value="proj_grid">投影米网格</option>
+                  <option value="none">关闭坐标网</option>
+                </select>
+              </label>
+              <label class="fld" style="flex:1;">
+                网格密度
+                <select id="mapGraticuleDensity" class="carto-live">
+                  <option value="3">稀疏 (3)</option>
+                  <option value="4" selected>标准 (4)</option>
+                  <option value="6">精细 (6)</option>
+                </select>
+              </label>
+            </div>
+
+            <label class="fld">
+              图例摆位
+              <select id="mapLegendLoc" class="carto-live">
+                <option value="inside_br" selected>图内右下 (Nature 推荐)</option>
+                <option value="inside_bl">图内左下</option>
+                <option value="inside_tr">图内右上</option>
+                <option value="outside_right">图外右侧 (防裁切)</option>
+                <option value="outside_bottom">图外底部横排</option>
+              </select>
+            </label>
+
+            <div class="row-gap">
+              <label class="fld" style="flex:1.3;">
+                指北针样式
+                <select id="mapNorthStyle" class="carto-live">
+                  <option value="classic_swallow" selected>双色燕尾针</option>
+                  <option value="minimal_arrow">极简细箭头</option>
+                  <option value="compass_star">四向指南星</option>
+                </select>
+              </label>
+              <label class="fld" style="flex:1;">
+                位置
+                <select id="mapNorthLoc" class="carto-live">
+                  <option value="tr" selected>右上</option>
+                  <option value="tl">左上</option>
+                  <option value="br">右下</option>
+                  <option value="bl">左下</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="row-gap">
+              <label class="fld" style="flex:1.3;">
+                比例尺形式
+                <select id="mapScaleStyle" class="carto-live">
+                  <option value="alternating" selected>黑白交替杆</option>
+                  <option value="line_ticks">极简刻度线</option>
+                  <option value="dual_bar">双色学术杆</option>
+                </select>
+              </label>
+              <label class="fld" style="flex:1;">
+                位置
+                <select id="mapScaleLoc" class="carto-live">
+                  <option value="bl" selected>左下</option>
+                  <option value="br">右下</option>
+                  <option value="tl">左上</option>
+                  <option value="tr">右上</option>
+                </select>
+              </label>
+            </div>
+
             <label class="fld">
               导出分辨率
               <select id="mapDpi">
@@ -151,19 +236,16 @@
               </select>
             </label>
             <div class="chk-grid">
-              <label><input id="optGraticule" type="checkbox" checked /> 坐标网</label>
-              <label><input id="optNorth" type="checkbox" checked /> 指北针</label>
-              <label><input id="optScale" type="checkbox" checked /> 比例尺</label>
-              <label><input id="optLegend" type="checkbox" checked /> 图例</label>
-            </div>
-            <div class="mono-dim" style="font-size:11px;line-height:1.5;">
-              此处参数实时作用于「出版布局」渲染；原生 .aprx 工程与补充需求统一在出版布局右侧交付栏中确认。
+              <label><input id="optGraticule" class="carto-live" type="checkbox" checked /> 坐标网</label>
+              <label><input id="optNorth" class="carto-live" type="checkbox" checked /> 指北针</label>
+              <label><input id="optScale" class="carto-live" type="checkbox" checked /> 比例尺</label>
+              <label><input id="optLegend" class="carto-live" type="checkbox" checked /> 图例</label>
             </div>
             <div class="row-gap">
               <button id="btnBuildAprx" class="btn-outline-xs" style="flex:1">单独生成 .aprx</button>
               <button id="btnOpenPubDir" class="btn-outline-xs" hidden>打开输出目录</button>
             </div>
-            <div id="pubOutputPaths" class="mono-log">就绪：点击出版图可全屏缩放预览，或在顶部直接打开高清 PNG / 600 DPI PDF。</div>
+            <div id="pubOutputPaths" class="mono-log">开启「实时预览」后，调整经纬网、图例、指北针与风格将自动刷新成图。</div>
           </div>
         </div>
 

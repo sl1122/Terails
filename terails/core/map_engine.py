@@ -134,6 +134,15 @@ class MapRenderSpec:
     show_scalebar: bool = True
     show_legend: bool = True
     export_dpi: int = 300
+    journal_style: str = "nature_minimal"   # nature_minimal | geog_acta | elsevier_modern
+    graticule_mode: str = "lonlat_ticks"    # lonlat_ticks | lonlat_grid | proj_grid | none
+    graticule_density: int = 4              # 3 | 4 | 6
+    legend_loc: str = "inside_br"           # inside_br | inside_bl | inside_tr | outside_right | outside_bottom
+    north_style: str = "classic_swallow"    # classic_swallow | minimal_arrow | compass_star
+    north_loc: str = "tr"                   # tr | tl | br | bl
+    scale_style: str = "alternating"        # alternating | line_ticks | dual_bar
+    scale_loc: str = "bl"                   # bl | br | tl | tr
+    fast_preview: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -142,10 +151,54 @@ class MapRenderSpec:
         }
 
 
+JOURNAL_STYLES: dict[str, dict[str, Any]] = {
+    "nature_minimal": {
+        "id": "nature_minimal",
+        "name": "Nature / Science 极简科研",
+        "bg": "#FFFFFF",
+        "ink": "#111827",
+        "muted": "#4B5563",
+        "grid": "#94A3B8",
+        "spine_lw": 0.85,
+        "double_frame": False,
+        "fonts": ["Microsoft YaHei", "Arial", "DejaVu Sans"],
+        "legend_bg": "#FFFFFF",
+        "legend_edge": "#D1D5DB",
+    },
+    "geog_acta": {
+        "id": "geog_acta",
+        "name": "《地理学报》经典双线图框",
+        "bg": "#FFFFFF",
+        "ink": "#0F172A",
+        "muted": "#334155",
+        "grid": "#64748B",
+        "spine_lw": 0.95,
+        "double_frame": True,
+        "fonts": ["SimSun", "NSimSun", "Microsoft YaHei", "DejaVu Sans"],
+        "legend_bg": "#FFFFFF",
+        "legend_edge": "#334155",
+    },
+    "elsevier_modern": {
+        "id": "elsevier_modern",
+        "name": "Elsevier 现代浅灰科研",
+        "bg": "#FAF9F6",
+        "ink": "#1E293B",
+        "muted": "#475569",
+        "grid": "#94A3B8",
+        "spine_lw": 0.80,
+        "double_frame": False,
+        "fonts": ["Microsoft YaHei", "Arial", "DejaVu Sans"],
+        "legend_bg": "#FAF9F6",
+        "legend_edge": "#CBD5E1",
+    },
+}
+
+
 def get_map_catalog() -> dict[str, Any]:
     return {
         "presets": list(JOURNAL_PRESETS.values()),
         "palettes": list(PALETTES.values()),
+        "journal_styles": list(JOURNAL_STYLES.values()),
     }
 
 
@@ -302,10 +355,259 @@ def _read_raster_for_map(tif_path: Path, bins: dict[str, Any]) -> tuple[Any, lis
         return None
 
 
+def _build_lonlat_transformer(layer_paths: list[str]) -> Any:
+    """从首个有效图层的 .prj 或栅格 CRS 构建到 WGS84 经纬度的坐标转换器（毫秒级精准反算）。"""
+    try:
+        from pyproj import CRS, Transformer
+    except Exception:
+        return None
+    for raw in layer_paths:
+        src_path, _ = split_layer_spec(raw)
+        if not src_path.exists():
+            continue
+        prj = src_path.with_suffix(".prj")
+        if prj.exists():
+            try:
+                crs = CRS.from_wkt(prj.read_text(encoding="utf-8", errors="ignore"))
+                if not crs.is_geographic:
+                    return Transformer.from_crs(crs, CRS.from_epsg(4326), always_xy=True)
+                return "GEOGRAPHIC"
+            except Exception:
+                continue
+        if src_path.suffix.lower() in {".tif", ".tiff", ".img"}:
+            try:
+                import rasterio
+
+                with rasterio.open(src_path) as ds:
+                    if ds.crs and not ds.crs.is_geographic:
+                        return Transformer.from_crs(ds.crs, CRS.from_epsg(4326), always_xy=True)
+                    if ds.crs and ds.crs.is_geographic:
+                        return "GEOGRAPHIC"
+            except Exception:
+                continue
+    return None
+
+
+def _format_dm(val_deg: float, is_lon: bool) -> str:
+    """按《地理学报》与 Nature 规范格式化为度分（不精确到秒）：如 114°12′E / 30°32′N。"""
+    hemi = ("E" if val_deg >= 0 else "W") if is_lon else ("N" if val_deg >= 0 else "S")
+    av = abs(float(val_deg))
+    deg = int(av)
+    mins = int(round((av - deg) * 60.0))
+    if mins == 60:
+        deg += 1
+        mins = 0
+    return f"{deg}°{mins:02d}′{hemi}"
+
+
+def _draw_north_arrow(ax: Any, style: str, loc: str, label_pt: float, ink: str) -> None:
+    """绘制 3 种科研矢量指北针（经典双色燕尾针 / Nature 极简细箭头 / 指南针四向星），支持四角摆位。"""
+    from matplotlib.patches import Polygon as MplPoly
+
+    pos_map = {
+        "tr": (0.935, 0.90),
+        "tl": (0.065, 0.90),
+        "br": (0.935, 0.13),
+        "bl": (0.065, 0.13),
+    }
+    cx, cy = pos_map.get(loc, (0.935, 0.90))
+    tr = ax.transAxes
+    s = 0.042
+
+    if style == "minimal_arrow":
+        ax.annotate(
+            "",
+            xy=(cx, cy + s * 1.15),
+            xytext=(cx, cy - s * 1.15),
+            xycoords="axes fraction",
+            arrowprops=dict(arrowstyle="-|>", color=ink, lw=1.05, mutation_scale=10),
+            zorder=24,
+        )
+        ax.text(cx, cy + s * 1.48, "N", transform=tr, ha="center", va="center", fontsize=label_pt + 1.0, fontweight="bold", color=ink, zorder=25)
+    elif style == "compass_star":
+        # 四向星（北向实心深色，其余细线）
+        r_big, r_mid = s * 1.05, s * 0.28
+        pts_n = [(cx, cy + r_big), (cx - r_mid, cy), (cx, cy)]
+        pts_nr = [(cx, cy + r_big), (cx + r_mid, cy), (cx, cy)]
+        pts_s = [(cx, cy - r_big * 0.85), (cx + r_mid, cy), (cx - r_mid, cy)]
+        pts_e = [(cx + r_big * 0.85, cy), (cx, cy + r_mid), (cx, cy - r_mid)]
+        pts_w = [(cx - r_big * 0.85, cy), (cx, cy + r_mid), (cx, cy - r_mid)]
+        ax.add_patch(MplPoly(pts_n, closed=True, facecolor=ink, edgecolor=ink, lw=0.6, transform=tr, zorder=24))
+        ax.add_patch(MplPoly(pts_nr, closed=True, facecolor="#FFFFFF", edgecolor=ink, lw=0.6, transform=tr, zorder=24))
+        for poly in (pts_s, pts_e, pts_w):
+            ax.add_patch(MplPoly(poly, closed=True, facecolor="#FFFFFF", edgecolor=ink, lw=0.55, transform=tr, zorder=23))
+        ax.text(cx, cy + r_big + 0.028, "N", transform=tr, ha="center", va="center", fontsize=label_pt + 0.8, fontweight="bold", color=ink, zorder=25)
+    else:
+        # classic_swallow：学术出版最常用的左右黑白双色燕尾指北针
+        top = (cx, cy + s * 1.2)
+        bot = (cx, cy - s * 0.45)
+        left = (cx - s * 0.55, cy - s * 1.05)
+        right = (cx + s * 0.55, cy - s * 1.05)
+        ax.add_patch(MplPoly([top, left, bot], closed=True, facecolor=ink, edgecolor=ink, lw=0.7, transform=tr, zorder=24))
+        ax.add_patch(MplPoly([top, right, bot], closed=True, facecolor="#FFFFFF", edgecolor=ink, lw=0.7, transform=tr, zorder=24))
+        ax.text(cx, cy + s * 1.55, "N", transform=tr, ha="center", va="center", fontsize=label_pt + 1.0, fontweight="bold", color=ink, zorder=25)
+
+
+def _draw_scalebar(
+    ax: Any,
+    xmin: float,
+    xmax: float,
+    ymin: float,
+    ymax: float,
+    style: str,
+    loc: str,
+    label_pt: float,
+    bg_color: str,
+    ink: str,
+) -> None:
+    """绘制 3 种科研比例尺（黑白交替分节 / 细线刻度尺 / 双色学术杆），单位严格小写 km/m。"""
+    from matplotlib.patches import FancyBboxPatch, Rectangle
+
+    span_x = xmax - xmin
+    span_y = ymax - ymin
+    total_len, mid_lbl, unit_label = _nice_scale_length(span_x)
+    half = total_len / 2.0
+    qtr = total_len / 4.0
+
+    margin_x = span_x * 0.045
+    margin_y = span_y * 0.055
+    bx = (xmin + margin_x) if loc in {"bl", "tl"} else (xmax - margin_x - total_len)
+    by = (ymin + margin_y) if loc in {"bl", "br"} else (ymax - margin_y - span_y * 0.035)
+    bar_h = span_y * 0.014
+
+    pad_x = total_len * 0.14
+    pad_y = span_y * 0.018
+    sb_bg = FancyBboxPatch(
+        (bx - pad_x * 0.55, by - pad_y * 0.85),
+        total_len + pad_x * 1.35,
+        bar_h + pad_y * 3.1,
+        boxstyle="round,pad=0.01,rounding_size=0.005",
+        facecolor=bg_color,
+        edgecolor="#CBD5E1",
+        linewidth=0.45,
+        alpha=0.86,
+        zorder=19,
+    )
+    ax.add_patch(sb_bg)
+
+    if style == "line_ticks":
+        ax.plot([bx, bx + total_len], [by, by], color=ink, lw=1.1, zorder=21)
+        for off, txt in [(0.0, "0"), (half, mid_lbl), (total_len, unit_label)]:
+            ax.plot([bx + off, bx + off], [by, by + bar_h * 0.95], color=ink, lw=0.85, zorder=21)
+            ax.text(bx + off, by + bar_h * 1.35, txt, ha="center", va="bottom", fontsize=label_pt - 0.2, color=ink, zorder=22)
+    elif style == "dual_bar":
+        ax.add_patch(Rectangle((bx, by), half, bar_h, facecolor=ink, edgecolor=ink, lw=0.6, zorder=21))
+        ax.add_patch(Rectangle((bx + half, by), half, bar_h, facecolor="#94A3B8", edgecolor=ink, lw=0.6, zorder=21))
+        for off, txt in [(0.0, "0"), (half, mid_lbl), (total_len, unit_label)]:
+            ax.text(bx + off, by + bar_h * 1.35, txt, ha="center", va="bottom", fontsize=label_pt - 0.2, color=ink, zorder=22)
+    else:
+        # alternating：顶刊经典四段黑白交替分节杆
+        for i in range(4):
+            fc = ink if i % 2 == 0 else "#FFFFFF"
+            ax.add_patch(Rectangle((bx + i * qtr, by), qtr, bar_h, facecolor=fc, edgecolor=ink, lw=0.65, zorder=21))
+        for off, txt in [(0.0, "0"), (half, mid_lbl), (total_len, unit_label)]:
+            ax.text(bx + off, by + bar_h * 1.35, txt, ha="center", va="bottom", fontsize=label_pt - 0.2, color=ink, zorder=22)
+
+
+def _apply_journal_frame_and_graticule(
+    ax: Any,
+    spec: MapRenderSpec,
+    preset: dict[str, Any],
+    theme: dict[str, Any],
+    transformer: Any,
+    is_deg: bool,
+) -> None:
+    """应用期刊边框（含《地理学报》经典双线外框）与经纬网/投影网格实时密度与模式。"""
+    from matplotlib.patches import Rectangle
+    from matplotlib.ticker import MaxNLocator
+
+    mode = spec.graticule_mode if spec.show_graticule else "none"
+    density = max(2, min(8, int(spec.graticule_density or 4)))
+    xmin, xmax = ax.get_xlim()
+    ymin, ymax = ax.get_ylim()
+    mid_x = (xmin + xmax) / 2.0
+    mid_y = (ymin + ymax) / 2.0
+
+    for sp in ax.spines.values():
+        sp.set_linewidth(theme["spine_lw"])
+        sp.set_color(theme["ink"])
+
+    if theme.get("double_frame"):
+        # 《地理学报》经典内外双线学术图框
+        outer = Rectangle(
+            (-0.012, -0.016),
+            1.024,
+            1.032,
+            transform=ax.transAxes,
+            fill=False,
+            edgecolor=theme["ink"],
+            linewidth=1.35,
+            clip_on=False,
+            zorder=30,
+        )
+        ax.add_patch(outer)
+
+    if mode == "none":
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.grid(False)
+        return
+
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=density, prune="both"))
+    ax.yaxis.set_major_locator(MaxNLocator(nbins=density, prune="both"))
+
+    use_lonlat = mode in {"lonlat_ticks", "lonlat_grid"} and (is_deg or transformer is not None)
+    if use_lonlat:
+        if is_deg or transformer == "GEOGRAPHIC":
+            ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: _format_dm(v, True)))
+            ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: _format_dm(v, False)))
+        else:
+            def _fmt_x(v: float, _: Any) -> str:
+                try:
+                    lon, _ = transformer.transform(v, mid_y)
+                    return _format_dm(lon, True)
+                except Exception:
+                    return f"{int(round(v))}"
+
+            def _fmt_y(v: float, _: Any) -> str:
+                try:
+                    _, lat = transformer.transform(mid_x, v)
+                    return _format_dm(lat, False)
+                except Exception:
+                    return f"{int(round(v))}"
+
+            ax.xaxis.set_major_formatter(FuncFormatter(_fmt_x))
+            ax.yaxis.set_major_formatter(FuncFormatter(_fmt_y))
+    else:
+        fmt = (lambda v, _: f"{v:.2f}°") if is_deg else (lambda v, _: f"{int(round(v))}")
+        ax.xaxis.set_major_formatter(FuncFormatter(fmt))
+        ax.yaxis.set_major_formatter(FuncFormatter(fmt))
+
+    show_grid_lines = mode in {"lonlat_grid", "proj_grid"}
+    if show_grid_lines:
+        ax.grid(True, linestyle="--", linewidth=0.35, color=theme["grid"], alpha=0.45)
+    else:
+        ax.grid(False)
+
+    ax.tick_params(
+        direction="out",
+        top=True,
+        right=True,
+        labeltop=False,
+        labelright=False,
+        labelsize=max(5.5, preset["label_pt"] - 0.3),
+        length=3.0,
+        width=0.6,
+        colors=theme["ink"],
+        pad=3.0 if not theme.get("double_frame") else 5.5,
+    )
+
+
 def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict[str, Any]:
     """
     真实多图层科研出图渲染引擎：
-    支持同时叠加真实本地 .shp / .geojson / .gpkg 以及含 X/Y 坐标列的 .csv / .xlsx 点位表。
+    支持 Nature / 《地理学报》 / Elsevier 科研样式、经纬网实时密度调整、
+    多样式指北针/比例尺/图例摆位与快速预览模式。
     """
     cfg = load_config()
     out_dir = output_dir or (Path(cfg.output_root) / "maps")
@@ -313,6 +615,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
 
     preset = JOURNAL_PRESETS.get(spec.preset_id, JOURNAL_PRESETS["nature_double"])
     pal = PALETTES.get(spec.palette_id, PALETTES["eco_atlas"])
+    theme = JOURNAL_STYLES.get(spec.journal_style, JOURNAL_STYLES["nature_minimal"])
     bins = detect_toolchain(fast=True)["binaries"]
     ogr2ogr = bins.get("ogr2ogr")
 
@@ -320,14 +623,19 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     if not visible_layers:
         raise ValueError("请先在左侧资源树中勾选至少一个真实矢量或点位图层。")
 
-    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
+    plt.rcParams["font.sans-serif"] = theme["fonts"]
     plt.rcParams["axes.unicode_minus"] = False
 
     w_in = preset["width_mm"] / 25.4
     h_in = preset["height_mm"] / 25.4
-    fig = plt.figure(figsize=(w_in, h_in), dpi=220, facecolor="#FFFFFF")
-    ax_w = 0.63 if spec.show_legend else 0.84
-    ax = fig.add_axes([0.10, 0.12, ax_w, 0.75])
+    fig = plt.figure(figsize=(w_in, h_in), dpi=140 if spec.fast_preview else 220, facecolor="#FFFFFF")
+    if spec.show_legend and spec.legend_loc == "outside_right":
+        ax = fig.add_axes([0.10, 0.12, 0.62, 0.74])
+    elif spec.show_legend and spec.legend_loc == "outside_bottom":
+        ax = fig.add_axes([0.10, 0.21, 0.84, 0.65])
+    else:
+        ax = fig.add_axes([0.10, 0.11, 0.85, 0.76])
+    ax.set_facecolor(theme["bg"])
     ax.set_facecolor("#FAF9F5")
 
     legend_handles: list[Any] = []
@@ -527,10 +835,11 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                 )
             mfig.subplots_adjust(left=0.06, right=0.97, bottom=0.09 if spec.author_info.strip() else 0.07, top=0.86, wspace=0.22, hspace=0.28)
 
-            import time as _time
-            ts = _time.strftime("%H%M%S")
-            out_png = out_dir / f"terails_map_{spec.layout_mode}_{ts}.png"
-            out_pdf = out_dir / f"terails_publication_{spec.layout_mode}_{spec.export_dpi}dpi_{ts}.pdf"
+            from .recipes import sanitize_output_stem, unique_output_path
+
+            base_stem = sanitize_output_stem(spec.title, fallback="科研组图")
+            out_png = unique_output_path(out_dir, f"{base_stem}_{spec.layout_mode}", ".png")
+            out_pdf = unique_output_path(out_dir, f"{base_stem}_{spec.layout_mode}_{spec.export_dpi}dpi", ".pdf")
             mfig.savefig(out_png, dpi=220, facecolor="#FFFFFF")
             mfig.savefig(out_pdf, dpi=spec.export_dpi, facecolor="#FFFFFF")
             plt.close(mfig)
@@ -767,94 +1076,118 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     ax.autoscale()
     xmin, xmax = ax.get_xlim()
     ymin, ymax = ax.get_ylim()
-    dx = (xmax - xmin) * 0.04 or 100.0
-    dy = (ymax - ymin) * 0.04 or 100.0
+    dx = (xmax - xmin) * 0.05 or 100.0
+    dy = (ymax - ymin) * 0.06 or 100.0
     ax.set_xlim(xmin - dx, xmax + dx)
     ax.set_ylim(ymin - dy, ymax + dy)
     ax.set_aspect("equal")
 
-    # 外向坐标刻度（禁用科学计数法偏移，彻底防标题撞车）
+    # 期刊图框 + 经纬网/投影网格实时密度与模式
     is_deg = abs(xmax - xmin) < 10.0 and abs(ymax - ymin) < 10.0
-    if spec.show_graticule:
-        fmt = (lambda v, _: f"{v:.2f}°") if is_deg else (lambda v, _: f"{int(round(v))}")
-        ax.xaxis.set_major_formatter(FuncFormatter(fmt))
-        ax.yaxis.set_major_formatter(FuncFormatter(fmt))
-        ax.grid(True, linestyle="--", linewidth=0.35, color="#94A3B8", alpha=0.45)
-        ax.tick_params(direction="out", labelsize=preset["label_pt"], length=3, width=0.6, colors="#334155")
-    else:
-        ax.set_xticks([])
-        ax.set_yticks([])
-
-    for sp in ax.spines.values():
-        sp.set_linewidth(0.9)
-        sp.set_color("#1E293B")
+    transformer = _build_lonlat_transformer([l.path for l in visible_layers])
+    _apply_journal_frame_and_graticule(ax, spec, preset, theme, transformer, is_deg)
 
     if spec.show_north_arrow:
-        ax.annotate(
-            "N", xy=(0.94, 0.94), xytext=(0.94, 0.83), xycoords="axes fraction",
-            ha="center", va="center", fontsize=preset["label_pt"] + 1.5, fontweight="bold", color="#1E293B",
-            arrowprops=dict(arrowstyle="-|>", color="#1E293B", lw=1.0),
-        )
+        _draw_north_arrow(ax, spec.north_style, spec.north_loc, preset["label_pt"], theme["ink"])
 
     if spec.show_scalebar and not is_deg:
-        from matplotlib.patches import FancyBboxPatch
+        cur_x0, cur_x1 = ax.get_xlim()
+        cur_y0, cur_y1 = ax.get_ylim()
+        _draw_scalebar(ax, cur_x0, cur_x1, cur_y0, cur_y1, spec.scale_style, spec.scale_loc, preset["label_pt"], theme["legend_bg"], theme["ink"])
 
-        total_len, mid_lbl, unit_label = _nice_scale_length(xmax - xmin)
-        bx = xmin
-        by = ymin - dy * 0.15
-        half = total_len / 2.0
-        pad_x = total_len * 0.12
-        pad_y = dy * 0.24
-        sb_bg = FancyBboxPatch(
-            (bx - pad_x * 0.5, by - pad_y * 0.8),
-            total_len + pad_x * 1.4,
-            pad_y * 2.9,
-            boxstyle="round,pad=0.02,rounding_size=0.01",
-            facecolor="#FAF9F5",
-            edgecolor="#CBD5E1",
-            linewidth=0.55,
-            alpha=0.88,
-            zorder=19,
-        )
-        ax.add_patch(sb_bg)
-        ax.plot([bx, bx + half], [by, by], color="#1E293B", lw=2.2, zorder=20)
-        ax.plot([bx + half, bx + total_len], [by, by], color="#94A3B8", lw=2.2, zorder=20)
-        for off, txt in [(0, "0"), (half, mid_lbl), (total_len, unit_label)]:
-            ax.plot([bx + off, bx + off], [by - dy * 0.12, by + dy * 0.12], color="#1E293B", lw=0.7, zorder=20)
-            ax.text(bx + off, by + dy * 0.28, txt, ha="center", fontsize=preset["label_pt"], color="#1E293B", zorder=20)
-
-    fig.text(0.10, 0.93, spec.title, fontsize=preset["title_pt"], fontweight="bold", color="#111827")
+    title_y = 0.935 if spec.subtitle else 0.915
+    fig.text(0.10, title_y, spec.title, fontsize=preset["title_pt"], fontweight="bold", color=theme["ink"])
     if spec.subtitle:
-        fig.text(0.10, 0.892, spec.subtitle, fontsize=preset["label_pt"], color="#4B5563")
+        fig.text(0.10, 0.895, spec.subtitle, fontsize=max(5.8, preset["label_pt"] - 0.1), color=theme["muted"])
     if spec.author_info and spec.author_info.strip():
         fig.text(
-            0.97, 0.02, spec.author_info.strip(),
+            0.96, 0.015, spec.author_info.strip(),
             ha="right", va="bottom",
-            fontsize=max(6.4, preset["label_pt"] - 0.5),
-            color="#475569", linespacing=1.35,
+            fontsize=max(6.2, preset["label_pt"] - 0.5),
+            color=theme["muted"], linespacing=1.35,
         )
 
     if spec.show_legend and legend_handles:
-        lax = fig.add_axes([0.745, 0.18, 0.24, 0.69])
-        lax.axis("off")
-        lax.legend(
-            handles=legend_handles,
-            loc="upper left",
-            frameon=True,
-            facecolor="#FAF9F5",
-            edgecolor="#E2DFD7",
-            fontsize=preset["label_pt"] - 0.3,
-            title="图例 / Legend",
-            title_fontsize=preset["label_pt"] + 0.4,
-            labelspacing=0.78,
-        )
+        leg_fs = max(5.4, preset["label_pt"] - 0.4)
+        leg_title_fs = max(6.0, preset["label_pt"] + 0.1)
+        leg_loc = spec.legend_loc or "inside_br"
+        if leg_loc == "outside_right":
+            leg = ax.legend(
+                handles=legend_handles,
+                loc="upper left",
+                bbox_to_anchor=(1.025, 1.0),
+                borderaxespad=0.0,
+                frameon=True,
+                facecolor=theme["legend_bg"],
+                edgecolor=theme["legend_edge"],
+                framealpha=0.95,
+                fontsize=leg_fs,
+                title="图例 / Legend",
+                title_fontsize=leg_title_fs,
+                labelspacing=0.68,
+            )
+            leg.get_frame().set_linewidth(0.6)
+        elif leg_loc == "outside_bottom":
+            ncol = min(3, max(2, len(legend_handles) // 2))
+            leg = ax.legend(
+                handles=legend_handles,
+                loc="upper center",
+                bbox_to_anchor=(0.5, -0.11),
+                ncol=ncol,
+                frameon=True,
+                facecolor=theme["legend_bg"],
+                edgecolor=theme["legend_edge"],
+                framealpha=0.95,
+                fontsize=leg_fs,
+                labelspacing=0.55,
+                columnspacing=1.0,
+            )
+            leg.get_frame().set_linewidth(0.6)
+        else:
+            inner_map = {
+                "inside_br": "lower right",
+                "inside_bl": "lower left",
+                "inside_tr": "upper right",
+            }
+            leg = ax.legend(
+                handles=legend_handles,
+                loc=inner_map.get(leg_loc, "lower right"),
+                frameon=True,
+                facecolor=theme["legend_bg"],
+                edgecolor=theme["legend_edge"],
+                framealpha=0.90,
+                fontsize=leg_fs,
+                title="图例 / Legend",
+                title_fontsize=leg_title_fs,
+                labelspacing=0.55,
+                handletextpad=0.5,
+                borderpad=0.55,
+            )
+            leg.get_frame().set_linewidth(0.55)
+            leg.set_zorder(26)
 
-    import time as _time
-    ts = _time.strftime("%H%M%S")
-    out_png = out_dir / f"terails_map_{ts}.png"
-    out_pdf = out_dir / f"terails_publication_{spec.export_dpi}dpi_{ts}.pdf"
-    fig.savefig(out_png, dpi=220, facecolor="#FFFFFF")
-    fig.savefig(out_pdf, dpi=spec.export_dpi, facecolor="#FFFFFF")
+    from .recipes import sanitize_output_stem, unique_output_path
+
+    if spec.fast_preview:
+        out_png = out_dir / "_live_preview.png"
+        fig.savefig(out_png, dpi=140, facecolor="#FFFFFF", bbox_inches="tight", pad_inches=0.14)
+        plt.close(fig)
+        return {
+            "ok": True,
+            "fast_preview": True,
+            "preview_png": str(out_png),
+            "publication_pdf": "",
+            "native_aprx_script": "",
+            "rendered_layers": rendered_names,
+            "skipped_layers": skipped_layers,
+            "preset": preset,
+        }
+
+    base_stem = sanitize_output_stem(spec.title, fallback="研究区空间分布专题图")
+    out_png = unique_output_path(out_dir, base_stem, ".png")
+    out_pdf = unique_output_path(out_dir, f"{base_stem}_{spec.export_dpi}dpi", ".pdf")
+    fig.savefig(out_png, dpi=240, facecolor="#FFFFFF", bbox_inches="tight", pad_inches=0.14)
+    fig.savefig(out_pdf, dpi=spec.export_dpi, facecolor="#FFFFFF", bbox_inches="tight", pad_inches=0.14)
     plt.close(fig)
 
     aprx_script = _write_native_aprx_script(spec, out_dir)
