@@ -30,19 +30,16 @@
       <div class="topbar-tabs">
         <button id="tabInteractive" class="top-tab active">交互地图</button>
         <button id="tabPublication" class="top-tab">出版布局</button>
-        <button id="tabPipeline" class="top-tab">流程流水线</button>
-        <button id="tabTable" class="top-tab">属性表</button>
-        <button id="tabScript" class="top-tab">脚本终端</button>
+        <button id="tabPipeline" class="top-tab">执行规划</button>
       </div>
 
       <div class="topbar-right">
-        <div class="topbar-tabs" title="切换人机协作模式">
-          <button id="modeManual" class="top-tab active">纯手工</button>
-          <button id="modeAssist" class="top-tab">AI 辅助</button>
-          <button id="modeAuto" class="top-tab">AI 接管</button>
-        </div>
-        <button id="btnLaunchArcPro" class="btn-outline-xs" title="在本机 ArcGIS Pro 中打开当前工程">ArcGIS Pro</button>
-        <button id="btnLaunchQgis" class="btn-outline-xs" title="在本机 QGIS 中打开当前图层">QGIS</button>
+        <button id="btnToggleCopilot" class="btn-outline-xs" title="展开或收起右侧 AI 助手（收起即纯手工模式）">AI 助手</button>
+        <select id="externalGisSelect" class="topbar-select" title="将当前工程或图层交接给本机桌面 GIS">
+          <option value="">外部打开 ▾</option>
+          <option value="arcgis_pro">ArcGIS Pro</option>
+          <option value="qgis">QGIS</option>
+        </select>
         <button id="btnTheme" class="btn-icon" title="切换浅色 / 深色">◐</button>
       </div>
     </header>
@@ -123,20 +120,7 @@
               <button id="btnRunQgisAlg" class="btn-primary-xs" style="width:100%">运行算法并加载结果</button>
             </div>
 
-            <div class="tool-group">
-              <div class="group-title">在线开放地理数据（OSM Overpass）</div>
-              <div class="row-gap">
-                <select id="osmCategory">
-                  <option value="parks">公园绿地 (Parks)</option>
-                  <option value="roads">城市路网 (Roads)</option>
-                  <option value="water">水系水体 (Water)</option>
-                  <option value="buildings">建筑轮廓 (Buildings)</option>
-                </select>
-                <button id="btnFetchOsm" class="btn-outline">按视口拉取</button>
-              </div>
-            </div>
-
-            <div id="toolboxLog" class="mono-log">点击上方任意 QGIS 算法即可动态生成参数表单，产物将自动回流至左侧图层树。</div>
+            <div id="toolboxLog" class="mono-log">点击上方任意 QGIS 算法即可动态生成参数表单，产物将自动加入左侧「当前工作与出图图层」。</div>
           </div>
         </div>
 
@@ -164,11 +148,8 @@
               <label><input id="optScale" type="checkbox" checked /> 比例尺</label>
               <label><input id="optLegend" type="checkbox" checked /> 图例</label>
             </div>
-            <div class="tool-group">
-              <div class="group-title">单图层样式与标注（中文图例 / 颜色 / 标注字段）</div>
-              <div id="layerStyleEditor" class="stack-xs">
-                <div class="mono-dim">勾选左侧图层后在此自定义中文图例名与颜色。</div>
-              </div>
+            <div class="mono-dim" style="font-size:11px;line-height:1.5;">
+              图层顺序、颜色、透明度与栅格色带统一在左侧「当前工作与出图图层」中调整，生成出版图时自动同步。
             </div>
             <div class="row-gap">
               <button id="btnBuildAprx" class="btn-primary-xs" style="flex:1">一键生成原生 .aprx</button>
@@ -242,31 +223,34 @@
 
         <section id="viewPipeline" class="view" hidden>
           <div class="subbar">
-            <span class="mono-dim">人机共享步骤流水线（点击任意步骤聚焦预览该步产出图层）</span>
+            <span class="mono-dim">结构化执行规划（遵循 Meridian GIS 规划规范 · 验收门禁与真实产物直达）</span>
             <div class="row-gap">
               <button id="btnRefreshPipeline" class="btn-outline-xs">刷新</button>
-              <button id="btnClearPipeline" class="btn-outline-xs">清空记录</button>
+              <button id="btnClearPipeline" class="btn-outline-xs">清空规划</button>
             </div>
           </div>
           <div id="pipelineList" class="scroll-stack">
-            <div class="empty-tip">运行任意 QGIS 算法、科研积木或 AI 接管任务后，全流程步骤节点将在此实时呈现。</div>
+            <div class="empty-tip">暂无执行规划。由外部 Agent 推送规划或运行 QGIS / 科研积木后自动生成。</div>
           </div>
         </section>
 
-        <section id="viewTable" class="view" hidden>
-          <div class="subbar"><span id="tableMeta" class="mono-dim">点击左侧任意矢量或表格查看属性表</span></div>
+        <!-- 底部可折叠专业属性表抽屉（不遮挡地图） -->
+        <section id="tableDrawer" class="table-drawer" hidden>
+          <div class="drawer-bar">
+            <div class="row-gap" style="flex:1;min-width:0;">
+              <select id="tableLayerSelect" class="drawer-select" title="切换查看图层属性表"></select>
+              <input id="tableFilterInput" class="drawer-search" type="text" placeholder="搜索过滤任意字段..." />
+              <span id="tableMeta" class="mono-dim">未加载</span>
+              <span id="tableStatsBadge" class="stats-pill" hidden></span>
+            </div>
+            <div class="row-gap">
+              <button id="btnExportTableCsv" class="btn-outline-xs" title="导出当前过滤结果为 CSV">导出 CSV</button>
+              <button id="btnCloseTableDrawer" class="mini-icon-btn" title="收起属性表">✕</button>
+            </div>
+          </div>
           <div id="tableScroll" class="table-scroll">
-            <div class="empty-tip">尚未选择图层。</div>
+            <div class="empty-tip">点击左侧任意矢量或表格打开属性表。</div>
           </div>
-        </section>
-
-        <section id="viewScript" class="view" hidden>
-          <div class="subbar">
-            <span class="mono-dim">Python 沙箱（60s 超时保护）</span>
-            <button id="btnRunScript" class="btn-primary-xs">运行脚本</button>
-          </div>
-          <textarea id="scriptEditor" class="code-area" spellcheck="false" placeholder="# 编写或执行 Python / ArcPy 空间分析脚本..."></textarea>
-          <pre id="terminalOut" class="term-box">终端就绪。</pre>
         </section>
       </main>
 
@@ -306,6 +290,7 @@
         <span id="sbGdal" class="sb-dot">● GDAL</span>
       </div>
       <div class="sb-grp">
+        <button id="btnToggleTableDrawer" class="sb-btn" title="展开/收起底部属性表">属性表 ▲</button>
         <span id="sbCrs">CRS: —</span>
         <span id="sbMsg">就绪</span>
       </div>

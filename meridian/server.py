@@ -37,6 +37,7 @@ from .core.recipes import (
     build_real_aprx_project,
     clear_pipeline_steps,
     launch_native_gis,
+    load_active_plan,
     load_pipeline_steps,
     recipe_buffer_coverage,
     recipe_entropy_weight,
@@ -186,6 +187,7 @@ class PermissionDecisionRequest(BaseModel):
 
 
 class PlanStepsRequest(BaseModel):
+    meta: dict[str, Any] = Field(default_factory=dict)
     steps: list[dict[str, Any]] = Field(default_factory=list)
 
 
@@ -528,8 +530,8 @@ async def api_launch_native(req: LaunchNativeRequest) -> dict[str, Any]:
 
 @app.get("/api/pipeline/steps")
 async def api_pipeline_steps() -> dict[str, Any]:
-    steps = await asyncio.to_thread(load_pipeline_steps, 40)
-    return {"ok": True, "steps": steps}
+    plan = await asyncio.to_thread(load_active_plan, 40)
+    return {"ok": True, "meta": plan["meta"], "steps": plan["steps"]}
 
 
 @app.post("/api/pipeline/clear")
@@ -539,9 +541,9 @@ async def api_pipeline_clear() -> dict[str, Any]:
 
 @app.post("/api/pipeline/plan")
 async def api_pipeline_set_plan(req: PlanStepsRequest) -> dict[str, Any]:
-    steps = await asyncio.to_thread(set_interactive_plan, req.steps)
-    await control_bus.dispatch("refresh_pipeline", {"steps": steps})
-    return {"ok": True, "steps": steps}
+    steps = await asyncio.to_thread(set_interactive_plan, req.steps, req.meta)
+    await control_bus.dispatch("refresh_pipeline", {"meta": req.meta, "steps": steps})
+    return {"ok": True, "meta": req.meta, "steps": steps}
 
 
 @app.post("/api/copilot/chat")

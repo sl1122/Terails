@@ -17,6 +17,35 @@ from .qgis_bridge import run_qgis_algorithm
 
 
 PIPELINE_FILE = STATE_DIR / "pipeline_steps.json"
+ACTIVE_PLAN_FILE = STATE_DIR / "active_plan.json"
+
+
+def _classify_output(output_path: str) -> tuple[bool, str]:
+    """核验产物在磁盘上的真实存在性与类型，彻底杜绝前端假预览按钮。"""
+    if not output_path:
+        return False, "none"
+    raw = output_path.split("|layername=")[0]
+    p = Path(raw)
+    if not p.exists():
+        return False, "missing"
+    if p.is_dir():
+        return True, "dir"
+    ext = p.suffix.lower()
+    if ext in {".shp", ".gpkg", ".geojson", ".kml", ".tif", ".tiff", ".img"}:
+        return True, "layer"
+    if ext in {".csv", ".xlsx", ".xls", ".dbf"}:
+        return True, "table"
+    if ext in {".png", ".jpg", ".jpeg", ".pdf"}:
+        return True, "image"
+    if ext in {".aprx", ".qgz", ".qgs"}:
+        return True, "project"
+    return True, "file"
+
+
+def _enrich_step(step: dict[str, Any]) -> dict[str, Any]:
+    out_p = str(step.get("output") or "")
+    exists, kind = _classify_output(out_p)
+    return {**step, "output_exists": exists, "output_kind": kind}
 
 
 def _append_pipeline_step(step: dict[str, Any]) -> dict[str, Any]:
@@ -25,11 +54,12 @@ def _append_pipeline_step(step: dict[str, Any]) -> dict[str, Any]:
     record = {
         "id": f"step_{datetime.now().strftime('%H%M%S')}_{len(steps) + 1}",
         "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "status": step.get("status") or "completed",
         **step,
     }
     steps.insert(0, record)
     PIPELINE_FILE.write_text(json.dumps(steps[:80], ensure_ascii=False, indent=2), encoding="utf-8")
-    return record
+    return _enrich_step(record)
 
 
 def load_pipeline_steps(limit: int = 40) -> list[dict[str, Any]]:
@@ -37,39 +67,72 @@ def load_pipeline_steps(limit: int = 40) -> list[dict[str, Any]]:
         return []
     try:
         data = json.loads(PIPELINE_FILE.read_text(encoding="utf-8"))
-        return data[:limit] if isinstance(data, list) else []
+        return [_enrich_step(s) for s in data[:limit]] if isinstance(data, list) else []
     except (OSError, json.JSONDecodeError):
         return []
+
+
+def load_active_plan(limit: int = 40) -> dict[str, Any]:
+    """加载完整结构化执行规划（Plan Brief + Findings + 实时核验过的 Steps）。"""
+    meta: dict[str, Any] = {}
+    if ACTIVE_PLAN_FILE.exists():
+        try:
+            raw = json.loads(ACTIVE_PLAN_FILE.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                meta = raw.get("meta") or {}
+        except (OSError, json.JSONDecodeError):
+            meta = {}
+    return {"meta": meta, "steps": load_pipeline_steps(limit=limit)}
 
 
 def clear_pipeline_steps() -> dict[str, Any]:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     PIPELINE_FILE.write_text("[]", encoding="utf-8")
+    if ACTIVE_PLAN_FILE.exists():
+        ACTIVE_PLAN_FILE.unlink(missing_ok=True)
     return {"ok": True}
 
 
-def set_interactive_plan(plan_steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """写入一份交互式执行规划（包含每步的目标、引擎、输入、参数与状态，支持富上下文一键复制与干预）。"""
+def set_interactive_plan(
+    plan_steps: list[dict[str, Any]],
+    meta: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """写入结构化执行规划（融合 superpowers 验收门禁与 planning-with-files 持久决策记录）。"""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     normalized: list[dict[str, Any]] = []
     ts = datetime.now().isoformat(timespec="seconds")
     for idx, s in enumerate(plan_steps, start=1):
         normalized.append(
-            {
-                "id": s.get("id") or f"plan_{idx:02d}",
-                "timestamp": ts,
-                "title": s.get("title") or f"步骤 {idx}",
-                "engine": s.get("engine") or "QGIS",
-                "alg_id": s.get("alg_id") or "",
-                "status": s.get("status") or "pending",
-                "inputs": s.get("inputs") or {},
-                "params": s.get("params") or {},
-                "output": s.get("output") or "",
-                "elapsed_s": s.get("elapsed_s", 0),
-                "note": s.get("note") or "",
-            }
+            _enrich_step(
+                {
+                    "id": s.get("id") or f"plan_{idx:02d}",
+                    "timestamp": ts,
+                    "title": s.get("title") or f"步骤 {idx}",
+                    "goal": s.get("goal") or s.get("note") or "",
+                    "engine": s.get("engine") or "QGIS",
+                    "alg_id": s.get("alg_id") or "",
+                    "status": s.get("status") or "pending",
+                    "inputs": s.get("inputs") or {},
+                    "params": s.get("params") or {},
+                    "verification": s.get("verification") or "",
+                    "output": s.get("output") or "",
+                    "elapsed_s": s.get("elapsed_s", 0),
+                    "note": s.get("note") or "",
+                }
+            )
         )
     PIPELINE_FILE.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
+    plan_doc = {
+        "meta": {
+            "title": (meta or {}).get("title") or "",
+            "scope": (meta or {}).get("scope") or "",
+            "crs": (meta or {}).get("crs") or "",
+            "findings": (meta or {}).get("findings") or [],
+            "updated_at": ts,
+        },
+        "steps": normalized,
+    }
+    ACTIVE_PLAN_FILE.write_text(json.dumps(plan_doc, ensure_ascii=False, indent=2), encoding="utf-8")
     return normalized
 
 

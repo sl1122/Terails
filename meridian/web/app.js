@@ -58,6 +58,8 @@ const state = {
   basemapEnabled: true,
   lastOnlineBasemap: "esri_dark_gray",
   chatEngine: "__agent_bridge__",
+  currentPlanMeta: {},
+  tableData: { path: "", name: "", columns: [], rows: [], sortCol: "", sortAsc: true, filter: "" },
   currentQgisSchema: null,
   lastPubPdf: "",
 };
@@ -286,15 +288,20 @@ function showLiveBanner(text, ttlMs = 4500) {
   }, ttlMs);
 }
 
-function formatRichStepContext(step) {
+function formatRichStepContext(step, planMeta = null) {
+  const m = planMeta || state.currentPlanMeta || {};
   return [
-    `[Meridian Step Context #${step.id || "step"}]`,
-    `- 步骤名称: ${step.title || ""}`,
-    `- 状态与引擎: ${step.status || "completed"} | ${step.engine || ""} ${step.alg_id ? `(${step.alg_id})` : ""} | 耗时 ${step.elapsed_s ?? 0}s`,
-    step.inputs && Object.keys(step.inputs).length ? `- 输入数据: ${JSON.stringify(step.inputs, null, 0)}` : "",
-    step.params && Object.keys(step.params).length ? `- 执行参数: ${JSON.stringify(step.params, null, 0)}` : "",
-    step.output ? `- 产出文件: ${step.output}` : "",
-    `- 人工干预指令: （请在此输入你的调整要求，例如修改参数或重跑）`,
+    `[Meridian GIS Plan Intervention · #${step.id || "step"}]`,
+    m.title ? `- 总任务目标: ${m.title}` : "",
+    m.crs ? `- 锁定坐标系: ${m.crs}` : "",
+    m.scope ? `- 方法口径: ${m.scope}` : "",
+    `- 当前阶段: ${step.title || ""} (${step.status || "pending"} | ${step.engine || ""} ${step.alg_id ? `· ${step.alg_id}` : ""})`,
+    step.goal ? `- 阶段目标: ${step.goal}` : "",
+    step.inputs && Object.keys(step.inputs).length ? `- 输入数据: ${JSON.stringify(step.inputs)}` : "",
+    step.params && Object.keys(step.params).length ? `- 执行参数: ${JSON.stringify(step.params)}` : "",
+    step.verification ? `- 验收门禁: ${step.verification}` : "",
+    step.output ? `- 产出路径: ${step.output} (${step.output_exists ? "已存在" : "未生成"})` : "",
+    `- 人工干预要求: （请在此说明需要调整的参数、口径或重跑指令）`,
   ]
     .filter(Boolean)
     .join("\n");
@@ -358,10 +365,7 @@ async function handleUiAction(action, payload = {}) {
   } else if (action === "open_table" && p.path) {
     await openTable(p.path);
   } else if (action === "update_script_terminal") {
-    if (p.code) $("scriptEditor").value = p.code;
-    if (p.terminal) {
-      $("terminalOut").textContent = (p.terminal.stdout || "") + (p.terminal.stderr ? `\n[STDERR]\n${p.terminal.stderr}` : "");
-    }
+    showLiveBanner("Python 沙箱脚本已执行完成");
   } else if (action === "agent_chat_reply" && p.content) {
     if ($("copilotPane").hidden) setCollabMode("assist");
     const aWrap = document.createElement("div");
@@ -498,109 +502,162 @@ function switchRail(name) {
 }
 
 function switchTopTab(name) {
-  state.activeTab = name;
+  const valid = name === "publication" || name === "pipeline" ? name : "interactive";
+  state.activeTab = valid;
   const map = {
     interactive: ["tabInteractive", "viewInteractive"],
     publication: ["tabPublication", "viewPublication"],
     pipeline: ["tabPipeline", "viewPipeline"],
-    table: ["tabTable", "viewTable"],
-    script: ["tabScript", "viewScript"],
   };
   Object.entries(map).forEach(([k, [tab, view]]) => {
-    const on = k === name;
+    const on = k === valid;
     $(tab).classList.toggle("active", on);
     $(view).hidden = !on;
   });
-  if (name === "interactive" && state.map) setTimeout(() => state.map.resize(), 40);
-  if (name === "pipeline") refreshPipelineView();
+  if (valid === "interactive" && state.map) setTimeout(() => state.map.resize(), 40);
+  if (valid === "pipeline") refreshPipelineView();
   reportUiState();
 }
 
 function setCollabMode(mode) {
   state.activeMode = mode;
-  const modes = { manual: "modeManual", assist: "modeAssist", auto: "modeAuto" };
-  Object.entries(modes).forEach(([k, id]) => $(id).classList.toggle("active", k === mode));
-
-  if (mode === "manual") {
-    $("copilotPane").hidden = true;
-    $("shellGrid").classList.add("copilot-collapsed");
-    $("chkAutoApprove").checked = false;
-    setStatus("已切换至纯手工模式");
-  } else if (mode === "assist") {
-    $("copilotPane").hidden = false;
-    $("shellGrid").classList.remove("copilot-collapsed");
-    $("chkAutoApprove").checked = false;
-    setStatus("已切换至 AI 辅助模式（关键操作需许可）");
-  } else if (mode === "auto") {
-    $("copilotPane").hidden = false;
-    $("shellGrid").classList.remove("copilot-collapsed");
-    $("chkAutoApprove").checked = true;
-    setStatus("已切换至 AI 接管模式（自动推进流水线）");
-  }
+  const open = mode !== "manual";
+  $("copilotPane").hidden = !open;
+  $("shellGrid").classList.toggle("copilot-collapsed", !open);
+  $("btnToggleCopilot").classList.toggle("active", open);
+  $("chkAutoApprove").checked = mode === "auto";
+  setStatus(open ? "已展开 AI 助手（外部 Agent 桥接 / 内置 API）" : "已收起 AI 助手（纯手工模式）");
   if (state.map) setTimeout(() => state.map.resize(), 60);
   reportUiState();
+}
+
+function getStepActionSpec(s) {
+  if (!s.output || !s.output_exists) return null;
+  const kind = s.output_kind || "";
+  if (kind === "layer") return { label: "叠加到地图", act: "layer" };
+  if (kind === "table") return { label: "在属性表打开", act: "table" };
+  if (kind === "image") return { label: "查看出版图", act: "image" };
+  if (kind === "project") return { label: "用 ArcGIS Pro 打开", act: "project" };
+  if (kind === "dir") return { label: "打开目录", act: "dir" };
+  return { label: "定位文件", act: "dir" };
 }
 
 async function refreshPipelineView() {
   try {
     const res = await api("/api/pipeline/steps");
     const box = $("pipelineList");
-    if (!res.steps?.length) {
-      box.innerHTML = `<div class="empty-tip">暂无流程步骤记录。运行任意 QGIS 算法、科研积木或 AI 任务后自动生成。</div>`;
+    const meta = res.meta || {};
+    state.currentPlanMeta = meta;
+    const steps = res.steps || [];
+
+    if (!steps.length && !meta.title) {
+      box.innerHTML = `<div class="empty-tip">暂无执行规划。由外部 Agent 推送结构化规划或运行 QGIS 算法后自动生成。</div>`;
       return;
     }
-    box.innerHTML = res.steps
-      .map(
-        (s, idx) => `
-        <div class="tool-group pipe-node" data-idx="${idx}">
+
+    const doneCnt = steps.filter((s) => s.status === "completed" || s.status === "done").length;
+    const findingsHtml = (meta.findings || []).length
+      ? `<ul class="plan-findings">${meta.findings.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>`
+      : "";
+
+    const briefHtml = meta.title
+      ? `
+      <div class="plan-brief">
+        <div class="row-gap" style="justify-content:space-between;">
+          <div class="plan-brief-title">${escapeHtml(meta.title)}</div>
+          <span class="tree-tag">${doneCnt}/${steps.length} 已完成</span>
+        </div>
+        <div class="row-gap" style="flex-wrap:wrap;">
+          ${meta.crs ? `<span class="tree-tag">CRS: ${escapeHtml(meta.crs)}</span>` : ""}
+          ${meta.scope ? `<span class="tree-tag">${escapeHtml(meta.scope)}</span>` : ""}
+        </div>
+        ${findingsHtml}
+      </div>`
+      : "";
+
+    const statusLabel = { completed: "已完成", done: "已完成", running: "执行中", pending: "待执行", failed: "失败" };
+    const stepsHtml = steps
+      .map((s, idx) => {
+        const stKey = s.status === "done" ? "completed" : s.status || "pending";
+        const actSpec = getStepActionSpec(s);
+        const paramTxt = s.params && Object.keys(s.params).length ? JSON.stringify(s.params) : "";
+        return `
+        <div class="plan-step-card st-${escapeHtml(stKey)}" data-idx="${idx}">
           <div class="row-gap" style="justify-content:space-between;">
-            <strong>${escapeHtml(s.title)}</strong>
-            <span class="tree-tag">${escapeHtml(s.status || "done")} · ${escapeHtml(s.engine)} · ${escapeHtml(s.elapsed_s ?? 0)}s</span>
+            <strong>${idx + 1}. ${escapeHtml(s.title)}</strong>
+            <span class="tree-tag">${escapeHtml(statusLabel[stKey] || stKey)} · ${escapeHtml(s.engine)}${s.elapsed_s ? ` · ${s.elapsed_s}s` : ""}</span>
           </div>
-          ${s.output ? `<div class="mono-dim">${escapeHtml(s.output)}</div>` : ""}
-          <div class="row-gap" style="margin-top:4px;">
-            ${s.output ? `<button class="btn-outline-xs act-preview" data-idx="${idx}">预览变化</button>` : ""}
-            <button class="btn-outline-xs act-copy" data-idx="${idx}">复制富上下文</button>
-            <button class="btn-outline-xs act-intervene" data-idx="${idx}">引用到对话干预</button>
+          <div class="step-meta-grid">
+            ${s.goal ? `<span class="step-meta-k">阶段目标</span><span>${escapeHtml(s.goal)}</span>` : ""}
+            ${paramTxt ? `<span class="step-meta-k">关键参数</span><span class="mono-dim">${escapeHtml(paramTxt)}</span>` : ""}
+            ${s.output ? `<span class="step-meta-k">真实产物</span><span class="mono-dim">${escapeHtml(s.output)}${s.output_exists ? "" : " (尚未生成)"}</span>` : ""}
           </div>
-        </div>`
-      )
+          ${s.verification ? `<div class="step-gate"><strong>验收门禁：</strong>${escapeHtml(s.verification)}</div>` : ""}
+          <div class="row-gap" style="margin-top:2px;">
+            ${actSpec ? `<button class="btn-primary-xs act-preview" data-idx="${idx}" data-act="${actSpec.act}">${actSpec.label}</button>` : ""}
+            <button class="btn-outline-xs act-copy" data-idx="${idx}">复制结构化上下文</button>
+            <button class="btn-outline-xs act-intervene" data-idx="${idx}">直发 Agent 干预</button>
+          </div>
+        </div>`;
+      })
       .join("");
+
+    box.innerHTML = briefHtml + stepsHtml;
 
     box.querySelectorAll(".act-preview").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const s = res.steps[Number(btn.getAttribute("data-idx"))];
+        const s = steps[Number(btn.getAttribute("data-idx"))];
+        const act = btn.getAttribute("data-act");
         if (!s?.output) return;
-        if (/\.(gpkg|shp|geojson|tif|tiff)$/i.test(s.output)) {
-          registerProducedLayer(s.output, s.title);
-          switchTopTab("interactive");
-          await syncMapLayers();
-          showLiveBanner(`聚焦预览：${s.title}`);
-        } else if (/\.(csv|xlsx)$/i.test(s.output)) {
-          openTable(s.output);
+        try {
+          if (act === "layer") {
+            registerProducedLayer(s.output, s.title);
+            switchTopTab("interactive");
+            await syncMapLayers();
+            showLiveBanner(`已在地图聚焦：${s.title}`);
+          } else if (act === "table") {
+            await openTable(s.output);
+          } else if (act === "image") {
+            if (/\.png$/i.test(s.output)) {
+              switchTopTab("publication");
+              const img = $("pubMapImg");
+              img.src = `/api/map/preview/${encodeURIComponent(s.output.split(/[\\/]/).pop())}?t=${Date.now()}`;
+              img.hidden = false;
+              $("pubEmpty").hidden = true;
+            } else {
+              await api("/api/system/open-folder", { method: "POST", body: JSON.stringify({ path: s.output }) });
+            }
+          } else if (act === "project") {
+            await api("/api/system/launch-native", { method: "POST", body: JSON.stringify({ app_name: "arcgis_pro", target_path: s.output }) });
+            setStatus("正在用 ArcGIS Pro 打开工程...");
+          } else {
+            await api("/api/system/open-folder", { method: "POST", body: JSON.stringify({ path: s.output }) });
+          }
+        } catch (err) {
+          setStatus(`打开失败: ${err.message}`);
         }
       });
     });
 
     box.querySelectorAll(".act-copy").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const s = res.steps[Number(btn.getAttribute("data-idx"))];
-        const ctx = formatRichStepContext(s);
+        const s = steps[Number(btn.getAttribute("data-idx"))];
+        const ctx = formatRichStepContext(s, meta);
         try {
           await navigator.clipboard.writeText(ctx);
           btn.textContent = "已复制 ✓";
-          setTimeout(() => (btn.textContent = "复制富上下文"), 1500);
+          setTimeout(() => (btn.textContent = "复制结构化上下文"), 1500);
         } catch (_) {
-          setStatus("剪贴板不可用，请点击「引用到对话干预」");
+          setStatus("剪贴板不可用，请点击「直发 Agent 干预」");
         }
       });
     });
 
     box.querySelectorAll(".act-intervene").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const s = res.steps[Number(btn.getAttribute("data-idx"))];
+        const s = steps[Number(btn.getAttribute("data-idx"))];
         setCollabMode("assist");
-        $("chatInput").value = formatRichStepContext(s);
+        $("chatInput").value = formatRichStepContext(s, meta);
         $("chatInput").focus();
       });
     });
@@ -986,43 +1043,8 @@ function renderLayerTree() {
 }
 
 function renderLayerStyleEditor() {
-  const box = $("layerStyleEditor");
-  const paths = state.activeOrder.filter((p) => !state.hiddenPaths.has(p));
-  if (!paths.length) {
-    box.innerHTML = `<div class="mono-dim">将图层加入左侧「工作与出图图层」后，在此自定义中文图例名、颜色与标注字段。</div>`;
-    return;
-  }
-  box.innerHTML = paths
-    .map((p, idx) => {
-      const meta = getLayerMeta(p);
-      const st = getSmartLayerStyle(p, meta?.geom_type || "", idx);
-      const defaultName = p.includes("|layername=") ? p.split("|layername=")[1] : p.split(/[\\/]/).pop().replace(/\.[^.]+$/, "");
-      return `
-        <div class="tool-group" style="padding:7px;">
-          <div class="row-gap">
-            <input type="color" class="st-color" data-path="${escapeHtml(p)}" value="${escapeHtml(st.color)}" style="width:32px;height:26px;padding:1px;" />
-            <input type="text" class="st-label" data-path="${escapeHtml(p)}" value="${escapeHtml(st.label || defaultName)}" placeholder="中文图例名" />
-          </div>
-          <input type="text" class="st-lfield" data-path="${escapeHtml(p)}" value="${escapeHtml(st.label_field || "")}" placeholder="可选标注字段（如：街道 / NAME）" />
-        </div>`;
-    })
-    .join("");
-
-  const bind = (cls, key) => {
-    box.querySelectorAll(`.${cls}`).forEach((el) => {
-      el.addEventListener("change", () => {
-        const p = el.getAttribute("data-path");
-        const cur = state.layerStyles.get(p) || {};
-        cur[key] = el.value.trim();
-        state.layerStyles.set(p, cur);
-        if (key === "color") syncMapLayers();
-        else reportUiState();
-      });
-    });
-  };
-  bind("st-color", "color");
-  bind("st-label", "label");
-  bind("st-lfield", "label_field");
+  // 样式统一在左侧「当前工作与出图图层」卡片中管理，避免重复入口
+  refreshTableLayerOptions();
 }
 
 // QGIS 733 动态算法目录与自动参数表单
@@ -1112,17 +1134,136 @@ async function runCurrentQgisAlgorithm() {
   }
 }
 
+function refreshTableLayerOptions() {
+  const sel = $("tableLayerSelect");
+  if (!sel) return;
+  const list = allAvailableLayers().filter((i) => i.kind === "vector" || i.kind === "table");
+  if (!list.length) {
+    sel.innerHTML = `<option value="">暂无可用属性表</option>`;
+    return;
+  }
+  sel.innerHTML = list
+    .map((i) => `<option value="${escapeHtml(i.path)}" ${i.path === state.selectedTable ? "selected" : ""}>${escapeHtml(i.name)}</option>`)
+    .join("");
+}
+
+function toggleTableDrawer(forceOpen = null) {
+  const drawer = $("tableDrawer");
+  if (!drawer) return;
+  const nextOpen = forceOpen === null ? drawer.hidden : Boolean(forceOpen);
+  drawer.hidden = !nextOpen;
+  $("btnToggleTableDrawer").textContent = nextOpen ? "属性表 ▼" : "属性表 ▲";
+  if (state.map) setTimeout(() => state.map.resize(), 50);
+  if (nextOpen && !state.tableData.path) {
+    refreshTableLayerOptions();
+    const first = $("tableLayerSelect").value;
+    if (first) openTable(first);
+  }
+}
+
+function getFilteredSortedTableRows() {
+  const td = state.tableData;
+  const q = (td.filter || "").trim().toLowerCase();
+  let rows = td.rows || [];
+  if (q) {
+    rows = rows.filter((r) => td.columns.some((c) => String(r[c] ?? "").toLowerCase().includes(q)));
+  }
+  if (td.sortCol) {
+    const col = td.sortCol;
+    const asc = td.sortAsc ? 1 : -1;
+    rows = [...rows].sort((a, b) => {
+      const va = a[col] ?? "";
+      const vb = b[col] ?? "";
+      const na = Number(va);
+      const nb = Number(vb);
+      if (!Number.isNaN(na) && !Number.isNaN(nb) && va !== "" && vb !== "") return (na - nb) * asc;
+      return String(va).localeCompare(String(vb), "zh-CN") * asc;
+    });
+  }
+  return rows;
+}
+
+function updateColumnNumericStats(col, rows) {
+  const badge = $("tableStatsBadge");
+  if (!badge) return;
+  const nums = rows.map((r) => Number(r[col])).filter((v) => Number.isFinite(v));
+  if (nums.length < 2) {
+    badge.hidden = true;
+    return;
+  }
+  const mn = Math.min(...nums);
+  const mx = Math.max(...nums);
+  const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
+  badge.textContent = `${col}: 最小 ${mn.toFixed(2)} · 均值 ${avg.toFixed(2)} · 最大 ${mx.toFixed(2)}`;
+  badge.hidden = false;
+}
+
+function renderAttributeTable() {
+  const td = state.tableData;
+  const rows = getFilteredSortedTableRows();
+  $("tableMeta").textContent = `${td.name} · ${rows.length}/${td.rows.length} 行 · ${td.columns.length} 列`;
+  if (!td.columns.length) {
+    $("tableScroll").innerHTML = `<div class="empty-tip">该图层无属性字段。</div>`;
+    return;
+  }
+  const th = `<tr>${td.columns
+    .map((c) => {
+      const arrow = td.sortCol === c ? (td.sortAsc ? " ↑" : " ↓") : "";
+      return `<th data-col="${escapeHtml(c)}" title="点击排序并查看数值统计">${escapeHtml(c)}${arrow}</th>`;
+    })
+    .join("")}</tr>`;
+  const tb = rows.map((r) => `<tr>${td.columns.map((c) => `<td>${escapeHtml(r[c])}</td>`).join("")}</tr>`).join("");
+  $("tableScroll").innerHTML = `<table class="attr-table"><thead>${th}</thead><tbody>${tb}</tbody></table>`;
+
+  $("tableScroll").querySelectorAll("th").forEach((el) => {
+    el.addEventListener("click", () => {
+      const col = el.getAttribute("data-col");
+      if (td.sortCol === col) td.sortAsc = !td.sortAsc;
+      else {
+        td.sortCol = col;
+        td.sortAsc = true;
+      }
+      renderAttributeTable();
+      updateColumnNumericStats(col, getFilteredSortedTableRows());
+    });
+  });
+}
+
+function exportCurrentTableCsv() {
+  const td = state.tableData;
+  if (!td.columns.length) return;
+  const rows = getFilteredSortedTableRows();
+  const esc = (v) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+  const lines = [td.columns.map(esc).join(","), ...rows.map((r) => td.columns.map((c) => esc(r[c])).join(","))];
+  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${(td.name || "meridian_table").replace(/[^\w\u4e00-\u9fa5-]/g, "_")}.csv`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  setStatus(`已导出 ${rows.length} 行至 CSV`);
+}
+
 async function openTable(path) {
   state.selectedTable = path;
-  switchTopTab("table");
+  toggleTableDrawer(true);
+  refreshTableLayerOptions();
   setStatus("正在读取属性表...");
   try {
-    const res = await api("/api/workspace/table", { method: "POST", body: JSON.stringify({ path, limit: 100 }) });
-    $("tableMeta").textContent = `${res.name} · ${res.row_count} 行 · ${res.columns.length} 列`;
-    const th = `<tr>${res.columns.map((c) => `<th>${escapeHtml(c)}</th>`).join("")}</tr>`;
-    const tb = res.rows.map((r) => `<tr>${res.columns.map((c) => `<td>${escapeHtml(r[c])}</td>`).join("")}</tr>`).join("");
-    $("tableScroll").innerHTML = `<table class="attr-table"><thead>${th}</thead><tbody>${tb}</tbody></table>`;
+    const res = await api("/api/workspace/table", { method: "POST", body: JSON.stringify({ path, limit: 200 }) });
+    state.tableData = {
+      path,
+      name: res.name,
+      columns: res.columns || [],
+      rows: res.rows || [],
+      sortCol: "",
+      sortAsc: true,
+      filter: $("tableFilterInput").value || "",
+    };
+    $("tableStatsBadge").hidden = true;
+    renderAttributeTable();
     setStatus("属性表就绪");
+    reportUiState();
   } catch (err) {
     $("tableScroll").innerHTML = `<div class="empty-tip">${escapeHtml(err.message)}</div>`;
   }
@@ -1399,32 +1540,32 @@ document.addEventListener("DOMContentLoaded", () => {
   $("tabInteractive").addEventListener("click", () => switchTopTab("interactive"));
   $("tabPublication").addEventListener("click", () => switchTopTab("publication"));
   $("tabPipeline").addEventListener("click", () => switchTopTab("pipeline"));
-  $("tabTable").addEventListener("click", () => switchTopTab("table"));
-  $("tabScript").addEventListener("click", () => switchTopTab("script"));
 
-  $("modeManual").addEventListener("click", () => setCollabMode("manual"));
-  $("modeAssist").addEventListener("click", () => setCollabMode("assist"));
-  $("modeAuto").addEventListener("click", () => setCollabMode("auto"));
-
-  $("btnLaunchArcPro").addEventListener("click", async () => {
-    setStatus("正在拉起本机 ArcGIS Pro...");
+  $("btnToggleCopilot").addEventListener("click", toggleCopilot);
+  $("externalGisSelect").addEventListener("change", async (e) => {
+    const appName = e.target.value;
+    e.target.value = "";
+    if (!appName) return;
+    setStatus(`正在拉起本机 ${appName === "arcgis_pro" ? "ArcGIS Pro" : "QGIS"}...`);
+    const first = state.activeOrder[0] || "";
     try {
-      await api("/api/system/launch-native", { method: "POST", body: JSON.stringify({ app_name: "arcgis_pro", target_path: "" }) });
-      setStatus("已启动 ArcGIS Pro");
+      await api("/api/system/launch-native", { method: "POST", body: JSON.stringify({ app_name: appName, target_path: appName === "qgis" ? first : "" }) });
+      setStatus(`已启动 ${appName === "arcgis_pro" ? "ArcGIS Pro" : "QGIS"}`);
     } catch (err) {
       setStatus(`启动失败: ${err.message}`);
     }
   });
-  $("btnLaunchQgis").addEventListener("click", async () => {
-    setStatus("正在拉起本机 QGIS...");
-    const first = [...state.checkedPaths][0] || "";
-    try {
-      await api("/api/system/launch-native", { method: "POST", body: JSON.stringify({ app_name: "qgis", target_path: first }) });
-      setStatus("已启动 QGIS");
-    } catch (err) {
-      setStatus(`启动失败: ${err.message}`);
-    }
+
+  $("btnToggleTableDrawer").addEventListener("click", () => toggleTableDrawer());
+  $("btnCloseTableDrawer").addEventListener("click", () => toggleTableDrawer(false));
+  $("tableLayerSelect").addEventListener("change", (e) => {
+    if (e.target.value) openTable(e.target.value);
   });
+  $("tableFilterInput").addEventListener("input", (e) => {
+    state.tableData.filter = e.target.value;
+    renderAttributeTable();
+  });
+  $("btnExportTableCsv").addEventListener("click", exportCurrentTableCsv);
 
   $("btnBuildAprx").addEventListener("click", async () => {
     const layers = state.activeOrder.filter((p) => !state.hiddenPaths.has(p));
@@ -1487,26 +1628,6 @@ document.addEventListener("DOMContentLoaded", () => {
   $("btnRenderPub").addEventListener("click", renderPublicationMap);
   $("btnOpenPubDir").addEventListener("click", () => {
     if (state.lastPubPdf) api("/api/system/open-folder", { method: "POST", body: JSON.stringify({ path: state.lastPubPdf }) });
-  });
-
-  $("btnFetchOsm").addEventListener("click", async () => {
-    if (!state.map) return;
-    const b = state.map.getBounds();
-    $("toolboxLog").textContent = "正在拉取 OSM 数据...";
-    try {
-      const res = await api("/api/toolbox/osm", {
-        method: "POST",
-        body: JSON.stringify({ bbox: [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()], category: $("osmCategory").value }),
-      });
-      if (res.output) {
-        if (res.geojson) state.geojsonCache.set(res.output, res.geojson);
-        registerProducedLayer(res.output, `OSM_${res.category}`);
-        await syncMapLayers();
-      }
-      $("toolboxLog").textContent = `✓ 拉取完成 (${res.feature_count} 个要素): ${res.output}`;
-    } catch (err) {
-      $("toolboxLog").textContent = `✕ 拉取失败: ${err.message}`;
-    }
   });
 
   $("quickModelSelect").addEventListener("change", async (e) => {
@@ -1576,13 +1697,6 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  $("btnRunScript").addEventListener("click", async () => {
-    const code = $("scriptEditor").value.trim();
-    if (!code) return;
-    $("terminalOut").textContent = "运行中...";
-    const res = await api("/api/script/run", { method: "POST", body: JSON.stringify({ code }) });
-    $("terminalOut").textContent = `[exit=${res.returncode}]\n${res.stdout || ""}${res.stderr ? `\n[STDERR]\n${res.stderr}` : ""}`;
-  });
   $("btnSendChat").addEventListener("click", sendChatStream);
   $("btnClearChat").addEventListener("click", () => {
     state.chatHistory = [];

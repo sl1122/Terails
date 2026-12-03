@@ -160,10 +160,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "meridian_set_plan",
-        "description": "向 Meridian 桌面端推送一份交互式执行规划（每步支持富上下文复制、点击预览与人工干预）。",
+        "description": "向 Meridian 桌面端推送结构化执行规划（遵循 meridian-gis-planning Skill：含 meta 任务概览/口径/CRS/Findings 与每步目标/参数/验收门禁）。",
         "inputSchema": {
             "type": "object",
-            "properties": {"steps": {"type": "array", "items": {"type": "object"}}},
+            "properties": {
+                "meta": {"type": "object"},
+                "steps": {"type": "array", "items": {"type": "object"}},
+            },
             "required": ["steps"],
         },
     },
@@ -259,9 +262,10 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
         _notify_desktop("refresh_pipeline", {})
         return res
     if name == "meridian_set_plan":
-        steps = set_interactive_plan(args.get("steps") or [])
-        _notify_desktop("refresh_pipeline", {"steps": steps})
-        return {"ok": True, "count": len(steps), "steps": steps}
+        meta = args.get("meta") or {}
+        steps = set_interactive_plan(args.get("steps") or [], meta=meta)
+        _notify_desktop("refresh_pipeline", {"meta": meta, "steps": steps})
+        return {"ok": True, "count": len(steps), "meta": meta, "steps": steps}
     if name == "meridian_render_publication_map":
         _notify_desktop("live_status", {"text": "AI 正在渲染 600 DPI 科研成果图..."})
         layers = [MapLayerSpec(**l) for l in args.get("layers", [])]
