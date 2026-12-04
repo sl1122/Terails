@@ -34,11 +34,6 @@
       </div>
 
       <div class="topbar-right">
-        <div id="agentTelemetryPill" class="agent-telemetry-pill" hidden>
-          <span class="telemetry-dot"></span>
-          <span id="agentTelemetryText" class="telemetry-text">Agent 正在协作...</span>
-          <span class="telemetry-shimmer"></span>
-        </div>
         <button id="btnToggleCopilot" class="btn-outline-xs" title="展开或收起右侧 AI 助手（收起即纯手工模式）">AI 助手</button>
         <select id="externalGisSelect" class="topbar-select" title="将当前工程或图层交接给本机桌面 GIS">
           <option value="">外部打开 ▾</option>
@@ -47,6 +42,7 @@
         </select>
         <button id="btnTheme" class="btn-icon" title="切换浅色 / 深色">◐</button>
       </div>
+      <div id="agentHairline" class="agent-hairline" aria-hidden="true"></div>
     </header>
 
     <div id="shellGrid" class="shell-grid copilot-collapsed">
@@ -276,7 +272,7 @@
         </section>
 
         <section id="viewPublication" class="view" hidden>
-          <div class="pub-workspace">
+          <div id="pubWorkspace" class="pub-workspace drawer-collapsed">
             <div class="pub-canvas-col">
               <div class="pub-bar">
                 <span id="pubBarTitle" class="pub-bar-title">点击图幅全屏放大</span>
@@ -285,6 +281,7 @@
                   <button id="btnOpenPubPng" class="btn-outline-xs" type="button" hidden>PNG</button>
                   <button id="btnOpenPubPdf" class="btn-outline-xs" type="button" hidden>PDF</button>
                   <button id="btnOpenPubDirTop" class="btn-outline-xs" type="button" hidden>目录</button>
+                  <button id="btnTogglePubDrawer" class="btn-outline-xs" type="button" title="展开或收起右侧出版交付与决策抽屉">交付 ◂</button>
                 </div>
               </div>
               <div class="pub-stage">
@@ -322,14 +319,21 @@
                   <span><strong>同步生成原生 .aprx</strong></span>
                 </label>
 
+                <div class="stack-xs">
+                  <label class="pub-aprx-toggle">
+                    <input id="chkAutoAuthor" type="checkbox" />
+                    <span>自动附带本地落款</span>
+                  </label>
+                  <input id="inpLocalAuthor" type="text" placeholder="本地落款（仅存本机配置）" />
+                </div>
+
                 <label class="fld">
-                  补充备注（Enter 换行）
-                  <textarea id="pubAgentNotes" rows="4" placeholder="图名、作者/单位或工程微调要求（支持换行）"></textarea>
+                  按需微调备注（Enter 换行）
+                  <textarea id="pubAgentNotes" rows="3" placeholder="仅需二次微调图例/标注/工程时填写"></textarea>
                 </label>
 
                 <div class="stack-xs">
-                  <button id="btnSubmitDecision" class="btn-primary full" type="button">✓ 下发给 Agent</button>
-                  <button id="btnPubQuickRender" class="btn-outline full" type="button">本地渲染入队</button>
+                  <button id="btnSubmitDecision" class="btn-primary full" type="button">✓ 发送微调指令给 Agent</button>
                 </div>
 
                 <div id="decisionCard" class="decision-summary-card">
@@ -443,6 +447,10 @@
         <span id="sbArcpy" class="sb-dot">● ArcGIS Pro</span>
         <span id="sbQgis" class="sb-dot">● QGIS</span>
         <span id="sbGdal" class="sb-dot">● GDAL</span>
+        <span id="agentReadout" class="agent-readout" hidden>
+          <span class="readout-reticle" aria-hidden="true"></span>
+          <span id="agentReadoutText">AGENT · IDLE</span>
+        </span>
       </div>
       <div class="sb-grp">
         <button id="btnToggleTableDrawer" class="sb-btn" title="展开/收起底部属性表">属性表 ▲</button>

@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-# 离散五级科研色带（LV: 1=高 -> 5=低）
+# 离散五级科研色带（LV: 1=高 -> 5=低；含色盲友好 Cividis 与 Nature Okabe-Ito）
 DISCRETE_PALETTES: dict[str, dict[str, Any]] = {
     "dual_eval_lv": {
         "name": "双评价五级 (绿-红)",
@@ -18,7 +18,17 @@ DISCRETE_PALETTES: dict[str, dict[str, Any]] = {
         "colors": ["#2166ac", "#67a9cf", "#f7f5bc", "#f4a582", "#b2182b"],
         "labels": ["1 高", "2 较高", "3 一般", "4 较低", "5 低"],
     },
+    "cividis_lv": {
+        "name": "Cividis 色盲安全五级 (深蓝-金)",
+        "colors": ["#00204c", "#414d6b", "#7c7b78", "#bcaf6f", "#ffe945"],
+        "labels": ["1 高", "2 较高", "3 一般", "4 较低", "5 低"],
+    },
 }
+
+# Nature 官方推荐色盲安全分类色板（Okabe-Ito）
+OKABE_ITO_COLORS: list[str] = [
+    "#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442",
+]
 
 
 def is_discrete_five_level(valid_vals: np.ndarray) -> bool:

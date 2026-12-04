@@ -114,7 +114,7 @@ class EntropyRecipeRequest(BaseModel):
 
 class BuildAprxRequest(BaseModel):
     layer_paths: list[str] = Field(default_factory=list)
-    project_name: str = "Terails_Project"
+    project_name: str = "空间分析工程"
     width_mm: float = 175.0
     height_mm: float = 125.0
 
@@ -287,9 +287,24 @@ async def api_toolchain(fast: bool = True) -> dict[str, Any]:
     return await asyncio.to_thread(detect_toolchain, fast)
 
 
+class AuthorPrefRequest(BaseModel):
+    default_author_info: str = ""
+    auto_attach_author: bool = False
+
+
 @app.get("/api/config")
 async def api_get_config() -> dict[str, Any]:
     return load_config().to_public_dict()
+
+
+@app.post("/api/config/author")
+async def api_save_author_pref(req: AuthorPrefRequest) -> dict[str, Any]:
+    """保存本地常驻落款开关与作者/单位落款（仅存 ~/.terails/config.json，不入代码库）。"""
+    cfg = load_config()
+    cfg.default_author_info = req.default_author_info.strip()
+    cfg.auto_attach_author = bool(req.auto_attach_author)
+    save_config(cfg)
+    return {"ok": True, "default_author_info": cfg.default_author_info, "auto_attach_author": cfg.auto_attach_author}
 
 
 @app.post("/api/providers/upsert")
@@ -376,6 +391,61 @@ async def api_raster_xyz_tile(sig: str, z: int, x: int, y: int) -> Response:
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=86400"},
     )
+
+
+class RegisterJournalStyleRequest(BaseModel):
+    id: str = Field(..., min_length=2, max_length=48)
+    name: str = Field(..., min_length=1, max_length=64)
+    bg: str = "#FFFFFF"
+    ink: str = "#111827"
+    muted: str = "#4B5563"
+    grid: str = "#94A3B8"
+    spine_lw: float = 0.85
+    double_frame: bool = False
+    fonts: list[str] = Field(default_factory=lambda: ["Microsoft YaHei", "Arial", "DejaVu Sans"])
+    legend_bg: str = "#FFFFFF"
+    legend_edge: str = "#D1D5DB"
+
+
+def _prune_dir_lru(dir_path: Path, max_files: int = 2000, max_mb: float = 80.0) -> int:
+    """轻量按修改时间清理过期缓存（仅用于瓦片与 GeoJSON 缓存，绝不触碰用户成果）。"""
+    if not dir_path.exists():
+        return 0
+    files = [p for p in dir_path.rglob("*") if p.is_file()]
+    total_bytes = sum(p.stat().st_size for p in files)
+    limit_bytes = int(max_mb * 1024 * 1024)
+    if len(files) <= max_files and total_bytes <= limit_bytes:
+        return 0
+    files.sort(key=lambda p: p.stat().st_mtime)
+    removed = 0
+    for p in files:
+        if len(files) - removed <= max_files and total_bytes <= limit_bytes:
+            break
+        try:
+            sz = p.stat().st_size
+            p.unlink(missing_ok=True)
+            total_bytes -= sz
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+@app.on_event("startup")
+async def _startup_cache_housekeeping() -> None:
+    await asyncio.to_thread(_prune_dir_lru, STATE_DIR / "tile_cache", 2500, 60.0)
+    await asyncio.to_thread(_prune_dir_lru, STATE_DIR / "geojson_cache", 80, 120.0)
+
+
+@app.post("/api/map/styles/register")
+async def api_register_journal_style(req: RegisterJournalStyleRequest) -> dict[str, Any]:
+    """声明式注册新科研期刊风格至 ~/.terails/styles/{id}.json（零代码热扩展）。"""
+    from .core.map_engine import register_custom_journal_style
+
+    try:
+        return await asyncio.to_thread(register_custom_journal_style, req.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/map/catalog")
@@ -487,10 +557,12 @@ async def api_render_map(req: RenderMapRequest) -> dict[str, Any]:
     try:
         from .core.map_engine import MapLayerSpec, MapRenderSpec, render_real_map
 
+        cfg_cur = load_config()
+        eff_author = req.author_info.strip() or (cfg_cur.default_author_info.strip() if cfg_cur.auto_attach_author else "")
         spec = MapRenderSpec(
             title=req.title,
             subtitle=req.subtitle,
-            author_info=req.author_info,
+            author_info=eff_author,
             preset_id=req.preset_id,
             palette_id=req.palette_id,
             layout_mode=req.layout_mode,
@@ -621,14 +693,19 @@ async def api_open_folder(req: PathRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
+_BLOCKED_OPEN_SUFFIXES = {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".scr", ".com", ".hta", ".js", ".jse", ".wsf"}
+
+
 @app.post("/api/system/open-file")
 async def api_open_file(req: PathRequest) -> dict[str, Any]:
-    """用系统默认程序打开 PNG 预览图、600 DPI PDF 或 .md 文件。"""
+    """用系统默认程序打开 PNG 预览图、600 DPI PDF 或 .md 文件（禁止打开可执行脚本/程序）。"""
     import os
 
     target = Path(req.path)
-    if not target.exists():
+    if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail="文件不存在")
+    if target.suffix.lower() in _BLOCKED_OPEN_SUFFIXES:
+        raise HTTPException(status_code=403, detail=f"安全策略禁止直接打开可执行文件类型: {target.suffix}")
     try:
         os.startfile(str(target))  # type: ignore[attr-defined]
         return {"ok": True, "opened": str(target)}
@@ -828,6 +905,25 @@ async def api_decision_delete(decision_id: str) -> dict[str, Any]:
     return res
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    import os
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _normalize_workspace_key(workspace: str) -> str:
+    raw = str(workspace or "").strip()
+    if not raw:
+        return "__default__"
+    try:
+        return Path(raw).resolve().as_posix().rstrip("/").lower()
+    except Exception:
+        return raw.replace("\\", "/").rstrip("/").lower()
+
+
 def _sessions_file() -> Path:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     return STATE_DIR / "sessions.json"
@@ -838,8 +934,7 @@ def _path_exists_on_disk(spec: str) -> bool:
     return bool(raw) and Path(raw).exists()
 
 
-@app.post("/api/session/save")
-async def api_session_save(req: SessionSavePayload) -> dict[str, Any]:
+def _save_session_sync(payload: dict[str, Any]) -> str:
     import json
 
     sf = _sessions_file()
@@ -849,16 +944,15 @@ async def api_session_save(req: SessionSavePayload) -> dict[str, Any]:
             data = json.loads(sf.read_text(encoding="utf-8"))
         except Exception:
             data = {}
-    key = req.workspace.strip() or "__default__"
-    data[key] = req.model_dump()
-    if req.author_info:
-        data["__author_info__"] = req.author_info
-    sf.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    return {"ok": True, "workspace": key}
+    key = _normalize_workspace_key(payload.get("workspace", ""))
+    data[key] = payload
+    if payload.get("author_info"):
+        data["__author_info__"] = payload["author_info"]
+    _atomic_write_text(sf, json.dumps(data, ensure_ascii=False, indent=2))
+    return key
 
 
-@app.get("/api/session/load")
-async def api_session_load(workspace: str = "") -> dict[str, Any]:
+def _load_session_sync(workspace: str) -> dict[str, Any]:
     import json
 
     sf = _sessions_file()
@@ -869,13 +963,13 @@ async def api_session_load(workspace: str = "") -> dict[str, Any]:
     except Exception:
         return {"ok": True, "found": False, "session": None, "author_info": ""}
 
-    key = workspace.strip() or "__default__"
-    sess = data.get(key)
+    raw_key = workspace.strip() or "__default__"
+    norm_key = _normalize_workspace_key(workspace)
+    sess = data.get(norm_key) or data.get(raw_key)
     global_author = str(data.get("__author_info__") or "")
     if not isinstance(sess, dict):
         return {"ok": True, "found": False, "session": None, "author_info": global_author}
 
-    # 自动过滤已删除的失效文件路径，保证恢复后零报错
     clean_active = [p for p in (sess.get("active_order") or []) if _path_exists_on_disk(p)]
     clean_hidden = [p for p in (sess.get("hidden_paths") or []) if p in clean_active]
     clean_produced = [it for it in (sess.get("produced_items") or []) if isinstance(it, dict) and _path_exists_on_disk(it.get("path", ""))]
@@ -886,7 +980,7 @@ async def api_session_load(workspace: str = "") -> dict[str, Any]:
         "found": True,
         "author_info": str(sess.get("author_info") or global_author),
         "session": {
-            "workspace": key,
+            "workspace": norm_key,
             "active_order": clean_active,
             "hidden_paths": clean_hidden,
             "layer_styles": sess.get("layer_styles") or {},
@@ -894,6 +988,17 @@ async def api_session_load(workspace: str = "") -> dict[str, Any]:
             "pub_gallery": clean_gallery,
         },
     }
+
+
+@app.post("/api/session/save")
+async def api_session_save(req: SessionSavePayload) -> dict[str, Any]:
+    key = await asyncio.to_thread(_save_session_sync, req.model_dump())
+    return {"ok": True, "workspace": key}
+
+
+@app.get("/api/session/load")
+async def api_session_load(workspace: str = "") -> dict[str, Any]:
+    return await asyncio.to_thread(_load_session_sync, workspace)
 
 
 @app.websocket("/ws/control")

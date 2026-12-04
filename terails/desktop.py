@@ -166,28 +166,7 @@ def _start_backend(port: int, splash=None) -> None:
     server.run()
 
 
-_SPLASH_HTML = """<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8"/>
-<style>
-  html,body{margin:0;height:100%;background:#09090b;color:#e4e4e7;font-family:"Microsoft YaHei UI",system-ui,sans-serif;display:flex;align-items:center;justify-content:center;user-select:none;}
-  .box{text-align:center;width:280px;}
-  .logo{font-size:20px;font-weight:600;letter-spacing:.08em;color:#fafafa;margin-bottom:8px;}
-  .sub{font-size:12px;color:#a1a1aa;margin-bottom:18px;}
-  .bar{height:2px;width:100%;background:#27272a;border-radius:2px;overflow:hidden;position:relative;}
-  .bar::after{content:"";position:absolute;left:-40%;width:40%;height:100%;background:#e4e4e7;animation:slide 1.1s ease-in-out infinite;}
-  @keyframes slide{0%{left:-40%}100%{left:100%}}
-</style>
-</head>
-<body>
-  <div class="box">
-    <div class="logo">Terails</div>
-    <div class="sub">正在初始化空间分析引擎与工作台...</div>
-    <div class="bar"></div>
-  </div>
-</body>
-</html>"""
+_BLANK_DARK_HTML = "<!doctype html><html><body style='margin:0;background:#09090b'></body></html>"
 
 
 def _wait_and_load_main(win, port: int, url: str, splash=None, reveal_cb=None) -> None:
@@ -260,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     bridge = DesktopBridge(on_ready=_reveal_once)
     win = webview.create_window(
         title="Terails",
-        html=_SPLASH_HTML,
+        html=_BLANK_DARK_HTML,
         width=1460,
         height=920,
         min_size=(1100, 680),

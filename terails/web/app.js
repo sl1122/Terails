@@ -306,14 +306,19 @@ function reportUiState() {
 }
 
 function showAgentTelemetry(text, ttlMs = 6500) {
-  const pill = $("agentTelemetryPill");
-  const txt = $("agentTelemetryText");
-  if (!pill || !txt || !text) return;
-  txt.textContent = text;
-  pill.hidden = false;
+  const line = $("agentHairline");
+  const readout = $("agentReadout");
+  const txt = $("agentReadoutText");
+  if (!text) return;
+  if (line) line.classList.add("is-active");
+  if (readout && txt) {
+    txt.textContent = `AGENT · ${text}`;
+    readout.hidden = false;
+  }
   clearTimeout(showAgentTelemetry._timer);
   showAgentTelemetry._timer = setTimeout(() => {
-    pill.hidden = true;
+    if (line) line.classList.remove("is-active");
+    if (readout) readout.hidden = true;
   }, ttlMs);
 }
 
@@ -392,6 +397,7 @@ async function handleUiAction(action, payload = {}) {
   } else if (action === "request_decision") {
     state.pendingDecisionId = p.decision_id || "";
     switchTopTab("publication");
+    togglePubDrawer(true);
     updateGateBadge(true);
     if ($("decisionSub")) {
       $("decisionSub").textContent = p.summary || "⚡ Agent 正在等待你确认排布、.aprx 选项与备注...";
@@ -646,13 +652,43 @@ function applyBasemap(key) {
   }, 240);
 }
 
-function switchRail(name) {
+function toggleInspector(forceCollapsed = null) {
+  const grid = $("shellGrid");
+  if (!grid) return;
+  const next = forceCollapsed === null ? !grid.classList.contains("inspector-collapsed") : Boolean(forceCollapsed);
+  grid.classList.toggle("inspector-collapsed", next);
+  if (state.map) setTimeout(() => state.map.resize(), 60);
+}
+
+function togglePubDrawer(forceOpen = null) {
+  const ws = $("pubWorkspace");
+  const btn = $("btnTogglePubDrawer");
+  if (!ws) return;
+  const isCollapsed = ws.classList.contains("drawer-collapsed");
+  const open = forceOpen === null ? isCollapsed : Boolean(forceOpen);
+  ws.classList.toggle("drawer-collapsed", !open);
+  if (btn) {
+    btn.textContent = open ? "收起 ▸" : "交付 ◂";
+    btn.classList.toggle("active", open);
+  }
+}
+
+function switchRail(name, allowToggle = false) {
+  const grid = $("shellGrid");
   const map = {
     explorer: ["actExplorer", "paneExplorer"],
     toolbox: ["actToolbox", "paneToolbox"],
     carto: ["actCarto", "paneCarto"],
     settings: ["actSettings", "paneSettings"],
   };
+  const alreadyActive = $(map[name]?.[0])?.classList.contains("active");
+  if (allowToggle && alreadyActive && grid) {
+    toggleInspector();
+    return;
+  }
+  if (grid && grid.classList.contains("inspector-collapsed")) {
+    toggleInspector(false);
+  }
   Object.entries(map).forEach(([k, [btn, pane]]) => {
     const on = k === name;
     $(btn).classList.toggle("active", on);
@@ -2285,6 +2321,12 @@ async function ensureMapCatalogLoaded() {
     const cat = await api("/api/map/catalog");
     $("mapPreset").innerHTML = cat.presets.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
     $("mapPalette").innerHTML = cat.palettes.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
+    if (Array.isArray(cat.journal_styles) && cat.journal_styles.length && $("mapJournalStyle")) {
+      const cur = $("mapJournalStyle").value || "nature_minimal";
+      $("mapJournalStyle").innerHTML = cat.journal_styles
+        .map((s) => `<option value="${escapeHtml(s.id)}" ${s.id === cur ? "selected" : ""}>${escapeHtml(s.name)}</option>`)
+        .join("");
+    }
   } catch (_) {
     state.mapCatalogLoaded = false;
   }
@@ -2339,6 +2381,8 @@ async function loadConfigUI() {
 
     $("cfgBaseUrl").value = cfg.active_base_url || "";
     $("cfgModel").value = cfg.active_model || "";
+    if ($("chkAutoAuthor")) $("chkAutoAuthor").checked = Boolean(cfg.auto_attach_author);
+    if ($("inpLocalAuthor")) $("inpLocalAuthor").value = cfg.default_author_info || "";
 
     if (!state.workspace && cfg.last_workspace) {
       $("folderInput").value = cfg.last_workspace;
@@ -2515,10 +2559,17 @@ document.addEventListener("DOMContentLoaded", () => {
   initMapLibre();
   connectControlBus();
 
-  $("actExplorer").addEventListener("click", () => switchRail("explorer"));
-  $("actToolbox").addEventListener("click", () => switchRail("toolbox"));
-  $("actCarto").addEventListener("click", () => switchRail("carto"));
-  $("actSettings").addEventListener("click", () => switchRail("settings"));
+  $("actExplorer").addEventListener("click", () => switchRail("explorer", true));
+  $("actToolbox").addEventListener("click", () => switchRail("toolbox", true));
+  $("actCarto").addEventListener("click", () => switchRail("carto", true));
+  $("actSettings").addEventListener("click", () => switchRail("settings", true));
+  $("btnTogglePubDrawer")?.addEventListener("click", () => togglePubDrawer());
+  window.addEventListener("keydown", (ev) => {
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "b") {
+      ev.preventDefault();
+      toggleInspector();
+    }
+  });
 
   $("tabInteractive").addEventListener("click", () => switchTopTab("interactive"));
   $("tabPublication").addEventListener("click", () => switchTopTab("publication"));
@@ -2756,13 +2807,26 @@ document.addEventListener("DOMContentLoaded", () => {
   $("btnFitBounds").addEventListener("click", fitMapToLoadedLayers);
   $("btnGoPub").addEventListener("click", () => renderPublicationMap(false));
   $("btnRenderPub").addEventListener("click", () => renderPublicationMap(false));
-  $("btnPubQuickRender")?.addEventListener("click", () => renderPublicationMap(true));
   $("btnAutoLayout")?.addEventListener("click", runAutoLayoutAnalysis);
   document.querySelectorAll(".carto-live").forEach((el) => {
     const evType = el.tagName === "INPUT" && el.type === "text" ? "input" : "change";
     el.addEventListener(evType, scheduleLiveCartoPreview);
   });
   $("btnSubmitDecision")?.addEventListener("click", submitDeliveryDecision);
+  const saveAuthorPref = async () => {
+    try {
+      await api("/api/config/author", {
+        method: "POST",
+        body: JSON.stringify({
+          auto_attach_author: Boolean($("chkAutoAuthor")?.checked),
+          default_author_info: $("inpLocalAuthor")?.value?.trim() || "",
+        }),
+      });
+      setStatus("本地落款偏好已保存（仅存本机 ~/.terails/config.json）");
+    } catch (_) {}
+  };
+  $("chkAutoAuthor")?.addEventListener("change", saveAuthorPref);
+  $("inpLocalAuthor")?.addEventListener("change", saveAuthorPref);
   $("btnOpenPubDir").addEventListener("click", () => {
     if (state.lastPubPdf) api("/api/system/open-folder", { method: "POST", body: JSON.stringify({ path: state.lastPubPdf }) });
   });

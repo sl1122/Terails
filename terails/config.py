@@ -103,6 +103,8 @@ class TerailsConfig:
     theme: str = "dark"
     active_provider_id: str = "deepseek"
     providers: list[dict[str, Any]] = field(default_factory=list)
+    default_author_info: str = ""
+    auto_attach_author: bool = False
 
     def ensure_defaults(self) -> None:
         if not self.providers:
@@ -153,6 +155,8 @@ class TerailsConfig:
         return {
             "last_workspace": self.last_workspace,
             "output_root": self.output_root,
+            "default_author_info": self.default_author_info,
+            "auto_attach_author": bool(self.auto_attach_author),
             "theme": self.theme,
             "active_provider_id": active.id,
             "active_model": active.model,
@@ -182,7 +186,7 @@ def load_config() -> TerailsConfig:
     if path.exists():
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-            for k in ("last_workspace", "output_root", "theme", "active_provider_id", "providers"):
+            for k in ("last_workspace", "output_root", "theme", "active_provider_id", "providers", "default_author_info", "auto_attach_author"):
                 if k in raw:
                     setattr(cfg, k, raw[k])
         except (OSError, json.JSONDecodeError):
@@ -203,7 +207,9 @@ def save_config(cfg: TerailsConfig) -> TerailsConfig:
     cfg.ensure_defaults()
     path = _config_file()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(cfg), ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(asdict(cfg), ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
     return cfg
 
 

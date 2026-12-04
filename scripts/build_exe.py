@@ -47,6 +47,14 @@ def main() -> int:
         "matplotlib.backends.backend_agg",
         "--hidden-import",
         "matplotlib.backends.backend_pdf",
+        "--hidden-import",
+        "pyproj",
+        "--hidden-import",
+        "pyproj._datadir",
+        "--hidden-import",
+        "rasterio",
+        "--hidden-import",
+        "rasterio.sample",
         str(entry),
     ]
     print("[Terails Build] Running:", " ".join(cmd))

@@ -197,11 +197,59 @@ JOURNAL_STYLES: dict[str, dict[str, Any]] = {
 }
 
 
+def _custom_styles_dir() -> Path:
+    from .. import config as _cfg_mod
+
+    d = _cfg_mod.STATE_DIR / "styles"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def load_all_journal_styles() -> dict[str, dict[str, Any]]:
+    """合并内置期刊风格与 ~/.terails/styles/*.json 声明式扩展风格（零代码热扩展）。"""
+    merged = {k: dict(v) for k, v in JOURNAL_STYLES.items()}
+    try:
+        sdir = _custom_styles_dir()
+        for fp in sorted(sdir.glob("*.json")):
+            try:
+                raw = json.loads(fp.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and raw.get("id") and raw.get("name"):
+                    base = dict(JOURNAL_STYLES["nature_minimal"])
+                    base.update(raw)
+                    merged[str(raw["id"])] = base
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return merged
+
+
+def register_custom_journal_style(style_def: dict[str, Any]) -> dict[str, Any]:
+    """将 Agent 调研沉淀的新期刊风格以 JSON 持久化至 ~/.terails/styles/，永久生效。"""
+    import os
+    import re as _re
+
+    raw_id = str(style_def.get("id") or "").strip()
+    sid = _re.sub(r"[^a-zA-Z0-9_\-]", "_", raw_id).strip("_")
+    name = str(style_def.get("name") or "").strip()
+    if not sid or not name:
+        raise ValueError("自定义期刊风格必须提供非空的 id 与 name。")
+    merged = dict(JOURNAL_STYLES["nature_minimal"])
+    merged.update({k: v for k, v in style_def.items() if v is not None})
+    merged["id"] = sid
+    merged["name"] = name
+    dst = _custom_styles_dir() / f"{sid}.json"
+    tmp = dst.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, dst)
+    return {"ok": True, "style": merged, "file_path": str(dst)}
+
+
 def get_map_catalog() -> dict[str, Any]:
     return {
         "presets": list(JOURNAL_PRESETS.values()),
         "palettes": list(PALETTES.values()),
-        "journal_styles": list(JOURNAL_STYLES.values()),
+        "journal_styles": list(load_all_journal_styles().values()),
         "layout_modes": ["1x1", "1x2", "2x2"],
         "graticule_modes": [
             {"id": "lonlat_ticks", "name": "经纬度外刻度 (极简)"},
@@ -666,7 +714,8 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
 
     preset = JOURNAL_PRESETS.get(spec.preset_id, JOURNAL_PRESETS["nature_double"])
     pal = PALETTES.get(spec.palette_id, PALETTES["eco_atlas"])
-    theme = JOURNAL_STYLES.get(spec.journal_style, JOURNAL_STYLES["nature_minimal"])
+    all_styles = load_all_journal_styles()
+    theme = all_styles.get(spec.journal_style, all_styles["nature_minimal"])
     bins = detect_toolchain(fast=True)["binaries"]
     ogr2ogr = bins.get("ogr2ogr")
 
@@ -770,11 +819,12 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             from matplotlib.colors import BoundaryNorm
             from .symbology import DISCRETE_PALETTES, get_discrete_legend_entries, get_matplotlib_cmap, is_discrete_five_level
 
-            fig_w = max(w_in, 8.6 if spec.layout_mode == "1x2" else 9.0)
-            fig_h = max(h_in, 5.1 if spec.layout_mode == "1x2" else 7.6)
-            mfig, axes = plt.subplots(n_rows, n_cols, figsize=(fig_w, fig_h), dpi=180, facecolor="#FFFFFF")
+            fig_w = max(w_in, 8.8 if spec.layout_mode == "1x2" else 9.2)
+            fig_h = max(h_in, 5.2 if spec.layout_mode == "1x2" else 7.8)
+            mfig, axes = plt.subplots(n_rows, n_cols, figsize=(fig_w, fig_h), dpi=200 if spec.fast_preview else 240, facecolor="#FFFFFF")
             axes_flat = list(np.ravel(axes))
             panel_tags = ["(a)", "(b)", "(c)", "(d)"]
+            transformer_m = _build_lonlat_transformer([l.path for l in visible_layers])
 
             for p_idx, ax_p in enumerate(axes_flat):
                 if p_idx >= len(panel_items):
@@ -786,13 +836,13 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                 p_name = m_lyr.label.strip() or (gdb_lyr or p_obj.stem)
                 rendered_names.append(p_name)
 
-                ax_p.set_facecolor("#FAF9F5")
+                ax_p.set_facecolor(theme["bg"])
                 p_handles = []
                 if m_kind == "Raster":
                     arr_m, ext_m, vmin, vmax = m_data
                     low_n = (p_name + " " + p_obj.name).lower()
                     valid_v = arr_m.compressed()
-                    is_disc = is_discrete_five_level(valid_v)
+                    is_disc = is_discrete_five_level(valid_v) or (m_lyr.cmap.strip() in DISCRETE_PALETTES)
                     def_cm = ("water_cap_lv" if ("水" in low_n or "water" in low_n) else "dual_eval_lv") if is_disc else (
                         "terrain" if ("dem" in low_n or "高程" in low_n) else "viridis"
                     )
@@ -804,9 +854,9 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                     if is_disc:
                         norm = BoundaryNorm([0.5, 1.5, 2.5, 3.5, 4.5, 5.5], cm_obj.N)
                         ax_p.imshow(arr_m, extent=ext_m, cmap=cm_obj, norm=norm, alpha=min(max(m_lyr.alpha, 0.1), 1.0), origin="upper", interpolation="nearest", zorder=1)
-                        present = {int(round(x)) for x in np.unique(valid_v)}
-                        for col_hex, lvl_lbl in get_discrete_legend_entries(cm_name, present):
-                            p_handles.append(mpatches.Patch(facecolor=col_hex, edgecolor="#334155", linewidth=0.4, label=lvl_lbl))
+                        present = {int(round(x)) for x in np.unique(valid_v) if 1 <= int(round(x)) <= 5}
+                        for col_hex, lvl_lbl in get_discrete_legend_entries(cm_name, present or None):
+                            p_handles.append(Patch(facecolor=col_hex, edgecolor="#334155", linewidth=0.45, label=lvl_lbl))
                     else:
                         im = ax_p.imshow(arr_m, extent=ext_m, cmap=cm_obj, vmin=vmin, vmax=vmax, alpha=min(max(m_lyr.alpha, 0.1), 1.0), origin="upper", interpolation="nearest", zorder=1)
                         mfig.colorbar(im, ax=ax_p, fraction=0.036, pad=0.03)
@@ -855,44 +905,93 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                                 if poly and len(poly[0]) >= 3:
                                     ps.append(MplPolygon(np.array(poly[0])[:, :2], closed=True))
                         if ps:
-                            ax_p.add_collection(PatchCollection(ps, facecolor="none", edgecolor="#1E293B", linewidth=0.65, alpha=0.85, zorder=5))
+                            ax_p.add_collection(PatchCollection(ps, facecolor="none", edgecolor="#1E293B", linewidth=0.65, alpha=0.88, zorder=5))
                     elif s_kind == "Point":
                         pts = np.array([f["geometry"]["coordinates"][:2] for f in s_data if f.get("geometry") and f["geometry"].get("coordinates")])
                         if len(pts):
                             ax_p.scatter(pts[:, 0], pts[:, 1], s=10, c="#0F172A", edgecolors="#FFFFFF", linewidths=0.4, zorder=6)
 
+                ax_p.autoscale()
+                px0, px1 = ax_p.get_xlim()
+                py0, py1 = ax_p.get_ylim()
+                psx, psy = max(px1 - px0, 1e-6), max(py1 - py0, 1e-6)
+                # 子图同样预留图例与比例尺呼吸留白，防压盖
+                ax_p.set_xlim(px0 - psx * 0.08, px1 + psx * (0.20 if (spec.show_legend and p_handles) else 0.08))
+                ax_p.set_ylim(py0 - psy * 0.14, py1 + psy * 0.10)
                 ax_p.set_aspect("equal", adjustable="box")
-                ax_p.set_title(f"{panel_tags[p_idx]} {p_name}", loc="left", fontsize=preset["label_pt"] + 1.4, fontweight="bold", color="#111827", pad=6)
-                if spec.show_graticule:
-                    ax_p.grid(True, linestyle="--", linewidth=0.35, color="#CBD5E1", alpha=0.75)
-                ax_p.tick_params(labelsize=max(5.8, preset["label_pt"] - 1.2), length=2.2, colors="#475569")
-                for sp in ax_p.spines.values():
-                    sp.set_edgecolor("#334155")
-                    sp.set_linewidth(0.7)
-                if spec.show_north_arrow and p_idx == 0:
-                    ax_p.annotate("N", xy=(0.93, 0.94), xytext=(0.93, 0.80), xycoords="axes fraction", ha="center", va="center", fontsize=preset["label_pt"] + 1.0, fontweight="bold", color="#1E293B", arrowprops=dict(arrowstyle="-|>", color="#1E293B", lw=1.0))
-                if spec.show_legend and p_handles:
-                    ax_p.legend(handles=p_handles, loc="lower right", frameon=True, facecolor="#FFFFFF", edgecolor="#CBD5E1", framealpha=0.92, fontsize=max(5.8, preset["label_pt"] - 1.1), handlelength=1.1, labelspacing=0.35)
 
-            mfig.suptitle(spec.title, fontsize=preset["title_pt"] + 0.5, fontweight="bold", color="#111827", y=0.97)
+                is_deg_p = abs(px1 - px0) < 10.0 and abs(py1 - py0) < 10.0
+                _apply_journal_frame_and_graticule(ax_p, spec, preset, theme, transformer_m, is_deg_p)
+                ax_p.set_title(
+                    f"{panel_tags[p_idx]} {p_name}",
+                    loc="left",
+                    fontsize=preset["label_pt"] + 1.2,
+                    fontweight="normal" if theme.get("double_frame") else "bold",
+                    color=theme["ink"],
+                    pad=7 if theme.get("double_frame") else 5,
+                )
+                if spec.show_north_arrow and p_idx == 0:
+                    _draw_north_arrow(ax_p, spec.north_style, "tr", max(5.6, preset["label_pt"] - 0.6), theme["ink"])
+                if spec.show_scalebar and not is_deg_p and p_idx == len(panel_items) - 1:
+                    cx0, cx1 = ax_p.get_xlim()
+                    cy0, cy1 = ax_p.get_ylim()
+                    _draw_scalebar(ax_p, cx0, cx1, cy0, cy1, spec.scale_style, "bl", max(5.4, preset["label_pt"] - 0.6), theme["legend_bg"], theme["ink"])
+                if spec.show_legend and p_handles:
+                    leg_p = ax_p.legend(
+                        handles=p_handles,
+                        loc="lower right",
+                        frameon=True,
+                        facecolor=theme["legend_bg"],
+                        edgecolor=theme["legend_edge"],
+                        framealpha=0.92,
+                        fontsize=max(5.4, preset["label_pt"] - 1.0),
+                        handlelength=1.1,
+                        labelspacing=0.36,
+                    )
+                    leg_p.get_frame().set_linewidth(0.55)
+
+            mfig.suptitle(
+                spec.title,
+                fontsize=preset["title_pt"] + 0.5,
+                fontweight="normal" if theme.get("double_frame") else "bold",
+                color=theme["ink"],
+                y=0.975,
+            )
             if spec.subtitle:
-                mfig.text(0.5, 0.925, spec.subtitle, ha="center", fontsize=preset["label_pt"], color="#4B5563")
+                mfig.text(0.5, 0.928, spec.subtitle, ha="center", fontsize=preset["label_pt"], color=theme["muted"])
             if spec.author_info and spec.author_info.strip():
                 mfig.text(
                     0.97, 0.015, spec.author_info.strip(),
                     ha="right", va="bottom",
                     fontsize=max(6.2, preset["label_pt"] - 0.6),
-                    color="#475569", linespacing=1.3,
+                    color=theme["muted"], linespacing=1.3,
                 )
-            mfig.subplots_adjust(left=0.06, right=0.97, bottom=0.09 if spec.author_info.strip() else 0.07, top=0.86, wspace=0.22, hspace=0.28)
+            mfig.subplots_adjust(left=0.07, right=0.96, bottom=0.09 if spec.author_info.strip() else 0.07, top=0.86, wspace=0.26, hspace=0.30)
 
             from .recipes import sanitize_output_stem, unique_output_path
+
+            if spec.fast_preview:
+                out_png = out_dir / "_live_preview.png"
+                mfig.savefig(out_png, dpi=220, facecolor="#FFFFFF", bbox_inches="tight", pad_inches=0.14)
+                plt.close(mfig)
+                return {
+                    "ok": True,
+                    "fast_preview": True,
+                    "layout_mode": spec.layout_mode,
+                    "panel_count": len(panel_items),
+                    "preview_png": str(out_png),
+                    "publication_pdf": "",
+                    "native_aprx_script": "",
+                    "rendered_layers": rendered_names,
+                    "skipped_layers": skipped_layers,
+                    "preset": preset,
+                }
 
             base_stem = sanitize_output_stem(spec.title, fallback="科研组图")
             out_png = unique_output_path(out_dir, f"{base_stem}_{spec.layout_mode}", ".png")
             out_pdf = unique_output_path(out_dir, f"{base_stem}_{spec.layout_mode}_{spec.export_dpi}dpi", ".pdf")
-            mfig.savefig(out_png, dpi=220, facecolor="#FFFFFF")
-            mfig.savefig(out_pdf, dpi=spec.export_dpi, facecolor="#FFFFFF")
+            mfig.savefig(out_png, dpi=360, facecolor="#FFFFFF", bbox_inches="tight", pad_inches=0.14)
+            mfig.savefig(out_pdf, dpi=spec.export_dpi, facecolor="#FFFFFF", bbox_inches="tight", pad_inches=0.14)
             plt.close(mfig)
             aprx_script = _write_native_aprx_script(spec, out_dir)
             return {
@@ -1005,9 +1104,36 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                 ax.add_collection(PatchCollection(patches, facecolor="none", edgecolor=edge, linewidths=lw, alpha=0.95, zorder=z_idx + 0.5))
                 legend_handles.append(Patch(facecolor="none" if fill_alpha <= 0.12 else face, edgecolor=edge, linewidth=1.0, alpha=0.95, label=f"{short_label} ({len(data)})"))
             else:
-                alpha_val = min(lyr.alpha, 0.55) if poly_count >= 2 else lyr.alpha
-                ax.add_collection(PatchCollection(patches, facecolor=face, edgecolor=edge, linewidths=lw, alpha=alpha_val, zorder=z_idx))
-                legend_handles.append(Patch(facecolor=face, edgecolor=edge, linewidth=0.7, alpha=alpha_val, label=f"{short_label} ({len(data)})"))
+                # 若面图层包含数值评价/统计字段且要素>=5，自动启用五分位分级填色（Choropleth）
+                choro_field = None
+                choro_vals = None
+                if len(data) >= 5 and len(patches) == len(data):
+                    cands = ["N_score", "score", "Score", "density", "Density", "value", "VALUE", "index", "GDP", "pop", "指数", "密度", "容量", "得分"]
+                    p0 = (data[0].get("properties") or {})
+                    for cf in cands:
+                        if cf in p0:
+                            try:
+                                vs = np.array([float((f.get("properties") or {}).get(cf)) for f in data], dtype=float)
+                                if np.all(np.isfinite(vs)) and len(np.unique(np.round(vs, 4))) >= 5:
+                                    choro_field, choro_vals = cf, vs
+                                    break
+                            except (TypeError, ValueError):
+                                pass
+                alpha_val = min(lyr.alpha, 0.72) if poly_count >= 2 else min(lyr.alpha, 0.85)
+                if choro_field and choro_vals is not None:
+                    q_edges = np.quantile(choro_vals, [0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
+                    q_cols = ["#f7fbff", "#c6dbef", "#6baed6", "#2171b5", "#084594"] if lyr.cmap == "cividis_lv" else ["#eff3ff", "#bdd7e7", "#6baed6", "#3182bd", "#08519c"]
+                    q_tags = ["低", "较低", "一般", "较高", "高"]
+                    bins_idx = np.clip(np.digitize(choro_vals, q_edges[1:-1], right=True), 0, 4)
+                    f_colors = [q_cols[i] for i in bins_idx]
+                    ax.add_collection(PatchCollection(patches, facecolor=f_colors, edgecolor=edge, linewidths=max(lw, 0.45), alpha=alpha_val, zorder=z_idx))
+                    for ci in range(5):
+                        legend_handles.append(
+                            Patch(facecolor=q_cols[ci], edgecolor=edge, linewidth=0.5, alpha=alpha_val, label=f"{choro_field}: {q_edges[ci]:.1f}–{q_edges[ci+1]:.1f} ({q_tags[ci]})")
+                        )
+                else:
+                    ax.add_collection(PatchCollection(patches, facecolor=face, edgecolor=edge, linewidths=lw, alpha=alpha_val, zorder=z_idx))
+                    legend_handles.append(Patch(facecolor=face, edgecolor=edge, linewidth=0.7, alpha=alpha_val, label=f"{short_label} ({len(data)})"))
             for lx, ly, ltxt in label_anchors[:25]:
                 ax.text(
                     lx, ly, ltxt, fontsize=preset["label_pt"] + 1.0, fontweight="bold", color="#1E3A5F",
@@ -1019,20 +1145,43 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
 
         elif kind == "Line":
             lines = []
+            line_weights = []
+            w_field = None
+            if len(data) >= 5:
+                p0 = data[0].get("properties") or {}
+                for cf in ("flow", "weight", "grade", "level", "rank", "CLASS", "WIDTH", "流量", "等级", "权重"):
+                    if cf in p0:
+                        try:
+                            ws = [float((f.get("properties") or {}).get(cf)) for f in data]
+                            if all(np.isfinite(ws)) and len(set(round(x, 3) for x in ws)) >= 3 and min(ws) >= 0:
+                                w_field = cf
+                                break
+                        except (TypeError, ValueError):
+                            pass
             for feat in data:
                 geom = feat.get("geometry")
                 if not geom:
                     continue
+                wv = float((feat.get("properties") or {}).get(w_field, 1.0)) if w_field else 1.0
                 if geom["type"] == "LineString":
                     lines.append(np.array(geom["coordinates"])[:, :2])
+                    line_weights.append(wv)
                 elif geom["type"] == "MultiLineString":
                     for seg in geom["coordinates"]:
                         lines.append(np.array(seg)[:, :2])
+                        line_weights.append(wv)
             if not lines:
                 continue
             color = lyr.color or pal["line"]
-            ax.add_collection(LineCollection(lines, colors=color, linewidths=0.45, alpha=lyr.alpha, zorder=z_idx + 1))
-            legend_handles.append(Line2D([0], [0], color=color, lw=1.1, label=f"{short_label} ({len(data)})"))
+            if w_field and line_weights:
+                wa = np.asarray(line_weights, dtype=float)
+                wmin, wmax = float(wa.min()), float(wa.max())
+                lws = 0.45 + 1.35 * (wa - wmin) / max(wmax - wmin, 1e-6)
+                ax.add_collection(LineCollection(lines, colors=color, linewidths=lws.tolist(), alpha=lyr.alpha, zorder=z_idx + 1))
+                legend_handles.append(Line2D([0], [0], color=color, lw=1.4, label=f"{short_label} (按{w_field}分级)"))
+            else:
+                ax.add_collection(LineCollection(lines, colors=color, linewidths=0.45, alpha=lyr.alpha, zorder=z_idx + 1))
+                legend_handles.append(Line2D([0], [0], color=color, lw=1.1, label=f"{short_label} ({len(data)})"))
 
         elif kind == "Point":
             coords = []
@@ -1213,7 +1362,8 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     ax_pos = ax.get_position()
     title_x = ax_pos.x0
     title_y = min(0.955, ax_pos.y1 + (0.058 if spec.subtitle else 0.036))
-    fig.text(title_x, title_y, spec.title, fontsize=preset["title_pt"], fontweight="bold", color=theme["ink"])
+    title_weight = "normal" if theme.get("double_frame") else "bold"
+    fig.text(title_x, title_y, spec.title, fontsize=preset["title_pt"], fontweight=title_weight, color=theme["ink"])
     if spec.subtitle:
         fig.text(title_x, ax_pos.y1 + 0.022, spec.subtitle, fontsize=max(5.8, preset["label_pt"] - 0.1), color=theme["muted"])
     if spec.author_info and spec.author_info.strip():
@@ -1254,6 +1404,34 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             )
             leg.get_frame().set_linewidth(0.55)
             leg.set_zorder(26)
+
+        # 实测图例包围盒碰撞二次校验（get_window_extent）：若图例仍侵入数据外包，自动微扩对应侧留白 1 次
+        if spec.legend_loc not in {"outside_right", "outside_bottom"}:
+            try:
+                fig.canvas.draw()
+                rend = fig.canvas.get_renderer()
+                leg_bbox = leg.get_window_extent(renderer=rend).transformed(ax.transData.inverted())
+                ov_x = max(0.0, min(leg_bbox.x1, xmax) - max(leg_bbox.x0, xmin))
+                ov_y = max(0.0, min(leg_bbox.y1, ymax) - max(leg_bbox.y0, ymin))
+                leg_w = max(leg_bbox.x1 - leg_bbox.x0, 1e-6)
+                leg_h = max(leg_bbox.y1 - leg_bbox.y0, 1e-6)
+                if (ov_x * ov_y) / (leg_w * leg_h) > 0.25:
+                    cx_cur0, cx_cur1 = ax.get_xlim()
+                    cy_cur0, cy_cur1 = ax.get_ylim()
+                    leg_cx = 0.5 * (leg_bbox.x0 + leg_bbox.x1)
+                    leg_cy = 0.5 * (leg_bbox.y0 + leg_bbox.y1)
+                    if leg_cx < 0.5 * (cx_cur0 + cx_cur1):
+                        cx_cur0 -= span_x * 0.14
+                    else:
+                        cx_cur1 += span_x * 0.14
+                    if leg_cy < 0.5 * (cy_cur0 + cy_cur1):
+                        cy_cur0 -= span_y * 0.10
+                    else:
+                        cy_cur1 += span_y * 0.10
+                    ax.set_xlim(cx_cur0, cx_cur1)
+                    ax.set_ylim(cy_cur0, cy_cur1)
+            except Exception:
+                pass
         elif leg_loc == "outside_right":
             leg = ax.legend(
                 handles=legend_handles,
@@ -1308,6 +1486,34 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             )
             leg.get_frame().set_linewidth(0.55)
             leg.set_zorder(26)
+
+        # 实测图例包围盒碰撞二次校验（get_window_extent）：若图例仍侵入数据外包，自动微扩对应侧留白 1 次
+        if spec.legend_loc not in {"outside_right", "outside_bottom"}:
+            try:
+                fig.canvas.draw()
+                rend = fig.canvas.get_renderer()
+                leg_bbox = leg.get_window_extent(renderer=rend).transformed(ax.transData.inverted())
+                ov_x = max(0.0, min(leg_bbox.x1, xmax) - max(leg_bbox.x0, xmin))
+                ov_y = max(0.0, min(leg_bbox.y1, ymax) - max(leg_bbox.y0, ymin))
+                leg_w = max(leg_bbox.x1 - leg_bbox.x0, 1e-6)
+                leg_h = max(leg_bbox.y1 - leg_bbox.y0, 1e-6)
+                if (ov_x * ov_y) / (leg_w * leg_h) > 0.25:
+                    cx_cur0, cx_cur1 = ax.get_xlim()
+                    cy_cur0, cy_cur1 = ax.get_ylim()
+                    leg_cx = 0.5 * (leg_bbox.x0 + leg_bbox.x1)
+                    leg_cy = 0.5 * (leg_bbox.y0 + leg_bbox.y1)
+                    if leg_cx < 0.5 * (cx_cur0 + cx_cur1):
+                        cx_cur0 -= span_x * 0.14
+                    else:
+                        cx_cur1 += span_x * 0.14
+                    if leg_cy < 0.5 * (cy_cur0 + cy_cur1):
+                        cy_cur0 -= span_y * 0.10
+                    else:
+                        cy_cur1 += span_y * 0.10
+                    ax.set_xlim(cx_cur0, cx_cur1)
+                    ax.set_ylim(cy_cur0, cy_cur1)
+            except Exception:
+                pass
 
     from .recipes import sanitize_output_stem, unique_output_path
 

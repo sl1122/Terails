@@ -217,17 +217,19 @@ class ControlBus:
                 pass
 
     def _save_decision_history(self) -> None:
+        import os
+
         try:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
-            (STATE_DIR / "decision_history.json").write_text(
-                json.dumps(self._decision_history[-30:], ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            hist_p = STATE_DIR / "decision_history.json"
+            tmp_h = hist_p.with_suffix(".json.tmp")
+            tmp_h.write_text(json.dumps(self._decision_history[-30:], ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp_h, hist_p)
             if self._latest_decision:
-                (STATE_DIR / "decision_inbox.json").write_text(
-                    json.dumps(self._latest_decision, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
+                inb_p = STATE_DIR / "decision_inbox.json"
+                tmp_i = inb_p.with_suffix(".json.tmp")
+                tmp_i.write_text(json.dumps(self._latest_decision, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp_i, inb_p)
         except Exception:
             pass
 

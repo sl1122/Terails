@@ -462,6 +462,95 @@ def test_layout_analysis_and_free_drag_coords(tmp_path: Path) -> None:
     assert Path(rr.json()["preview_png"]).exists()
 
 
+def test_open_file_blocks_executables_and_session_key_normalized(tmp_path: Path) -> None:
+    """验证 /api/system/open-file 拦截可执行文件，以及会话路径大小写/末尾斜杠归一化。"""
+    c = TestClient(app)
+    bad = tmp_path / "danger.bat"
+    bad.write_text("echo hi", encoding="utf-8")
+    r_blk = c.post("/api/system/open-file", json={"path": str(bad)})
+    assert r_blk.status_code == 403
+
+    real_f = tmp_path / "ok.shp"
+    real_f.write_text("dummy", encoding="utf-8")
+    ws_a = str(tmp_path) + "\\"
+    ws_b = str(tmp_path).upper()
+    assert c.post("/api/session/save", json={"workspace": ws_a, "active_order": [str(real_f)]}).status_code == 200
+    r_ld = c.get("/api/session/load", params={"workspace": ws_b})
+    assert r_ld.status_code == 200 and r_ld.json()["found"] is True
+    assert r_ld.json()["session"]["active_order"] == [str(real_f)]
+
+
+def test_polygon_choropleth_and_local_author_pref(tmp_path: Path) -> None:
+    """验证 Polygon 五分位属性分级填色、Cividis 色盲安全色带与本地常驻落款开关。"""
+    from terails.core.symbology import DISCRETE_PALETTES, OKABE_ITO_COLORS
+
+    assert "cividis_lv" in DISCRETE_PALETTES
+    assert len(OKABE_ITO_COLORS) >= 7
+
+    c = TestClient(app)
+    r_auth = c.post("/api/config/author", json={"auto_attach_author": True, "default_author_info": "GeoLab Team"})
+    assert r_auth.status_code == 200 and r_auth.json()["auto_attach_author"] is True
+    assert c.get("/api/config").json()["default_author_info"] == "GeoLab Team"
+
+    feats = []
+    for i in range(6):
+        x0 = 114.10 + i * 0.02
+        feats.append(
+            {
+                "type": "Feature",
+                "properties": {"NAME": f"D{i+1}", "score": float((i + 1) * 15)},
+                "geometry": {"type": "Polygon", "coordinates": [[[x0, 30.50], [x0 + 0.018, 30.50], [x0 + 0.018, 30.54], [x0, 30.54], [x0, 30.50]]]},
+            }
+        )
+    gj = tmp_path / "zones.geojson"
+    gj.write_text(json.dumps({"type": "FeatureCollection", "features": feats}), encoding="utf-8")
+    rr = c.post(
+        "/api/map/render",
+        json={
+            "title": "分区分位数分级填色测试",
+            "journal_style": "nature_minimal",
+            "graticule_mode": "lonlat_ticks",
+            "fast_preview": True,
+            "layers": [{"path": str(gj), "label": "评价分区", "cmap": "cividis_lv", "alpha": 0.85, "visible": True}],
+        },
+    )
+    assert rr.status_code == 200
+    assert Path(rr.json()["preview_png"]).exists()
+
+
+def test_custom_declarative_journal_style_and_lru_prune(tmp_path: Path) -> None:
+    """验证声明式 ~/.terails/styles/*.json 热注册与缓存 LRU 清理逻辑。"""
+    from terails.server import _prune_dir_lru
+
+    c = TestClient(app)
+    r_reg = c.post(
+        "/api/map/styles/register",
+        json={
+            "id": "acta_ecologica",
+            "name": "《生态学报》双栏极简",
+            "bg": "#FFFFFF",
+            "ink": "#14532D",
+            "double_frame": True,
+        },
+    )
+    assert r_reg.status_code == 200
+    assert Path(r_reg.json()["file_path"]).exists()
+
+    cat = c.get("/api/map/catalog").json()
+    assert any(s["id"] == "acta_ecologica" for s in cat["journal_styles"])
+
+    cache_d = tmp_path / "cache"
+    cache_d.mkdir()
+    for i in range(6):
+        (cache_d / f"f{i}.png").write_bytes(b"x" * 1024)
+    removed = _prune_dir_lru(cache_d, max_files=3, max_mb=10.0)
+    assert removed == 3
+    assert len(list(cache_d.glob("*.png"))) == 3
+
+
+
+
+
 
 
 
