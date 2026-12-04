@@ -236,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     bridge = DesktopBridge(on_ready=_reveal_once)
     win = webview.create_window(
         title="Terails",
-        html=_SPLASH_HTML,
+        html="<html><body style='margin:0;background:#0b0b0e'></body></html>",
         width=1460,
         height=920,
         min_size=(1100, 680),
