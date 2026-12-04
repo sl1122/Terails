@@ -916,10 +916,13 @@ def _normalize_workspace_key(workspace: str) -> str:
     raw = str(workspace or "").strip()
     if not raw:
         return "__default__"
+    normalized = raw.replace("\\", "/")
+    if len(normalized) > 1:
+        normalized = normalized.rstrip("/") or "/"
     try:
-        return Path(raw).resolve().as_posix().rstrip("/").lower()
+        return Path(normalized).resolve().as_posix().rstrip("/").lower()
     except Exception:
-        return raw.replace("\\", "/").rstrip("/").lower()
+        return normalized.rstrip("/").lower()
 
 
 def _sessions_file() -> Path:

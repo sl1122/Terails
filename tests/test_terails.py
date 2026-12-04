@@ -474,10 +474,13 @@ def test_open_file_blocks_executables_and_session_key_normalized(tmp_path: Path)
     real_f.write_text("dummy", encoding="utf-8")
     ws_a = str(tmp_path) + "\\"
     ws_b = str(tmp_path).upper()
+    ws_c = str(tmp_path).replace("\\", "/") + "/"
     assert c.post("/api/session/save", json={"workspace": ws_a, "active_order": [str(real_f)]}).status_code == 200
     r_ld = c.get("/api/session/load", params={"workspace": ws_b})
     assert r_ld.status_code == 200 and r_ld.json()["found"] is True
     assert r_ld.json()["session"]["active_order"] == [str(real_f)]
+    r_ld_slash = c.get("/api/session/load", params={"workspace": ws_c})
+    assert r_ld_slash.status_code == 200 and r_ld_slash.json()["found"] is True
 
 
 def test_polygon_choropleth_and_local_author_pref(tmp_path: Path) -> None:
