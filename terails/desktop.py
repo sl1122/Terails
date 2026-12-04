@@ -166,9 +166,6 @@ def _start_backend(port: int, splash=None) -> None:
     server.run()
 
 
-_BLANK_DARK_HTML = "<!doctype html><html><body style='margin:0;background:#09090b'></body></html>"
-
-
 def _wait_and_load_main(win, port: int, url: str, splash=None, reveal_cb=None) -> None:
     if _wait_for_port(port, timeout=20.0):
         if splash:
@@ -239,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     bridge = DesktopBridge(on_ready=_reveal_once)
     win = webview.create_window(
         title="Terails",
-        html=_BLANK_DARK_HTML,
+        html=_SPLASH_HTML,
         width=1460,
         height=920,
         min_size=(1100, 680),

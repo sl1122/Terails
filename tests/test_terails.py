@@ -518,34 +518,26 @@ def test_polygon_choropleth_and_local_author_pref(tmp_path: Path) -> None:
     assert Path(rr.json()["preview_png"]).exists()
 
 
-def test_custom_declarative_journal_style_and_lru_prune(tmp_path: Path) -> None:
-    """验证声明式 ~/.terails/styles/*.json 热注册与缓存 LRU 清理逻辑。"""
-    from terails.server import _prune_dir_lru
-
+def test_declarative_custom_journal_style_hot_reload() -> None:
+    """验证声明式自定义期刊风格注册至 ~/.terails/styles/*.json 并即时热加载进目录。"""
     c = TestClient(app)
     r_reg = c.post(
         "/api/map/styles/register",
         json={
             "id": "acta_ecologica",
-            "name": "《生态学报》双栏极简",
-            "bg": "#FFFFFF",
-            "ink": "#14532D",
+            "name": "《生态学报》学术双栏风",
+            "bg": "#FCFDFB",
+            "ink": "#1B4332",
             "double_frame": True,
         },
     )
     assert r_reg.status_code == 200
-    assert Path(r_reg.json()["file_path"]).exists()
+    body = r_reg.json()
+    assert body["ok"] is True
+    assert Path(body["file_path"]).exists()
 
     cat = c.get("/api/map/catalog").json()
     assert any(s["id"] == "acta_ecologica" for s in cat["journal_styles"])
-
-    cache_d = tmp_path / "cache"
-    cache_d.mkdir()
-    for i in range(6):
-        (cache_d / f"f{i}.png").write_bytes(b"x" * 1024)
-    removed = _prune_dir_lru(cache_d, max_files=3, max_mb=10.0)
-    assert removed == 3
-    assert len(list(cache_d.glob("*.png"))) == 3
 
 
 

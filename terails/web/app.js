@@ -2322,9 +2322,9 @@ async function ensureMapCatalogLoaded() {
     $("mapPreset").innerHTML = cat.presets.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
     $("mapPalette").innerHTML = cat.palettes.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join("");
     if (Array.isArray(cat.journal_styles) && cat.journal_styles.length && $("mapJournalStyle")) {
-      const cur = $("mapJournalStyle").value || "nature_minimal";
+      const prev = $("mapJournalStyle").value || "nature_minimal";
       $("mapJournalStyle").innerHTML = cat.journal_styles
-        .map((s) => `<option value="${escapeHtml(s.id)}" ${s.id === cur ? "selected" : ""}>${escapeHtml(s.name)}</option>`)
+        .map((s) => `<option value="${escapeHtml(s.id)}" ${s.id === prev ? "selected" : ""}>${escapeHtml(s.name)}</option>`)
         .join("");
     }
   } catch (_) {

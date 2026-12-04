@@ -197,7 +197,7 @@ JOURNAL_STYLES: dict[str, dict[str, Any]] = {
 }
 
 
-def _custom_styles_dir() -> Path:
+def _styles_plugin_dir() -> Path:
     from .. import config as _cfg_mod
 
     d = _cfg_mod.STATE_DIR / "styles"
@@ -206,50 +206,53 @@ def _custom_styles_dir() -> Path:
 
 
 def load_all_journal_styles() -> dict[str, dict[str, Any]]:
-    """合并内置期刊风格与 ~/.terails/styles/*.json 声明式扩展风格（零代码热扩展）。"""
-    merged = {k: dict(v) for k, v in JOURNAL_STYLES.items()}
-    try:
-        sdir = _custom_styles_dir()
-        for fp in sorted(sdir.glob("*.json")):
-            try:
-                raw = json.loads(fp.read_text(encoding="utf-8"))
-                if isinstance(raw, dict) and raw.get("id") and raw.get("name"):
-                    base = dict(JOURNAL_STYLES["nature_minimal"])
-                    base.update(raw)
-                    merged[str(raw["id"])] = base
-            except Exception:
+    """合并内置期刊风格与 ~/.terails/styles/*.json 声明式扩展风格（零代码侵入热加载）。"""
+    merged = dict(JOURNAL_STYLES)
+    sdir = _styles_plugin_dir()
+    for jf in sorted(sdir.glob("*.json")):
+        try:
+            raw = json.loads(jf.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
                 continue
-    except Exception:
-        pass
+            sid = str(raw.get("id") or jf.stem).strip()
+            if not sid:
+                continue
+            base = dict(JOURNAL_STYLES["nature_minimal"])
+            base.update(raw)
+            base["id"] = sid
+            base["name"] = str(base.get("name") or sid)
+            merged[sid] = base
+        except Exception:
+            continue
     return merged
 
 
 def register_custom_journal_style(style_def: dict[str, Any]) -> dict[str, Any]:
-    """将 Agent 调研沉淀的新期刊风格以 JSON 持久化至 ~/.terails/styles/，永久生效。"""
+    """将 Agent 调研出的新期刊/学科出图风格以声明式 JSON 持久化至 ~/.terails/styles/。"""
     import os
-    import re as _re
+    import re
 
-    raw_id = str(style_def.get("id") or "").strip()
-    sid = _re.sub(r"[^a-zA-Z0-9_\-]", "_", raw_id).strip("_")
-    name = str(style_def.get("name") or "").strip()
-    if not sid or not name:
-        raise ValueError("自定义期刊风格必须提供非空的 id 与 name。")
-    merged = dict(JOURNAL_STYLES["nature_minimal"])
-    merged.update({k: v for k, v in style_def.items() if v is not None})
-    merged["id"] = sid
-    merged["name"] = name
-    dst = _custom_styles_dir() / f"{sid}.json"
-    tmp = dst.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(merged, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, dst)
-    return {"ok": True, "style": merged, "file_path": str(dst)}
+    sid = re.sub(r"[^a-zA-Z0-9_\-]+", "_", str(style_def.get("id") or "").strip()).strip("_").lower()
+    if not sid:
+        raise ValueError("风格 id 不能为空且需为英文/数字标识")
+    base = dict(JOURNAL_STYLES["nature_minimal"])
+    base.update({k: v for k, v in style_def.items() if v is not None})
+    base["id"] = sid
+    base["name"] = str(base.get("name") or sid)
+    target = _styles_plugin_dir() / f"{sid}.json"
+    tmp = target.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(base, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, target)
+    return {"ok": True, "style": base, "file_path": str(target)}
 
 
 def get_map_catalog() -> dict[str, Any]:
+    styles_all = load_all_journal_styles()
     return {
         "presets": list(JOURNAL_PRESETS.values()),
         "palettes": list(PALETTES.values()),
-        "journal_styles": list(load_all_journal_styles().values()),
+        "journal_styles": list(styles_all.values()),
+        "styles_dir": str(_styles_plugin_dir()),
         "layout_modes": ["1x1", "1x2", "2x2"],
         "graticule_modes": [
             {"id": "lonlat_ticks", "name": "经纬度外刻度 (极简)"},
@@ -715,7 +718,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
     preset = JOURNAL_PRESETS.get(spec.preset_id, JOURNAL_PRESETS["nature_double"])
     pal = PALETTES.get(spec.palette_id, PALETTES["eco_atlas"])
     all_styles = load_all_journal_styles()
-    theme = all_styles.get(spec.journal_style, all_styles["nature_minimal"])
+    theme = all_styles.get(spec.journal_style, JOURNAL_STYLES["nature_minimal"])
     bins = detect_toolchain(fast=True)["binaries"]
     ogr2ogr = bins.get("ogr2ogr")
 

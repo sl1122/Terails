@@ -50,7 +50,7 @@ def main() -> int:
         "--hidden-import",
         "pyproj",
         "--hidden-import",
-        "pyproj._datadir",
+        "pyproj.datadir",
         "--hidden-import",
         "rasterio",
         "--hidden-import",

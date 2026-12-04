@@ -393,7 +393,7 @@ async def api_raster_xyz_tile(sig: str, z: int, x: int, y: int) -> Response:
     )
 
 
-class RegisterJournalStyleRequest(BaseModel):
+class CustomStyleRequest(BaseModel):
     id: str = Field(..., min_length=2, max_length=48)
     name: str = Field(..., min_length=1, max_length=64)
     bg: str = "#FFFFFF"
@@ -407,45 +407,43 @@ class RegisterJournalStyleRequest(BaseModel):
     legend_edge: str = "#D1D5DB"
 
 
-def _prune_dir_lru(dir_path: Path, max_files: int = 2000, max_mb: float = 80.0) -> int:
-    """轻量按修改时间清理过期缓存（仅用于瓦片与 GeoJSON 缓存，绝不触碰用户成果）。"""
-    if not dir_path.exists():
-        return 0
-    files = [p for p in dir_path.rglob("*") if p.is_file()]
-    total_bytes = sum(p.stat().st_size for p in files)
-    limit_bytes = int(max_mb * 1024 * 1024)
-    if len(files) <= max_files and total_bytes <= limit_bytes:
-        return 0
-    files.sort(key=lambda p: p.stat().st_mtime)
-    removed = 0
-    for p in files:
-        if len(files) - removed <= max_files and total_bytes <= limit_bytes:
-            break
-        try:
-            sz = p.stat().st_size
-            p.unlink(missing_ok=True)
-            total_bytes -= sz
-            removed += 1
-        except OSError:
-            continue
-    return removed
-
-
-@app.on_event("startup")
-async def _startup_cache_housekeeping() -> None:
-    await asyncio.to_thread(_prune_dir_lru, STATE_DIR / "tile_cache", 2500, 60.0)
-    await asyncio.to_thread(_prune_dir_lru, STATE_DIR / "geojson_cache", 80, 120.0)
-
-
 @app.post("/api/map/styles/register")
-async def api_register_journal_style(req: RegisterJournalStyleRequest) -> dict[str, Any]:
-    """声明式注册新科研期刊风格至 ~/.terails/styles/{id}.json（零代码热扩展）。"""
+async def api_register_custom_style(req: CustomStyleRequest) -> dict[str, Any]:
+    """声明式注册新期刊/学科出图风格至 ~/.terails/styles/*.json，零代码侵入热生效。"""
     from .core.map_engine import register_custom_journal_style
 
     try:
         return await asyncio.to_thread(register_custom_journal_style, req.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _prune_cache_dir(cache_dir: Path, max_files: int) -> int:
+    if not cache_dir.exists():
+        return 0
+    files = [f for f in cache_dir.rglob("*") if f.is_file()]
+    if len(files) <= max_files:
+        return 0
+    files.sort(key=lambda p: p.stat().st_mtime)
+    removed = 0
+    for f in files[: len(files) - max_files]:
+        try:
+            f.unlink(missing_ok=True)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+@app.on_event("startup")
+async def _startup_cache_maintenance() -> None:
+    """后台极轻量 LRU 缓存巡检，防止瓦片与临时 GeoJSON 缓存长期无限膨胀。"""
+    def _run() -> None:
+        _prune_cache_dir(STATE_DIR / "tile_cache", 1500)
+        _prune_cache_dir(STATE_DIR / "geojson_cache", 60)
+        _prune_cache_dir(STATE_DIR / "raster_tiles", 400)
+
+    asyncio.create_task(asyncio.to_thread(_run))
 
 
 @app.get("/api/map/catalog")
