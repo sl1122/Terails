@@ -1,8 +1,14 @@
 #!/bin/sh
 # pre-commit：功能防遮盖/防死机筛查 + 核心回归测试。
-# 与原 .git/hooks/pre-commit 逻辑一致，仅修复解释器解析：
+#
+# 解释器解析：$TERAILS_TEST_PYTHON → py -3.12（需同时可导入 fastapi 与 pytest）→ python
 # 裸 `python` 在部分环境缺少 fastapi / pytest，会把纯文档提交也误拦。
-# 解析顺序：$TERAILS_TEST_PYTHON → py -3.12（需同时可导入 fastapi 与 pytest）→ python
+#
+# 筛查口径（T-03，A-03/R12 踩过的坑）：`functional_audit.py` 原本扫**工作区全量**，
+# 别人未提交的在途改动（如删了 DOM id 但 JS 还没改）会把无关提交一起拦掉，导致全员
+# 阻塞、只能靠 `--no-verify` 硬过——门禁形同虚设。现改为 `--staged`：只拦截
+# `git diff --cached` 涉及文件里的 ERROR，域外问题打印出来但不阻断。
+#
 # 安装：git config core.hooksPath tools/hooks
 
 PY="${TERAILS_TEST_PYTHON:-}"
@@ -19,10 +25,10 @@ fi
 
 echo "[gis-code-guard] 解释器：$PY"
 
-echo "[gis-code-guard] 正在执行功能防遮盖与防死机筛查..."
-$PY scripts/functional_audit.py
+echo "[gis-code-guard] 正在执行功能防遮盖与防死机筛查（仅暂存区）..."
+$PY scripts/functional_audit.py --staged
 if [ $? -ne 0 ]; then
-  echo "[gis-code-guard] 筛查未通过，已拦截本次提交。"
+  echo "[gis-code-guard] 筛查未通过，已拦截本次提交（问题在本次暂存的文件里）。"
   exit 1
 fi
 

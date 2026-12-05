@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import argparse
 import ast
 import json
 import re
+import subprocess
 import sys
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -201,18 +203,72 @@ def audit_web_assets() -> list[AuditIssue]:
     return issues
 
 
+def staged_files() -> set[str]:
+    """暂存区（`git diff --cached`）涉及的文件，仓库相对路径、正斜杠。
+
+    用 `-z` 取值，绕开 Windows 下中文路径被 quote 的问题；git 不可用时返回空集，
+    调用方据此退化为「不拦截」，避免门禁在异常环境下从"漏放"变成"全拦"。
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
+            cwd=str(ROOT),
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if proc.returncode != 0:
+        return set()
+    raw = proc.stdout.decode("utf-8", errors="replace")
+    return {item.replace("\\", "/") for item in raw.split("\0") if item.strip()}
+
+
 def main() -> int:
+    ap = argparse.ArgumentParser(description="功能防遮盖 / 防死机筛查")
+    ap.add_argument(
+        "--staged",
+        action="store_true",
+        help="只拦截暂存区（git diff --cached）涉及文件的 ERROR；他人在途改动不阻塞本次提交",
+    )
+    args = ap.parse_args()
+
     issues = audit_python_files() + audit_web_assets()
+    filtered: list[AuditIssue] = []
+    scope: set[str] | None = None
+    if args.staged:
+        scope = staged_files()
+        kept = [item for item in issues if item.file in scope]
+        filtered = [item for item in issues if item.file not in scope]
+        issues = kept
+
     errors = [item for item in issues if item.severity == "ERROR"]
     warns = [item for item in issues if item.severity == "WARN"]
 
     report = {
         "ok": len(errors) == 0,
+        "scope": "staged" if args.staged else "all",
         "error_count": len(errors),
         "warn_count": len(warns),
         "issues": [asdict(item) for item in issues],
+        "out_of_scope_errors": [asdict(item) for item in filtered if item.severity == "ERROR"],
     }
     print(json.dumps(report, ensure_ascii=False, indent=2))
+
+    if args.staged:
+        # 如实告知被放过的他人问题：既解释"为什么这次能过"，也避免问题被静默吞掉
+        print(
+            f"[gis-code-guard] 暂存区 {len(scope or ())} 个文件；"
+            f"另有 {len(report['out_of_scope_errors'])} 条 ERROR 属未暂存文件（他人在途改动），本次不阻断。",
+            file=sys.stderr,
+        )
+        if report["out_of_scope_errors"]:
+            seen = sorted({f"{i['file']}:{i['line']} {i['rule']}" for i in report["out_of_scope_errors"]})
+            for item in seen[:10]:
+                print(f"  - {item}", file=sys.stderr)
+            if len(seen) > 10:
+                print(f"  …另有 {len(seen) - 10} 处", file=sys.stderr)
+
     return 0 if report["ok"] else 1
 
 
