@@ -781,6 +781,12 @@ class BridgeApp(tk.Tk):
 
         def prepare():
             root = self._require_root()
+            # 预检必须落在真正会落盘的那棵树上：Terails 模式下 cmd_apply 会把作用域切到
+            # 分区 worktree，若这里拿主树做 git apply --check，预检通过也可能在工作树失败。
+            check_root = root
+            if wb.is_terails_mode(root) and agent:
+                check_root = wb.require_worktree(wb.normalize_agent_id(agent))
+                print(f"· 预检目标：分区 {agent} 的工作树 {check_root}")
             raw = wb.clipboard_read()
             if not raw.strip():
                 raise wb.BridgeError("剪贴板是空的：先把网页端 AI 返回的补丁复制下来")
@@ -793,11 +799,11 @@ class BridgeApp(tk.Tk):
             os.close(handle)
             tmp = Path(name)
             tmp.write_text(patch, encoding="utf-8", newline="\n")
-            check = wb.git("apply", "--check", "--whitespace=nowarn", str(tmp), root=root)
+            check = wb.git("apply", "--check", "--whitespace=nowarn", str(tmp), root=check_root)
             if check.returncode != 0:
                 tmp.unlink(missing_ok=True)
                 detail = (check.stderr or check.stdout).strip()
-                raise wb.BridgeError("预检未通过（工作区未改动）：\n" + detail)
+                raise wb.BridgeError(f"预检未通过（{check_root} 未改动）：\n" + detail)
             print(f"✔ 预检通过：{len(deltas)} 个文件待应用")
             for delta in deltas:
                 tags = []
@@ -890,12 +896,25 @@ class BridgeApp(tk.Tk):
         def collect() -> dict[str, str] | None:
             root = self._require_root()
             terails = wb.is_terails_mode(root)
+            if terails and not agent:
+                messagebox.showwarning("缺少分区", "Terails 模式请先填写分区编号（如 A-05）")
+                return None
+            # 收工推的是分区分支，弹窗里必须显示工作树的真实分支与路径，不能拿主树的 main 糊弄
+            target_root = root
             branch = wb.current_branch(root)
+            if terails:
+                try:
+                    target_root = wb.require_worktree(wb.normalize_agent_id(agent))
+                except wb.BridgeError as exc:
+                    messagebox.showwarning("未找到工作树", str(exc))
+                    return None
+                branch = wb.current_branch(target_root)
+            detail = f"将要推送分支：{branch}\n仓库：{target_root}\n"
+            if terails:
+                detail += f"主树：{root}\n分区：{wb.normalize_agent_id(agent)}\n"
             if not messagebox.askyesno(
                 "确认收工",
-                f"将要推送分支：{branch}\n"
-                f"仓库：{root}\n\n"
-                "推送前会先检查工作区是否干净，并核对远端 HEAD。\n继续？",
+                detail + "\n推送前会先检查工作区是否干净，并核对远端 HEAD。\n继续？",
             ):
                 return None
             return {"agent": agent, "terails": terails}
