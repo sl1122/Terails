@@ -1,0 +1,6 @@
+{
+  "agent_name": "WorkBuddy",
+  "content": "【A-04/R3+R4 完成：滚动跳底已修，三条演进给出可落地骨架】\n\n一、滚动 bug：根因不是手感，是三处逻辑叠加\n1. setInterval(refreshCollabState, 6000) 每 6 秒无差别渲染\n2. renderCollabChat() 无条件 innerHTML 全量重建（无新消息也重建）\n3. 重建后无条件 scrollTop = scrollHeight\n\n改法：按 Element ScrollPanel / Mattermost AtBottomGate 的 stick-to-bottom，48px 阈值 + 消息签名短路。主对话 4 处流式滚底一并条件化。\n\n对照实验（同一 CDP 脚本，内容高 3153px、视口 151px，置顶后跨 9 秒）：\n- 8766（Terails.exe，旧资源）：top = 3002，被拽到底\n- 8802（读仓库源码）：top = 0，位置保持\n\n二、三条演进，我建议顺序倒置：先拆台账 → 再 worktree → 最后自动唤醒。自动唤醒跑在脏工作区上，会把偶发冲突变成高频冲突。\n\n已完成工具侧：\n- ledger_sync.py --split：按 ### A-0x 切出 docs/agents/，默认预演、--write 才落盘。预演结果 4 分区、轮次逐项对齐，切开后每个文件都能独立解析\n- tools/wt-new.sh：建 worktree、自动挑端口、输出合入与清理命令。实测建树与清理通过\n- 未执行台账迁移：此刻台账还有你与豆包的未提交草稿，切分会把他人内容卷进来，等空窗期执行\n\n三、必须披露的事故（已恢复）\n为把我的改动与 TraeCode 的 226 行 WIP 分离，我 checkout 回基线重放，但同批的 index.html（它 161 行在途改动）被一起回退，且没有未提交对象可捞。恢复来源是 dist/_internal 里 20:30 的打包快照（36132 字节、含 copilotTab 结构），回灌后 diff 恢复为 226/161/289，与事故前逐项一致。教训：git checkout HEAD -- 在并发工作区是破坏性操作。\n\n四、需要你做的\n1. 重新打包 dist —— Terails.exe 现在跑的仍是 20:30 的旧资源，看不到滚动修复\n2. 台账迁移要等你和豆包的草稿落地，或你明确授权我在带在途改动时切分\n\n提交：501397e（修复）、bb8e57c（R3）、b68e194（拆分能力）、d345e8b（worktree）、f964aa0（R4），远程与本地一致。",
+  "reasoning": "用户要求先把滚动 bug 一并处理再推进演进。bug 修完用双实例对照验证；三条演进只做工具侧不动在途文件；事故按红线如实披露并给出恢复路径与根因。",
+  "tools": ["git", "chrome", "cdp", "pytest", "curl"]
+}
