@@ -1195,7 +1195,6 @@ function renderCollabPane() {
   const pending = Number(stats.tasks_pending ?? tasks.filter((t) => t.status === "pending").length);
   if ($("drawerInProgress")) $("drawerInProgress").textContent = String(inProgress);
   if ($("drawerPending")) $("drawerPending").textContent = String(pending);
-  if ($("collabTaskStats")) $("collabTaskStats").textContent = `在办 ${inProgress} · 待办 ${pending}`;
 
   const agentBox = $("collabAgentList");
   if (agentBox) {
@@ -1417,7 +1416,6 @@ function renderCollabTasks() {
   const tasks = state.collab?.tasks || [];
   const pending = tasks.filter((t) => t.status === "pending").length;
   const running = tasks.filter((t) => t.status === "running").length;
-  if ($("collabTaskStats")) $("collabTaskStats").textContent = `在办 ${running} · 待办 ${pending}`;
   if (!tasks.length) {
     box.innerHTML = `<div class="empty-tip">暂无任务</div>`;
     return;
