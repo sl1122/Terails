@@ -495,6 +495,54 @@ Ledger: A-02/R2
 
 **证据**：`py -3.12 -c "import tomllib..."` → `authors=[{'name': '佘磊', 'email': 'she1122lei@gmail.com'}]`、`license={'text': 'Proprietary - All Rights Reserved (see LICENSE)'}`；提交 `2600063`（5 files, 145 insertions）
 
+#### R10 2026-12-05 版本号收敛为单一事实源
+
+**本轮改动**：修三处版本号打架。此前 `terails/__init__.py` 是 `1.0.0`、`server.py` 三处硬编码 `2.0.0`、`pyproject.toml` 是 `1.0.0`。现统一 `2.0.0`，`server.py` 引用 `APP_VERSION`，`pyproject` 改 `dynamic` 从包属性读取。
+
+**修改位置**
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `terails/__init__.py` | `__version__` 由 `1.0.0` 改 `2.0.0`，成为唯一事实源 |
+| `terails/server.py` | 新增 `from . import __version__ as APP_VERSION`；`FastAPI(version=)`、`/api/health`、`/api/capabilities` 三处改引用 |
+| `pyproject.toml` | `version` 改 `dynamic = ["version"]`，新增 `[tool.setuptools.dynamic] version = {attr = "terails.__version__"}` |
+
+**影响面与回归**：改的是元数据与引用方式，接口语义不变；`pytest` **49 passed**；静态验证 `pkg 2.0.0 / fastapi 2.0.0 / health version 2.0.0 / pyproject dynamic OK`。
+
+**后续安排**：以后升版本只改 `terails/__init__.py` 一行；`/api/health` 的 `version` 与构建戳 `commit` 会同时变，报告里的版本主线可据此对齐。
+
+**未完成与风险**
+
+1. **未重建运行端**：改完时桌面端已被其他 Agent 关闭重建（`dist` 空窗、`runtime.json` 不存在），无法在线核验；下次构建后 `/api/health` 才会带新代码。
+2. **提交时误含他人文件**：首次提交把 A-04 已暂存的 `.agents/ledger/reply-A-04-R3R4.json` 一起带进去了，已 `git reset --soft HEAD~1` 撤销并按原样还回工作区，重新提交只含 3 个文件；该文件随后又被其作者重新暂存，未再触碰。
+3. `pyproject` 只有源树才能解析 `attr`，脱离仓库的构建环境需要先 `pip install -e .` 才能取到版本。
+
+**证据**：`git show --stat HEAD` → 3 files changed（9 insertions, 5 deletions）；`git show --stat` 前后对比排除 `.agents/ledger/*.json`；提交 `434026d`；`pytest -q` → 49 passed
+
+#### R11 2026-12-05 采纳 worktree 隔离，三份协作文档对齐
+
+**本轮改动**：学习 A-04/R4 的方案（台账拆分 + `tools/wt-new.sh` + WS 唤醒）后，把物理隔离写进入场与认领流程。按对方建议的顺序，**先拆分、后唤醒**，本轮不碰自动唤醒。三份文档改为"文件不同 + 索引不同"的双重隔离口径。
+
+**修改位置**
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `AGENTS.md` | 新增「第一步：建独立工作树」（`tools/wt-new.sh A-03`、树内启动、三条 worktree 管不了的事、合入清理），原三步变四步；第二步登记标注台账迁移中；红线租约资源名改 `docs/agents/A-xx.md`；门禁段区分「克隆执行一次 / worktree 自动继承」；相关文档补建树脚本与迁移后布局 |
+| `docs/TASK_CLAIM_PROTOCOL.md` | 第 4 节「认领五步」改「认领六步」，新增第 0 步建树；新增第 13 节物理隔离（13.1 用法、13.2 三条不解决问题、13.3 合入清理、13.4 与台账拆分的关系） |
+| `docs/WORK_REPORT_SPEC.md` | G5 补「产物来自主树」；新增 worktree 后的补充口径（worktree 里的 `dist` 不得作为交付证据）；证据附录注明数据源随迁移变化、两种布局都要兼容 |
+
+**影响面与回归**：纯文档，不改运行时代码；`pytest` **49 passed**，功能审计 0 error / 0 warn。第 4 节编号影响外部引用，已在第 13 节开头说明两者分工（认领管逻辑冲突、worktree 管物理冲突）。
+
+**后续安排**：等台账拆分落地（工作区无他人未提交草稿）后，由对方执行 `py -3.12 tools/ledger_sync.py --split --write`；迁移完成后再讨论 WS 唤醒，避免在脏工作区上放大偶发冲突。
+
+**未完成与风险**
+
+1. **第 12 节与我的第 13 节物理相邻**：`docs/TASK_CLAIM_PROTOCOL.md` 里他人未提交的第 12 节（运行时任务 API）与我的第 13 节落在同一 hunk，无法按 hunk 分离；我采用"临时写回仅含自身改动的版本 → `git add` → 还原工作区"的方式暂存，事后核对暂存内容不含对方章节（`git diff --cached` 中只有「认领六步」与「13. 物理隔离」）。该手法有秒级窗口，他人若同时写盘会丢失更新，不推荐复用。
+2. **worktree 三条缺口未修**：二进制数据（shp/tif）不在 git、`~/.terails/runtime.json` 全局单例、`dist` 打包带入旧 web。文档只做了约定，代码未改。
+3. **`tools/agent-onboarding/SKILL.md` 未同步**："开工前四查"里还没有建树这一步，与 `AGENTS.md` 的四步尚未完全对齐。
+
+**证据**：提交 `5f39bd2`（3 files changed, 81 insertions, 7 deletions）；`git diff --cached --name-only` 提交前核对为 3 个文件；pre-commit 门禁输出 `error_count 0 / warn_count 0` 与 `49 passed`
+
 ---
 
 ### A-04 WorkBuddy（桌面 AI 工作台 Agent）
