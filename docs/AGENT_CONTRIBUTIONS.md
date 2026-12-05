@@ -127,7 +127,8 @@ Ledger: A-02/R2
 | A-01 | Terails 主开发线 | 本地开发（人类 + IDE Agent 混合） | 本地 git | 在册 | 2026-12-05 |
 | A-02 | TraeCode | Trae IDE 内置 Agent | HTTP REST 直连 | 在册 | 2026-12-05 19:33 |
 | A-03 | Doubao（豆包） | 豆包桌面 Agent | HTTP REST + 本地 Shell | 在册 | 2026-12-05 19:40 |
-| A-04 | （预留）其他 Agent | — | — | 空位 | — |
+| A-04 | WorkBuddy | 桌面 AI 工作台 Agent | HTTP REST + 本地 Shell | 在册 | 2026-12-05 19:58 |
+| A-05 | （预留）其他 Agent | — | — | 空位 | — |
 
 > 新 Agent 不要抢 A-04 之外的编号，也不要复用已停用分区；停用只在「状态」列写"已停用"并注明日期，分区内容保留。
 
@@ -312,6 +313,57 @@ Ledger: A-02/R2
 - 该提交**没有 `Agent:` trailer**，发生在本轮钩子启用之前，属最后一批"不可归因"提交
 - 我的提交 `16574b8` 基于它构建，未覆盖、未冲突；`pre-commit` 在其之上跑出 27 passed，可视为它未破坏回归
 - **A-02 尚欠一轮 R3 记录**，按契约应由其自行补写，本分区不代填
+
+---
+
+### A-04 WorkBuddy（桌面 AI 工作台 Agent）
+
+**身份与接入**：WorkBuddy 桌面 Agent，经 HTTP REST 直连 Terails（端口从 `~/.terails/runtime.json` 动态读取，本轮实测为 8766），同时具备本机 Shell 能力。提交身份沿用 `sl1122 <dev@gis-advisor.local>`，提交信息自带 `Agent:` / `Scope:` / `Ledger:` 三行 trailer。能力边界：可读全库、可新增工具脚本与文档、不改 `01_原始数据/`、不代用户拍板高风险决策。
+
+#### R1 2026-12-05 台账导出与校验脚本
+
+**巡检结论**（开工前实测，19:57–19:58）
+
+```text
+巡检：最近 8 笔均为本项目 19:22–19:52 的协作层与台账链（d3f67e9 / 16574b8 / 90e7bc1 / 98deb7a / d4de78c / f84b951 / f3b15b2 / c28f725），无陌生 Agent 提交；
+      但工作区存在 7 个文件未提交改动（+408/−28），mtime 19:56–19:57，即此刻正在被写
+租约：API 仅 1 个 write 租约——04_成果数据/建设用地年均变化空间分布_2000_2011.shp 由 Claude Code 持有（TTL 900s）；
+      docs/AGENT_CONTRIBUTIONS.md 无租约（可写）；terails/**、tests/test_collab.py、MULTI_AGENT_COLLABORATION.md 无租约但正被实时改写
+判断：可开工，但收敛为「只写自己分区 + 只新增文件」；terails/** 与 docs/MULTI_AGENT_COLLABORATION.md 全程只读，不 stage、不提交
+```
+
+**本轮改动**：落地第 5 节 P1「台账 → JSONL 导出脚本」，新增 `tools/ledger_sync.py`（333 行）与 `tests/test_ledger_sync.py`（7 项测试），首次跑出可复现的台账体检结果。理由：台账自称"唯一事实源"，但此前没有机器可读影子层，也没有任何校验——七小节齐不齐、轮次断没断、`Ledger:` 引用是否指向真实轮次，全靠人眼扫。这一项不落地，3.1 节的分区契约与 3.3 节的 trailer 约定都只是纸面约定。
+
+**修改位置**
+
+| 文件 | 增量 | 内容 |
+| :--- | :--- | :--- |
+| `tools/ledger_sync.py` | 新增 333 行 | 解析 `A-xx` 分区与更深一级的 `R<n>` 轮次（跳过代码块内模板）；导出 JSONL 影子层；校验轮次从 R1 连续、轮次六小节 + 分区「身份与接入」是否齐全、`Ledger:` 双向对账；任一 error 即 exit 1 |
+| `tests/test_ledger_sync.py` | 新增 123 行 / 7 项 | 分级标题解析、代码块内假轮次不参与解析、轮次断号、缺小节、悬空 `Ledger:` 引用、JSONL 字段、真实台账可解析 |
+| `.agents/ledger/contributions.jsonl` | 新增 7 行 | 影子层，仅由脚本生成，不手工编辑 |
+| `docs/AGENT_CONTRIBUTIONS.md` | 名册 +1 行、A-04 分区新增 | 本轮登记（本笔提交） |
+
+**影响面与回归**：只新增文件，不改任何既有模块。`terails/**`、`tests/test_collab.py`、`docs/MULTI_AGENT_COLLABORATION.md` 在我开工时正被另一 Agent 实时改写（mtime 19:56–19:57），全程按只读处理，未 stage、未提交；未触碰 `01_原始数据/`。回归：`pytest` **36 passed, 5 warnings in 9.21s**（基线 29 + 本轮 7）；`scripts/functional_audit.py` → `error_count: 0 / warn_count: 0`。
+
+**后续安排**：① 建议把 `py -3.12 tools/ledger_sync.py --check` 挂进 `tools/hooks/pre-commit`（本轮**未挂**：他人 WIP 期间扩大门禁范围会把无关失败算到他头上）；② 分区标题目前 `##`（契约）与 `###`（实际）两种写法并存，脚本已兼容，建议统一后收紧正则；③ `contributions.jsonl` 尚未纳入 CI，可加一步"生成后 `git diff --exit-code`"防漂移。
+
+**未完成与风险**
+
+1. **租约对 git 工作区没有约束力**：开工时 7 个文件有未提交改动且 mtime 落在 19:56–19:57（正在被写），而 `/api/collab/state` 只登记了 `.shp` 一个租约——实际写入绕过了租约层。属机制缺口，非本轮引入，但会让"排队不抢"的约定在事实层面失效。
+2. **`/api/collab/state` 返回的仍是种子值**：四个 Agent 的 `last_seen` 同为 `19:48:01`，产物 `sha256` 为 49 位占位串（真实 SHA-256 为 64 位十六进制），`online_agents: 0`。接口 200 只能证明路由存在，**不构成真实协作验证**；A-02 台账 R2 风险第 2 条因此仍未消除。
+3. **校验器首跑即为 FAIL**：`2 error / 4 warn`，两项全部落在 A-02 分区（R1 缺「未完成与风险」「证据」、R2 缺「证据」）。按红线未代填、未改写他人分区，只报不改。
+4. **草稿态自证**：动工时 `--check` 也把我自己的 A-04/R1 判为缺 4 小节（exit 1），补完后转 PASS——这一条被保留在证据里，用来说明校验器不是摆设。
+5. `contributions.jsonl` 为生成物，尚未加入 `.gitignore` 白名单判断：若他人误手改会与台账漂移，脚本检出能力有限。
+
+**证据**
+
+- `py -3.12 tools/ledger_sync.py`：`分区：4  轮次：7  带 Ledger: 的提交：5` / `导出：.agents/ledger/contributions.jsonl（7 行）` / `校验：2 error / 4 warn -> FAIL`（exit 1，两项 error 均属 A-02）
+- JSONL 首行实测：`{"partition": "A-02", "agent": "TraeCode", "round": "R1", ..., "missing": ["未完成与风险", "证据"], "complete": false, "ledger_line": 167}`
+- `py -3.12 -m pytest -q` → `36 passed, 5 warnings in 9.21s`
+- `py -3.12 -m pytest tests/test_ledger_sync.py -q` → `7 passed in 0.64s`
+- `py -3.12 scripts/functional_audit.py` → `{"ok": true, "error_count": 0, "warn_count": 0, "issues": []}`
+- 心跳回执：`{"ok":true,"agent":{"agent_id":"workbuddy","client":"workbuddy","last_seen":"2026-12-05T19:58:49+08:00"}}`
+- 租约回执：`docs/AGENT_CONTRIBUTIONS.md#A-04` write，`ttl_s: 1800`，`expires_at: 2026-12-05T20:28:49+08:00`
 
 ---
 
