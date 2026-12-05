@@ -9,12 +9,20 @@
 3. 用 `git log` 反查双向对账：台账里的轮次是否有对应 `Ledger:` trailer，
    提交里的 `Ledger:` 引用是否指向真实存在的轮次。
 
-只读台账与 git 历史，只写 JSONL 输出文件，不改台账本身。
+只读台账与 git 历史，只写 JSONL 输出文件，不改台账本身（`--split --write` 与
+`--overview` 例外：这两个动作用来切换/维护方案 B 的「每 Agent 一文件」布局）。
+
+布局自适应：`docs/agents/A-0x.md` 存在时按分区文件解析（`line` 为分区文件内行号），
+否则按单文件总览解析。方案 B 迁移后总览 `docs/AGENT_CONTRIBUTIONS.md` 只剩契约
+头部 + 分区索引 + 模板尾部，由 `--overview` 依据分区文件重建，请勿手改。
 
 用法：
     py -3.12 tools/ledger_sync.py            # 导出 + 打印校验摘要（有 error 即 exit 1）
     py -3.12 tools/ledger_sync.py --check    # 只校验，不写文件
     py -3.12 tools/ledger_sync.py --json     # 以 JSON 输出校验结果（供程序消费）
+    py -3.12 tools/ledger_sync.py --split    # 方案 B 预演：打印切分结果，不落盘
+    py -3.12 tools/ledger_sync.py --split --write   # 首次迁移：写分区文件 + 生成总览
+    py -3.12 tools/ledger_sync.py --overview # 已迁移后改过分区文件：重建总览
 """
 
 from __future__ import annotations
@@ -29,6 +37,7 @@ from typing import Any, Iterable
 
 LEDGER_REL = "docs/AGENT_CONTRIBUTIONS.md"
 JSONL_REL = ".agents/ledger/contributions.jsonl"
+AGENTS_DIR_REL = "docs/agents"
 
 # 七小节顺序（台账 3.1 节，顺序不可调）
 IDENTITY_LABEL = "身份与接入"
@@ -139,6 +148,117 @@ def parse_ledger(text: str) -> dict[str, Any]:
     return {"partitions": partitions}
 
 
+# ---------------------------------------------------------------- 方案 B：分区文件布局
+
+
+PART_FILE_RE = re.compile(r"^(A-\d{2})\.md$")
+
+
+def partition_files(root: Path) -> list[Path]:
+    """已迁移的分区文件 `docs/agents/A-0x.md`，按分区号升序。"""
+    directory = root / AGENTS_DIR_REL
+    if not directory.is_dir():
+        return []
+    found = [p for p in directory.iterdir() if p.is_file() and PART_FILE_RE.match(p.name)]
+    return sorted(found, key=lambda p: p.name)
+
+
+def is_split(root: Path) -> bool:
+    """台账是否已按方案 B 迁移（存在任一 `docs/agents/A-0x.md`）。"""
+    return bool(partition_files(root))
+
+
+def parse_partitions_dir(root: Path) -> dict[str, Any]:
+    """按分区文件逐个解析，返回与 `parse_ledger` 同构的结构。
+
+    与单文件解析的差别只有两处：`line` 是**分区文件内**的行号（不再是总览行号），
+    并额外带 `file` 标明来源文件，便于校验信息定位到具体文件。
+    """
+    partitions: list[dict[str, Any]] = []
+    for path in partition_files(root):
+        parsed = parse_ledger(path.read_text(encoding="utf-8"))
+        for part in parsed["partitions"]:
+            part["file"] = f"{AGENTS_DIR_REL}/{path.name}"
+            partitions.append(part)
+    return {"partitions": partitions}
+
+
+def load_parsed(root: Path) -> dict[str, Any]:
+    """按当前布局自动选择解析来源：已迁移读分区文件，未迁移读单文件总览。"""
+    if is_split(root):
+        return parse_partitions_dir(root)
+    return parse_ledger((root / LEDGER_REL).read_text(encoding="utf-8"))
+
+
+INDEX_ROW_RE = re.compile(
+    r"^\|\s*(A-\d{2})\s*\|[^|]*\|\s*\[`docs/agents/(A-\d{2})\.md`\]\(agents/A-\d{2}\.md\)\s*\|\s*(\d+)\s*\|"
+)
+
+
+def overview_index_rounds(root: Path) -> dict[str, int]:
+    """读总览索引表：分区 -> 索引里声明的轮次数。"""
+    path = root / LEDGER_REL
+    if not path.exists():
+        return {}
+    out: dict[str, int] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        m = INDEX_ROW_RE.match(line.strip())
+        if m:
+            out[m.group(1)] = int(m.group(3))
+    return out
+
+
+def check_overview_sync(root: Path, parsed: dict[str, Any]) -> list[str]:
+    """总览是生成物：索引表的轮次数必须与分区文件实际轮次一致，否则视为漂移。
+
+    典型场景：在 `docs/agents/A-04.md` 里补了一轮却忘记跑 `--overview`。
+    """
+    if not is_split(root):
+        return []
+    indexed = overview_index_rounds(root)
+    if not indexed:
+        return [f"{LEDGER_REL} 缺少分区索引表（应由 --overview 生成，勿手改）"]
+    actual = {p["partition"]: len(p["rounds"]) for p in parsed["partitions"]}
+    errors: list[str] = []
+    for pid in sorted(set(indexed) | set(actual)):
+        want = actual.get(pid)
+        got = indexed.get(pid)
+        if want is None:
+            errors.append(f"总览索引含 {pid}，但 {AGENTS_DIR_REL}/ 下无对应文件")
+        elif got is None:
+            errors.append(f"{AGENTS_DIR_REL}/{pid}.md 未出现在总览索引表中（跑 --overview）")
+        elif want != got:
+            errors.append(
+                f"{pid} 实际 {want} 轮，总览索引写 {got} 轮（跑 --overview 重建）"
+            )
+    return errors
+
+
+def build_overview_from_parts(root: Path) -> str:
+    """以分区文件为准重建总览：保留契约头部与模板尾部，重算索引表（幂等）。"""
+    overview_path = root / LEDGER_REL
+    text = overview_path.read_text(encoding="utf-8") if overview_path.exists() else ""
+
+    head = text.split("## 分区索引")[0]
+    # 去掉上一轮生成注记，否则每重建一次就多叠一行
+    head = re.sub(r"(?m)^> 本文件由 .*$\n?", "", head)
+    head = re.sub(r"\n{3,}", "\n\n", head).rstrip()
+
+    tail = ""
+    match = re.search(r"(?m)^---[ \t]*\n+(?=###\s+模板)", text)
+    if match:
+        tail = text[match.start() :]
+
+    parts: list[dict[str, Any]] = []
+    for path in partition_files(root):
+        body = path.read_text(encoding="utf-8")
+        parsed = parse_ledger(body)
+        agent = parsed["partitions"][0]["agent"] if parsed["partitions"] else path.stem
+        parts.append({"id": path.stem, "agent": agent, "body": body})
+
+    return build_overview({"head": head, "partitions": parts, "tail": tail})
+
+
 # ---------------------------------------------------------------- git 反查
 
 
@@ -204,7 +324,8 @@ def validate(parsed: dict[str, Any], trailers: Iterable[dict[str, str]]) -> dict
     for p in partitions:
         pid = p["partition"]
         if pid in seen:
-            errors.append(f"{pid} 分区重复出现（第 {p['line']} 行）")
+            where = f"{p['file']}:{p['line']}" if p.get("file") else f"第 {p['line']} 行"
+            errors.append(f"{pid} 分区重复出现（{where}）")
         seen.add(pid)
         if not p["has_identity"]:
             errors.append(f"{pid} 分区缺「{IDENTITY_LABEL}」")
@@ -357,6 +478,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", default="", help="仓库根目录，默认按脚本位置推断")
     ap.add_argument("--split", action="store_true", help="方案 B：切分为 docs/agents/A-0x.md（默认只预演）")
     ap.add_argument("--write", action="store_true", help="与 --split 连用才真正落盘")
+    ap.add_argument("--overview", action="store_true", help="以分区文件为准重建总览（幂等）")
+    ap.add_argument("--force", action="store_true", help="已迁移仍强制重新切分")
     args = ap.parse_args(argv)
 
     # 任何模式下一旦出现 error 即非零退出，便于接入 CI 与 pre-commit
@@ -369,7 +492,28 @@ def main(argv: list[str] | None = None) -> int:
 
     text = ledger_path.read_text(encoding="utf-8")
 
+    if args.overview:
+        if not is_split(root):
+            print(
+                f"[ERR] {AGENTS_DIR_REL}/ 下没有 A-0x.md，无法重建总览；请先执行 --split --write",
+                file=sys.stderr,
+            )
+            return 2
+        parts = parse_partitions_dir(root)["partitions"]
+        for p in parts:
+            print(f"  {p['partition']} <- {p['agent']}  {len(p['rounds'])} 轮  -> {p['file']}")
+        ledger_path.write_text(build_overview_from_parts(root), encoding="utf-8", newline="\n")
+        print(f"已重建总览 {LEDGER_REL}（{len(parts)} 个分区）")
+        return 0
+
     if args.split:
+        if is_split(root) and not args.force:
+            print(
+                f"[ERR] 已存在 {len(partition_files(root))} 个分区文件，拒绝重复切分（会丢内容）。",
+                file=sys.stderr,
+            )
+            print("      重建总览请用 --overview；确需从总览重切请加 --force。", file=sys.stderr)
+            return 2
         split = split_ledger(text)
         targets = root / "docs" / "agents"
         print(f"分区：{len(split['partitions'])}")
@@ -389,9 +533,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"已写入 docs/agents/（{len(split['partitions'])} 个分区）与总览 {LEDGER_REL}")
         return 0
 
-    parsed = parse_ledger(text)
+    parsed = load_parsed(root)
     trailers = read_trailers(root)
     result = validate(parsed, trailers)
+    result["errors"].extend(check_overview_sync(root, parsed))
 
     written = 0
     if not args.check:
@@ -402,7 +547,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 1 if result["errors"] else 0
 
-    print(f"台账：{LEDGER_REL}")
+    layout = f"方案 B（{len(partition_files(root))} 个分区文件，{AGENTS_DIR_REL}/）" if is_split(root) else "单文件"
+    print(f"台账：{LEDGER_REL}  [{layout}]")
     print(f"分区：{result['partitions']}  轮次：{result['rounds']}  带 Ledger: 的提交：{result['trailered_commits']}")
     if written:
         print(f"导出：{JSONL_REL}（{written} 行）")
