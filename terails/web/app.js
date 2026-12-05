@@ -115,6 +115,37 @@ function escapeHtml(s) {
     .replaceAll(">", "&gt;");
 }
 
+/* 滚动粘底（stick-to-bottom）
+   旧实现是「渲染完无条件 scrollTop = scrollHeight」，于是用户读历史时会被 6s 轮询
+   或流式输出反复拽回底部。这里改成状态机：只有停在底部附近才自动跟随。
+   判定参考 Element ScrollPanel / Mattermost AtBottomGate：阈 48px，程序滚到底会
+   被判为 pinned，不构成死锁。 */
+const SCROLL_PIN_PX = 48;
+const _scrollPinned = new WeakMap();
+
+function _nearBottom(el) {
+  if (el.scrollHeight <= el.clientHeight + 1) return true; // 内容未溢出，视为贴底
+  return el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_PIN_PX;
+}
+
+function bindScrollPin(el) {
+  if (!el) return true;
+  if (_scrollPinned.has(el)) return _scrollPinned.get(el);
+  _scrollPinned.set(el, _nearBottom(el));
+  el.addEventListener("scroll", () => _scrollPinned.set(el, _nearBottom(el)), { passive: true });
+  return _scrollPinned.get(el);
+}
+
+function isScrollPinned(el) {
+  return bindScrollPin(el);
+}
+
+function autoScrollBottom(el) {
+  if (!el) return;
+  if (!bindScrollPin(el)) return; // 用户正在阅读历史，不打扰
+  el.scrollTop = el.scrollHeight;
+}
+
 function renderMarkdown(md) {
   const text = String(md || "");
   const codeBlocks = [];
@@ -819,7 +850,7 @@ async function handleUiAction(action, payload = {}) {
       : renderMarkdown(p.content);
     aWrap.innerHTML = `<div class="tools-slot reply-meta"><span class="tool-badge tool-agent">⚡ ${escapeHtml(p.agent_name || "External Agent")}</span>${toolsHtml}</div>${reasonHtml}<div class="md-body reply-body">${replyHtml}</div>`;
     $("chatMessages").appendChild(aWrap);
-    $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
+    autoScrollBottom($("chatMessages"));
     state.chatHistory.push({ role: "assistant", content: p.content });
     showLiveBanner(`⚡ ${p.agent_name || "External Agent"} 已回复`);
   } else if (action === "toggle_copilot") {
@@ -1136,6 +1167,16 @@ function renderCollabChat() {
   const messages = state.collab?.messages || [];
   const agents = state.collab?.agents || [];
 
+  /* 每 6s 轮询都会调进来。消息与在线状态都没变时不要再重建 DOM：
+     整体替换 innerHTML 会销毁浏览器的滚动锚点，这是"跳到最底"的另一半原因。 */
+  const sig = [
+    messages.length,
+    messages.length ? (messages[messages.length - 1].id || messages[messages.length - 1].created_at || "") : "",
+    agents.map((a) => `${a.agent_id}:${a.online ? 1 : 0}:${a.status || ""}`).join(","),
+  ].join("|");
+  if (renderCollabChat._sig === sig) return;
+  renderCollabChat._sig = sig;
+
   const roster = $("collabChatRoster");
   if (roster) {
     roster.innerHTML = agents.length
@@ -1195,7 +1236,7 @@ function renderCollabChat() {
           })
           .join("")
       : `<div class="empty-tip">暂无协作消息。外部 Agent 可通过 /api/collab/message 写入提案、证据与投票。</div>`;
-    box.scrollTop = box.scrollHeight;
+    autoScrollBottom(box);
   }
   const badge = $("collabChatBadge");
   if (badge) {
@@ -3200,7 +3241,7 @@ async function sendChatStream() {
       tip.className = "msg assistant";
       tip.innerHTML = `<div class="mono-dim">⚡ 已投递至外部 IDE Agent 队列 (${escapeHtml(res.message?.id || "")}，含 ${ctxPayload.checked_layers.length} 个图层上下文)。切回 Antigravity 说一句「处理 Terails 指令」即可执行；如需在窗口内直接秒回，请在下方切至带绿点 ● 的实时模型。</div>`;
       $("chatMessages").appendChild(tip);
-      $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
+      autoScrollBottom($("chatMessages"));
       setStatus("指令已投递至外部 Agent 桥接队列");
     } catch (err) {
       setStatus(`投递失败: ${err.message}`);
@@ -3212,7 +3253,7 @@ async function sendChatStream() {
   aWrap.className = "msg assistant";
   aWrap.innerHTML = `<div class="tools-slot"></div><div class="reason-slot"></div><div class="md-body"></div><div class="perm-slot"></div><div class="metrics-bar" hidden></div>`;
   $("chatMessages").appendChild(aWrap);
-  $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
+  autoScrollBottom($("chatMessages"));
 
   const toolsSlot = aWrap.querySelector(".tools-slot");
   const reasonSlot = aWrap.querySelector(".reason-slot");
@@ -3306,7 +3347,7 @@ async function sendChatStream() {
             metricsBar.textContent = `${m.model} · 首字 ${m.ttft_ms ?? "-"}ms · ${m.tokens_per_sec ?? "-"} tok/s · ${m.elapsed_s ?? "-"}s`;
           }
         }
-        $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
+        autoScrollBottom($("chatMessages"));
       }
     }
   } catch (err) {
