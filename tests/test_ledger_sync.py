@@ -113,6 +113,18 @@ def test_export_jsonl_fields(tmp_path: Path):
     assert rows[0]["sections"] == list(ls.ROUND_LABELS)
 
 
+def test_amendment_round_is_not_a_duplicate():
+    """契约允许 `R<n>-修正`；它属于补记，不应被算作 R1 的重复或被要求七小节齐全。"""
+    amended = FIXTURE.replace(
+        "### 模板（新增 Agent 复制此段）",
+        "#### R1-修正 2026-12-05 补记一条失败\n\n**更正原因**：先前漏记了一项失败。\n\n"
+        "### 模板（新增 Agent 复制此段）",
+    )
+    result = ls.validate(ls.parse_ledger(amended), [])
+    assert not any("重复" in e for e in result["errors"])
+    assert not any("R1 缺小节" in e for e in result["errors"])
+
+
 def test_real_ledger_is_parseable():
     """真实台账至少能解析出分区与轮次，避免正则被文件结构变化静默打断。"""
     ledger = ROOT / ls.LEDGER_REL

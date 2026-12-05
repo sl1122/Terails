@@ -37,7 +37,10 @@ ALL_LABELS = (IDENTITY_LABEL,) + ROUND_LABELS
 
 PART_BODY_RE = re.compile(r"^(A-\d{2})\s+(.+?)\s*$")
 HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*$")
-ROUND_RE = re.compile(r"^(R\d+)\s*(?:[（(]?(\d{4}-\d{2}-\d{2})[)）]?)?\s*(.*?)\s*$")
+ROUND_RE = re.compile(
+    r"^(R\d+)(?:[-－]修正)?\s*(?:[（(]?(\d{4}-\d{2}-\d{2})[)）]?)?\s*(.*?)\s*$"
+)
+AMEND_RE = re.compile(r"^(R\d+)[-－]修正")
 LABEL_RE = re.compile(r"^\*\*([^*]{1,16})\*\*\s*[：:]?\s*(.*)$")
 
 
@@ -101,6 +104,7 @@ def parse_ledger(text: str) -> dict[str, Any]:
                     "title": rnd.group(3).strip(),
                     "line": lineno,
                     "labels": {},
+                    "amendment": bool(AMEND_RE.match(title)),
                 }
                 current["rounds"].append(current_round)
             continue
@@ -128,8 +132,10 @@ def parse_ledger(text: str) -> dict[str, Any]:
                     first["labels"][lab] = p["labels"][lab]
             first["inherited"] = orphan
         for r in p["rounds"]:
-            r["missing"] = [lab for lab in ROUND_LABELS if lab not in r["labels"]]
-            r["ref"] = f"{p['partition']}/{r['round']}"
+            r["ref"] = f"{p['partition']}/{r['round']}" + ("-修正" if r.get("amendment") else "")
+            r["missing"] = (
+                [] if r.get("amendment") else [lab for lab in ROUND_LABELS if lab not in r["labels"]]
+            )
     return {"partitions": partitions}
 
 
@@ -207,6 +213,8 @@ def validate(parsed: dict[str, Any], trailers: Iterable[dict[str, str]]) -> dict
 
         numbers = []
         for r in p["rounds"]:
+            if r.get("amendment"):
+                continue  # 「R<n>-修正」是补记，不参与编号连续性
             m = re.match(r"^R(\d+)$", r["round"])
             if not m:
                 errors.append(f"{pid}/{r['round']} 轮次编号非法")
@@ -231,7 +239,9 @@ def validate(parsed: dict[str, Any], trailers: Iterable[dict[str, str]]) -> dict
             if len(set(numbers)) != len(numbers):
                 errors.append(f"{pid} 轮次编号有重复")
 
-    declared = {r["ref"]: r for p in partitions for r in p["rounds"]}
+    declared = {
+        r["ref"]: r for p in partitions for r in p["rounds"] if not r.get("amendment")
+    }
     referenced: dict[str, list[str]] = {}
     for t in trailers:
         ref = t.get("ledger", "")
@@ -276,6 +286,7 @@ def export_jsonl(parsed: dict[str, Any], path: Path) -> int:
                         "date": r["date"],
                         "title": r["title"],
                         "ref": r["ref"],
+                        "amendment": bool(r.get("amendment")),
                         "sections": [lab for lab in ROUND_LABELS if lab in r["labels"]],
                         "missing": r["missing"],
                         "complete": not r["missing"],
