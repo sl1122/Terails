@@ -45,7 +45,7 @@
       <div id="agentHairline" class="agent-hairline" aria-hidden="true"></div>
     </header>
 
-    <div id="shellGrid" class="shell-grid copilot-collapsed">
+    <div id="shellGrid" class="shell-grid inspector-collapsed copilot-collapsed">
       <!-- Activity Rail -->
       <aside class="rail">
         <button id="actExplorer" class="rail-btn active" title="图层与文件">
@@ -64,14 +64,6 @@
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6">
             <rect x="3" y="3" width="18" height="18" rx="2" />
             <path d="M3 9h18M9 21V9" />
-          </svg>
-        </button>
-        <button id="actCollab" class="rail-btn" title="多 Agent 编队、写租约与产物黑板">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6">
-            <circle cx="9" cy="8" r="3" />
-            <circle cx="17" cy="10" r="2.2" />
-            <path d="M3.5 19c.7-3.2 2.8-5 5.5-5s4.8 1.8 5.5 5" />
-            <path d="M15.5 19c.3-2.2 1.6-3.6 3.5-3.6 1.1 0 2 .5 2.5 1.4" />
           </svg>
         </button>
         <div class="rail-spacer"></div>
@@ -226,58 +218,7 @@
           </div>
         </div>
 
-        <!-- 4. 多 Agent 编队：成员心跳、写租约、产物黑板与升级终裁 -->
-        <div id="paneCollab" class="pane" hidden>
-          <div class="pane-head">
-            <span>多 Agent 编队</span>
-            <div class="row-gap">
-              <button id="btnOpenCollabChat" class="btn-outline-xs" type="button" title="打开底部群聊">群聊</button>
-              <button id="btnRefreshCollab" class="btn-outline-xs" type="button">刷新</button>
-            </div>
-          </div>
-          <div class="scroll-stack">
-            <div class="collab-stat-strip">
-              <span class="collab-pill">在线 <strong id="collabOnline">0</strong></span>
-              <span class="collab-pill">租约 <strong id="collabLeases">0</strong></span>
-              <span class="collab-pill">产物 <strong id="collabArtifacts">0</strong></span>
-              <span class="collab-pill">tokens <strong id="collabTokens">0</strong></span>
-            </div>
-
-            <div class="tool-group">
-              <div class="group-title">已接入 Agent</div>
-              <div id="collabAgentList" class="collab-list">
-                <div class="empty-tip">暂无 Agent 接入。外部 Agent 调用 /api/collab/heartbeat 注册后显示。</div>
-              </div>
-            </div>
-
-            <div class="tool-group">
-              <div class="group-title">写租约（单写多读）</div>
-              <div id="collabLeaseList" class="collab-list">
-                <div class="empty-tip">暂无写租约。</div>
-              </div>
-            </div>
-
-            <div class="tool-group">
-              <div class="group-title">产物黑板</div>
-              <div id="collabArtifactList" class="collab-list">
-                <div class="empty-tip">暂无已登记产物。</div>
-              </div>
-            </div>
-
-            <div class="tool-group">
-              <div class="group-title">升级与用户终裁</div>
-              <div class="collab-esc-form">
-                <input id="collabEscalationTopic" type="text" placeholder="不可调和的矛盾，例如：两期影像是否统一到 49N" />
-                <button id="btnCollabEscalate" class="btn-primary-xs" type="button">发起升级</button>
-              </div>
-              <div id="collabDecisionList" class="collab-list">
-                <div class="empty-tip">暂无升级事项。矛盾由单一 Agent 上报，用户给出最终决策。</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- 5. 多模型 API 管理与快捷导入 -->
+        <!-- 4. 多模型 API 管理与快捷导入 -->
         <div id="paneSettings" class="pane" hidden>
           <div class="pane-head">
             <span>模型 API 中心</span>
@@ -327,6 +268,7 @@
               <option value="osm">OpenStreetMap (缓存)</option>
             </select>
             <button id="btnFitBounds" class="dock-btn">缩放至图层</button>
+            <div class="dock-spacer"></div>
             <button id="btnGoPub" class="dock-btn accent">导出科研图 →</button>
           </div>
         </section>
@@ -476,13 +418,6 @@
                 <span>属性表</span>
                 <span id="tableMeta" class="mono-dim" style="font-size:10.5px;">未加载</span>
               </button>
-              <button id="dockTabChat" class="dock-tab" type="button">
-                <span>群聊</span>
-                <span id="collabChatBadge" class="stats-pill" hidden>0</span>
-              </button>
-              <button id="dockTabCost" class="dock-tab" type="button">
-                <span>成本</span>
-              </button>
             </div>
             <div class="row-gap">
               <div id="dockOpsActions" class="row-gap">
@@ -516,39 +451,6 @@
             </div>
           </div>
 
-          <div id="chatDrawer" class="dock-pane" hidden>
-            <div class="collab-chat-shell">
-              <aside class="collab-chat-roster">
-                <div class="collab-chat-roster-head">在群 Agent</div>
-                <div id="collabChatRoster" class="collab-chat-roster-list">
-                  <div class="empty-tip">暂无在线 Agent。</div>
-                </div>
-              </aside>
-              <section class="collab-chat-main">
-                <div id="collabChatLog" class="collab-chat-log">
-                  <div class="empty-tip">暂无协作消息。外部 Agent 可通过 /api/collab/message 写入提案、证据与投票。</div>
-                </div>
-                <div class="collab-chat-compose">
-                  <select id="collabChatTarget" class="drawer-select" title="发送对象"></select>
-                  <select id="collabChatKind" class="drawer-select" title="消息类型">
-                    <option value="note">消息</option>
-                    <option value="proposal">提案</option>
-                    <option value="question">质疑</option>
-                    <option value="evidence">证据</option>
-                    <option value="vote">投票</option>
-                  </select>
-                  <input id="collabChatInput" type="text" placeholder="输入消息，Enter 发送..." />
-                  <button id="btnCollabSend" class="btn-primary-xs" type="button">发送</button>
-                </div>
-              </section>
-            </div>
-          </div>
-
-          <div id="costDrawer" class="dock-pane" hidden>
-            <div id="collabCostTable" class="collab-cost">
-              <div class="empty-tip">暂无 token 统计。Agent 心跳时上报 tokens 即可汇总。</div>
-            </div>
-          </div>
         </section>
       </main>
 
@@ -564,22 +466,128 @@
             <button id="btnClearChat" class="btn-text">清空</button>
           </div>
         </div>
-        <div id="chatMessages" class="chat-scroll">
-          <div class="msg assistant">
-            <div class="md-body">当前默认处于 <strong>外部 Agent 桥接模式</strong>（免 API Key）：你在此发送的指令会附带当前工作区与图层上下文直达外部 Agent，外部 Agent 的分析回复也会实时显示在这里；也可在下方随时切换内置大模型 API。</div>
+
+        <button id="collabSummaryBtn" class="copilot-collab-summary" type="button" aria-expanded="false" aria-controls="collabDrawer">
+          <span id="collabSummaryDot" class="presence-dot offline"></span>
+          <span id="collabSummaryText">无人在线</span>
+          <span class="summary-caret">▾</span>
+        </button>
+
+        <div class="copilot-tabbar" role="tablist" aria-label="AI 助手视图">
+          <button id="copilotTabChatBtn" class="copilot-tab active" type="button" role="tab" aria-selected="true">对话</button>
+          <button id="copilotTabGroupBtn" class="copilot-tab" type="button" role="tab" aria-selected="false">
+            群聊 <span id="collabChatBadge" class="tab-count" hidden>0</span>
+          </button>
+          <button id="copilotTabDecisionBtn" class="copilot-tab" type="button" role="tab" aria-selected="false">
+            决策 <span id="collabDecisionBadge" class="tab-count" hidden>0</span>
+          </button>
+        </div>
+
+        <div id="copilotTabChat" class="copilot-tab-pane">
+          <div id="chatMessages" class="chat-scroll">
+            <div class="msg assistant">
+              <div class="md-body">外部 Agent 模式。消息直达当前工作区。</div>
+            </div>
+          </div>
+          <div class="chat-box">
+            <textarea id="chatInput" rows="3" placeholder="输入问题或指令，Enter 发送，Shift+Enter 换行..."></textarea>
+            <div class="chat-foot">
+              <div class="row-gap">
+                <select id="quickModelSelect" class="quick-model-select" title="快速切换当前模型"></select>
+                <button id="btnOpenApiCenter" class="btn-outline-xs" title="配置或批量导入 API">+ API</button>
+              </div>
+              <button id="btnSendChat" class="btn-primary-xs">发送</button>
+            </div>
           </div>
         </div>
-        <div class="chat-box">
-          <textarea id="chatInput" rows="3" placeholder="输入问题或指令，Enter 发送，Shift+Enter 换行..."></textarea>
-          <div class="chat-foot">
-            <div class="row-gap">
-              <select id="quickModelSelect" class="quick-model-select" title="快速切换当前模型"></select>
-              <button id="btnOpenApiCenter" class="btn-outline-xs" title="配置或批量导入 API">+ API</button>
+
+        <div id="copilotTabGroup" class="copilot-tab-pane" hidden>
+          <div id="collabChatLog" class="collab-chat-log">
+            <div class="empty-tip">暂无消息</div>
+          </div>
+
+          <div class="collab-chat-compose">
+            <div class="collab-compose-meta">
+              <select id="collabChatTarget" class="drawer-select" title="发送对象"></select>
+              <select id="collabChatKind" class="drawer-select" title="消息类型">
+                <option value="note">消息</option>
+                <option value="proposal">提案</option>
+                <option value="question">质疑</option>
+                <option value="evidence">证据</option>
+                <option value="vote">投票</option>
+              </select>
             </div>
-            <button id="btnSendChat" class="btn-primary-xs">发送</button>
+            <div class="collab-compose-input">
+              <input id="collabChatInput" type="text" placeholder="输入消息" />
+              <button id="btnCollabSend" class="btn-primary-xs" type="button">发送</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="copilotTabDecision" class="copilot-tab-pane" hidden>
+          <div class="collab-decision-body">
+            <div class="collab-side-head">升级与用户终裁</div>
+            <div class="collab-esc-form">
+              <input id="collabEscalationTopic" type="text" placeholder="需要终裁的问题" />
+              <button id="btnCollabEscalate" class="btn-primary-xs" type="button">发起升级</button>
+            </div>
+            <div id="collabDecisionList" class="collab-list">
+              <div class="empty-tip">暂无升级</div>
+            </div>
           </div>
         </div>
       </aside>
+    </div>
+
+    <div id="collabDrawer" class="collab-drawer" hidden role="dialog" aria-label="协作详情">
+      <div class="collab-drawer-head">
+        <div class="drawer-counts">
+          <span>在办 <strong id="drawerInProgress">0</strong></span>
+          <span>待办 <strong id="drawerPending">0</strong></span>
+        </div>
+        <button id="btnCloseCollabDrawer" class="drawer-close" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="collab-drawer-scroll">
+        <section class="drawer-section">
+          <div class="drawer-section-head">
+            <span>Agent</span>
+            <button id="btnShowOffline" class="btn-text" type="button">全部</button>
+          </div>
+          <div id="collabAgentList" class="collab-list">
+            <div class="empty-tip">暂无 Agent</div>
+          </div>
+        </section>
+
+        <section class="drawer-section">
+          <div class="drawer-section-head"><span>租约</span></div>
+          <div id="collabLeaseList" class="collab-list">
+            <div class="empty-tip">暂无租约</div>
+          </div>
+        </section>
+
+        <section class="drawer-section">
+          <div class="drawer-section-head"><span>产物</span></div>
+          <div id="collabArtifactList" class="collab-list">
+            <div class="empty-tip">暂无产物</div>
+          </div>
+        </section>
+
+        <section class="drawer-section">
+          <div class="drawer-section-head">
+            <span>任务</span>
+            <span id="collabTaskStats" class="mono-dim">在办 0 · 待办 0</span>
+          </div>
+          <div class="collab-task-form">
+            <input id="collabTaskGoal" type="text" placeholder="任务诉求" />
+            <input id="collabTaskScope" type="text" placeholder="占用文件（可选）" />
+            <button id="btnCreateTask" class="btn-primary-xs" type="button">发布诉求</button>
+          </div>
+          <div id="collabTaskConflict" class="lease-conflict" hidden></div>
+          <div id="collabTaskList" class="collab-task-list">
+            <div class="empty-tip">暂无任务</div>
+          </div>
+        </section>
+      </div>
     </div>
 
     <footer class="statusbar">
@@ -587,7 +595,6 @@
         <span id="sbArcpy" class="sb-dot">● ArcGIS Pro</span>
         <span id="sbQgis" class="sb-dot">● QGIS</span>
         <span id="sbGdal" class="sb-dot">● GDAL</span>
-        <span id="collabSummary" class="sb-dot" title="多 Agent 协作：在线 / 总数 · 活跃租约">● 协作 0/0 · 0 租约</span>
         <button id="agentReadout" class="agent-readout" type="button" title="点击展开/收起 Agent 实时执行监控（大局步骤、工具流与代码）" hidden>
           <span class="readout-reticle" aria-hidden="true"></span>
           <span id="agentReadoutText">AGENT · IDLE</span>

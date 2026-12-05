@@ -891,7 +891,8 @@ class CollabHeartbeatRequest(BaseModel):
     client: str = ""
     integrated: bool = True
     quota_status: str = "ok"
-    presence_ttl_s: int = Field(default=180, ge=30, le=86400)
+    presence_ttl_s: int = Field(default=600, ge=30, le=86400)
+    heartbeat_interval_s: int = Field(default=0, ge=0, le=86400)
     status: str = "idle"
     task: str = ""
     tokens: int = Field(default=0, ge=0)
@@ -909,6 +910,11 @@ class CollabLeaseActionRequest(BaseModel):
     workspace: str = ""
     resource: str = Field(..., min_length=1)
     owner: str = Field(..., min_length=1)
+
+
+class CollabLeaseCheckRequest(BaseModel):
+    workspace: str = ""
+    resource: str = Field(..., min_length=1)
 
 
 class CollabArtifactRequest(BaseModel):
@@ -935,13 +941,37 @@ class CollabMessageRequest(BaseModel):
 
 class CollabEscalationRequest(BaseModel):
     workspace: str = ""
-    raised_by: str = "领航鸟"
+    raised_by: str = "协调 Agent"
     topic: str = Field(..., min_length=1)
     options: list[dict[str, Any]] = Field(default_factory=list)
     recommend: str = ""
     deadline: str = ""
     on_timeout: str = "保持 pending，只读任务可继续"
     wait: bool = False
+
+
+class CollabTaskCreateRequest(BaseModel):
+    workspace: str = ""
+    task_id: str = ""
+    goal: str = Field(..., min_length=1)
+    scope: list[str] | str = Field(default_factory=list)
+    depends_on: list[str] | str = Field(default_factory=list)
+    verify: str = ""
+    capability: str = ""
+    budget: str = ""
+    created_by: str = "我"
+    role: str = "user"
+
+
+class CollabTaskActionRequest(BaseModel):
+    workspace: str = ""
+    task_id: str = Field(..., min_length=1)
+    owner: str = Field(..., min_length=1)
+    ttl_s: int = Field(default=900, ge=30, le=86400)
+    note: str = ""
+    result: str = ""
+    artifact_path: str = ""
+    reason: str = ""
 
 
 @app.post("/api/pipeline/plan")
@@ -1140,6 +1170,12 @@ async def api_collab_lease_release(req: CollabLeaseActionRequest) -> dict[str, A
     return await asyncio.to_thread(collab_store.release_lease, ws, req.resource, req.owner)
 
 
+@app.post("/api/collab/lease/check")
+async def api_collab_lease_check(req: CollabLeaseCheckRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await asyncio.to_thread(collab_store.check_lease, ws, req.resource)
+
+
 @app.post("/api/collab/artifact")
 async def api_collab_artifact(req: CollabArtifactRequest) -> dict[str, Any]:
     ws = _collab_workspace(req.workspace)
@@ -1154,6 +1190,52 @@ async def api_collab_message(req: CollabMessageRequest) -> dict[str, Any]:
         collab_store.add_message, ws, req.content, req.role, req.agent_name, req.kind, req.target
     )
     return {"ok": True, "message": rec}
+
+
+@app.post("/api/collab/task")
+async def api_collab_task_create(req: CollabTaskCreateRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    res = await asyncio.to_thread(collab_store.create_task, ws, req.model_dump(exclude={"workspace"}))
+    if res.get("ok"):
+        task = res["task"]
+        scope = "、".join(task.get("scope") or []) or "未限定"
+        text = (
+            f"[任务发布] {task['task_id']} {task['goal']}\n"
+            f"scope：{scope}\n"
+            f"验收：{task.get('verify') or '未指定'}\n"
+            f"认领：POST /api/collab/task/claim "
+            f'{{"workspace":"{ws}","task_id":"{task["task_id"]}","owner":"<你的名字>","ttl_s":900}}'
+        )
+        control_bus.enqueue_user_message(text, {"collab_task": task, "workspace": ws})
+    return res
+
+
+@app.post("/api/collab/task/claim")
+async def api_collab_task_claim(req: CollabTaskActionRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await asyncio.to_thread(
+        collab_store.claim_task, ws, req.task_id, req.owner, req.ttl_s, req.note
+    )
+
+
+@app.post("/api/collab/task/renew")
+async def api_collab_task_renew(req: CollabTaskActionRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await asyncio.to_thread(collab_store.renew_task, ws, req.task_id, req.owner, req.ttl_s)
+
+
+@app.post("/api/collab/task/complete")
+async def api_collab_task_complete(req: CollabTaskActionRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await asyncio.to_thread(
+        collab_store.complete_task, ws, req.task_id, req.owner, req.result, req.artifact_path
+    )
+
+
+@app.post("/api/collab/task/release")
+async def api_collab_task_release(req: CollabTaskActionRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await asyncio.to_thread(collab_store.release_task, ws, req.task_id, req.owner, req.reason)
 
 
 @app.post("/api/collab/escalation")

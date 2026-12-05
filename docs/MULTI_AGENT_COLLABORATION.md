@@ -501,6 +501,67 @@ curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
 | agent-board | Mailbox 模型：presence 由心跳推导，TTL ≈ 3× 心跳间隔 |
 | A2A Agent Card | 用能力卡描述 Agent 身份、模型与端点 |
 
+### 19.7 R4：任务卡、自主认领与右侧三 Tab
+
+**任务卡与认领（运行时）**
+
+- 任务单落 `.collab/tasks.json`；认领锁复用 `leases.json` 的 `task/T-0x` 租约，一个任务同一时刻只有一个持有者。
+- 新端点：`POST /api/collab/task`（发布诉求）、`/task/claim`（认领）、`/task/renew`（续约）、`/task/complete`（完成）、`/task/release`（释放）。
+- 认领三道闸（服务端强制）：已注册 → `integrated=true` → `quota_status=ok`；前置任务未完成或 `scope` 与其他进行中任务重叠时拒绝。
+- 认领成功写入 `[claim]`，完成写入 `[done]`，超时回收写入 `[release]`；`attempted_by` 保留历史持有者，回池后可换人。
+- `GET /api/collab/state` 新增 `tasks` 与 `tasks_pending/running/done/open_tasks` 统计。
+
+**右侧 AI 助手三 Tab**
+
+- 「对话」保留外部 Agent 桥接与内置模型；「群聊」合并原底部群聊，含在群 Agent、Token 成本、任务卡、消息流与发送框；「决策」展示升级单并提供发起入口。
+- 底部只保留「实况监控 / 属性表」，原「群聊 / 成本」页签移除。
+- 6 秒轮询，任务状态、在线点与认领倒计时同步刷新。
+
+**借鉴要点**
+
+| 项目 | 借鉴点 |
+| :--- | :--- |
+| Muse / 多 Agent 工作台 | Agent 编队条 + 任务收件箱 + 活动流的单列工作区 |
+| A2A / Agent Card | 能力与状态同卡展示，认领前先过能力闸 |
+| lease-based work queue | 任务与租约一一绑定，超时自动回池 |
+
+### 19.8 R4 T-UI：画布优先、三档 presence 与租约检查
+
+**布局**
+
+- 左侧「多 Agent 编队」面板与人员图标直接删除；左侧默认只保留 48px 图标条，图层/工具/出图/设置按需展开。1440px 下画布从约 53% 提到约 70%。
+- 右栏顶部只留一行摘要：`N 人在线 · N 个在写前端`。点击打开浮层抽屉，抽屉里才是 Agent 列表、租约明细、产物与任务看板；常驻像素只留给"正在发生的事"。
+- 抽屉只有两个计数：`在办 N`（running 任务的去重持有者）与 `待办 N`（pending 任务）。tokens 不再展示。
+
+**Presence 三档**
+
+| 状态 | 判定 | 前端文案 |
+| :--- | :--- | :--- |
+| `online` | `last_seen` 年龄 ≤ `presence_ttl_s`，或 WS 在线 | 在线 |
+| `stale` | 超过 TTL，但仍有有效租约或 running 任务 | 挂起 |
+| `offline` | 超过 TTL 且无租约无任务；额度用尽直接离线 | 离线 |
+
+`acquire_lease` / `renew_lease` / `release_lease` / `register_artifact` / Agent 消息都会 touch `last_seen`；前端只信 `last_seen`，不再用 `created_at` 或消息时间当心跳。`heartbeat_interval_s` 存在时，TTL 至少取其 2 倍；默认 600 秒。
+
+**租约检查与冲突**
+
+- 新增 `POST /api/collab/lease/check`：返回 `held / owner / expires_at / remaining_s`。
+- 发布任务时对 `scope` 逐个检查；被他人持有时在操作处显示一行"该文件由 X 持有，剩余 mm:ss"，并阻止发布；平时零展示。
+- 导出科研图前对输出资源做同样检查；未接入的写入口后续逐项补。
+
+**消息渲染**
+
+- `[notice]` / `[claim]` / `[done]` / `[release]` / `[task]` 等标签从正文剥离，改为左侧 3px 色块。
+- 折叠态 3 行、整体高度 ≤88px，附"展开全文"；内嵌 JSON 用等宽卡片隔离并提供复制。
+- 群聊数字改为小徽标，不再用大号统计 pill。
+
+**验收口径**
+
+- 1440px 画布占比 ≥65%；左栏 `[data-panel="collab"]` 数量为 0。
+- 三个 Agent 在线时列表只出现 3 个；持租约者显示"挂起"或"在线"，不显示"心跳超时"。
+- `last_seen` 落后 < `presence_ttl_s` 时必须是 `online`。
+- 折叠消息高度 ≤88px；底栏元素与 attribution 包围盒两两不相交，attribution 右留 24px。
+
 ---
 
 ## 20. 变更记录
@@ -512,3 +573,5 @@ curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
 | 2026-12-05 | 按飞鸟编队重构：角色编队、四条规则参数、提效与提正确率机制、效果推演、双目标验收 | TraeCode |
 | 2026-12-05 | 新增强硬边界、单一上报与用户终裁、省 token Skill 清单、多 Agent Skill 清单、程序侧功能与布局设计 | TraeCode |
 | 2026-12-05 | R3：长连接 + TTL 在线判定、未接入过滤、额度用尽离线原因、群聊双栏重排、补充开源借鉴 | TraeCode |
+| 2026-12-05 | R4：任务卡与自主认领、右侧 AI 助手三 Tab、底部页签收敛 | TraeCode |
+| 2026-12-05 | R4 T-UI：删除左栏编队、右栏摘要 + 抽屉、三档 presence、租约检查、消息折叠与底栏压盖修复 | TraeCode |

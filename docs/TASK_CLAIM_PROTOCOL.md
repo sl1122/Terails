@@ -176,6 +176,28 @@ POST /api/collab/lease/acquire
 
 ---
 
+## 12. 运行时实现（R4，2026-12-05）
+
+第 3 节的任务单除写进台账外，Terails 现在有运行时副本 `.collab/tasks.json`，认领锁复用 `leases.json` 的 `task/T-0x`：
+
+| 动作 | 端点 | 说明 |
+| :--- | :--- | :--- |
+| 发布诉求 | `POST /api/collab/task` | 字段 `goal` / `scope` / `depends_on` / `verify` / `capability` / `budget`；落盘后同步写入 Agent Bridge 收件箱 |
+| 认领 | `POST /api/collab/task/claim` | 过三道闸与 scope 冲突校验；成功即写 `[claim]` 群聊消息 |
+| 续约 | `POST /api/collab/task/renew` | 只允许当前持有者，续 `task/T-0x` 租约 |
+| 完成 | `POST /api/collab/task/complete` | 写 `[done]`，释放租约 |
+| 释放 | `POST /api/collab/task/release` | 回池并写 `[release]`，保留 `attempted_by` |
+| 读取 | `GET /api/collab/state` | 返回 `tasks` 与 `tasks_pending/running/done/open_tasks` |
+
+约束：
+
+- 认领前必须已通过 `/api/collab/heartbeat` 或 `/ws/agent/{id}` 注册，且 `integrated=true`、`quota_status=ok`
+- 前置任务未 `done`、或 `scope` 与另一进行中任务重叠时，服务端拒绝认领
+- 认领带 TTL（默认 900 秒），超时自动回池并记录历史持有者；同一 Agent 不自动重试
+- 发布诉求会同时进入 `/api/agent-bridge/inbox`，外部 Agent 轮询到后按本协议认领；UI 不代 Agent 认领
+
+---
+
 ## 13. 物理隔离：worktree 解决什么、不解决什么
 
 前 12 节管的是"谁该做什么"，本节管"在哪做"。任务认领解决逻辑冲突，worktree 解决物理冲突，两者缺一不可。
