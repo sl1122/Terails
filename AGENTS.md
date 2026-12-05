@@ -20,14 +20,26 @@
 只要可能有人在同时改代码，**就不要在主树里改**。主树的索引只有一个，一次 `git add` 会把别人的在途改动卷进你的提交——2026-12-05 实际发生过两次，靠 `reset --soft` 才退回来。
 
 ```bash
-tools/wt-new.sh A-03              # 建 ../wt-A03，分支 agent/A-03，端口从 8800 起自动挑
+git fetch origin && git switch main && git pull --ff-only   # 先让本地 main 追上远程
+tools/wt-new.sh A-03              # 从本地 main 建 ../wt-A03，分支 agent/A-03，端口 8800 起自动挑
 cd ../wt-A03
 python -m terails --web-only --port $(cat .terails/port)
 ```
 
 - 每棵树有自己的索引与 HEAD，物理上不可能互相污染
 - `core.hooksPath` 随共享的 `.git/config` 继承，无需重配（已实测 `pre-commit` 生效）
-- 前端改动跑源码验证即可，**别在树里打 `dist`**：`_internal` 会把旧 web 打进去，改一行前端也要整包重打
+- 前端改动跑源码验证即可，**别在树里打 `dist`**：`_internal` 会把旧 web 打进去
+
+**建树前必查基线**——worktree 解决"同时改"，解决不了"基于旧版本改"，后者不报冲突、会静默回退别人的成果。2026-12-05 的真实事故：`fix/presence-r5` 建在 `6638409`（22:17）上，此后 main 前进 13 笔，`app.js` 被改 214 行、`styles.css` 被改 493 行，该分支那 20 行若直接合入，会把新的胶囊条整段带回旧结构。
+
+```bash
+git fetch origin
+git rev-list --count HEAD..main    # 必须是 0，不为 0 先 rebase 再动手
+```
+
+- 落后的分支**不许先改完再合**，改的是别人已废弃的结构
+- 分支存在超过一天，或 main 前进超过 5 笔，必须同步一次
+- **同一功能域只允许一条活跃分支**；第二条要先并入或撤掉
 
 **worktree 管不了的三件事**，别误以为隔离就万事大吉：
 
@@ -89,6 +101,9 @@ Ledger: <A-xx/Rn>
 - 不把密钥、令牌、个人隐私写进任何文件或提交信息
 - 成图与工程文件用中文语义命名，不带 `Terails_` 前缀、不带机械时间戳
 - 冲突不得自行合并，交用户终裁
+- 本地领先 `origin/main` 超过 3 笔不推送，视为这份工作不存在（2026-12-05 有 13 笔只在本机）
+- 交付构建必须带 `build_info.json`，且 `commit` 等于构建时的 HEAD；不写戳的包不算交付物
+- 运行端与代码不同步时，不许拿它当证据（21:42 的 exe 不能证明 23:13 的代码能用）
 
 ## 门禁与钩子（已启用）
 

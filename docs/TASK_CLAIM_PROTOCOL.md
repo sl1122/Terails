@@ -233,4 +233,48 @@ git worktree remove ../wt-A03 && git branch -d agent/A-03
 
 台账从单文件拆成 `docs/agents/A-0x.md` 后，与 worktree 形成双重隔离：**文件不同 + 索引不同**。此前"两个 Agent 同写 `docs/AGENT_CONTRIBUTIONS.md`、谁先提交谁卷走对方"的问题从机制上消失，不再依赖 hunk 级暂存的手工技巧。
 
-> 迁移由 `py -3.12 tools/ledger_sync.py --split --write` 执行，条件是工作区台账无他人未提交草稿；迁移后总览为生成物，**不要手改**。
+> 迁移已于 2026-12-05 执行（`6638409`），正文在 `docs/agents/A-0x.md`，总览为生成物、**不要手改**。
+
+### 13.5 基线同步（比隔离更要紧的一层）
+
+worktree 解决"同时改"，解决不了"基于旧版本改"。后者 git 不会报冲突，会把人家的成果整段带回去，是这里最贵的一种错误。
+
+| 规则 | 判定方式 | 违反的后果 |
+| :--- | :--- | :--- |
+| 从最新 main 建树 | 建树前 `git rev-list --count HEAD..main` 必须为 0 | 分支一出生就落后 |
+| 落后 0 才动手 | 每日开工前查一次 | 改的是别人已废弃的结构 |
+| 落后即 rebase | `git rebase main`，解完冲突跑 `pytest` | 合并时静默回退 |
+| 一域一线 | 同一功能域只有一条活跃分支 | 两套实现并存，界面自相矛盾 |
+| 合并前必试合 | `git merge --no-commit --no-ff` 后看冲突清单 | 问题拖到最后一刻才暴露 |
+
+**2026-12-05 实例（真实发生）**：`fix/presence-r5` 建于 `6638409`（22:17），此后 main 前进 13 笔——`app.js` +214、`styles.css` 493 行变动、`index.html` 46 行；而该分支自己只改了 `app.js` 20 行。若直接合入，前端会回到 22:17 的结构。
+
+变基流程：
+
+```bash
+git fetch origin
+git rev-list --count HEAD..main          # 不为 0 就必须先同步
+git rebase main                          # 冲突逐个解，解完必须 pytest
+git push --force-with-lease origin <自己的分支>   # 只推自己的分支，绝不 force 别人的
+```
+
+### 13.6 合并前置四检
+
+缺任何一项不许合：
+
+1. `git rev-list --count HEAD..main` = 0
+2. `git merge --no-commit --no-ff <branch>` 后 `git diff --name-only --diff-filter=U` 为空，且 `git merge --abort` 能干净退出
+3. `py -3.12 -m pytest -q` 全过
+4. 含前端改动时：在主树重建，`dist/Terails/build_info.json` 的 `commit` 等于合并后 HEAD
+
+### 13.7 功能归口（未定之前只许一方改代码）
+
+同一功能域被多方同时改，是这轮所有冲突的总根源。presence 就是现成例子：A-02 在 `terails/core/collab.py` 改判定口径，A-04 在 `web/` 做状态胶囊条，另有一条审计文档线在写语义审核。
+
+规则：
+
+- 一个功能域同一时间**只有一个代码 owner**，其余人只出审核意见、不落代码
+- 归口由用户裁定，写进 `docs/decisions.jsonl` 与台账决策单 `D-xx`
+- 归口未定时，后来者必须先问"这块现在归谁"，答不上来就不许动
+
+当前待裁：presence 归 A-02（后端判定优先）还是 A-04（前端呈现优先）。在裁定前，两边都不得继续扩大改动面。
