@@ -133,3 +133,96 @@ def test_lease_check_http(tmp_path: Path):
         json={"workspace": ws, "resource": "terails/web/styles.css"},
     ).json()
     assert free["held"] is False
+
+
+def test_heartbeat_without_fields_keeps_previous(tmp_path: Path):
+    """只报活的心跳不能把 status / quota / ttl / tokens / task / integrated 清成默认值。
+
+    旧实现每次都从空载荷重建记录：status 被重置成 idle、presence_ttl_s 回到 600、
+    tokens 归零，于是“在办”的 Agent 看起来一直在待命。
+    """
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(
+        ws,
+        {
+            "agent_id": "trae",
+            "name": "TraeCode",
+            "presence_ttl_s": 1800,
+            "heartbeat_interval_s": 30,
+            "status": "running",
+            "task": "T-02",
+            "tokens": 1234,
+            "quota_status": "low",
+            "integrated": True,
+            "role": "协调 Agent",
+        },
+    )
+
+    rec = store.heartbeat(ws, {"agent_id": "trae"})
+    assert rec["presence_ttl_s"] == 1800
+    assert rec["heartbeat_interval_s"] == 30
+    assert rec["status"] == "running"
+    assert rec["task"] == "T-02"
+    assert rec["tokens"] == 1234
+    assert rec["quota_status"] == "low"
+    assert rec["integrated"] is True
+    assert rec["role"] == "协调 Agent"
+    assert rec["name"] == "TraeCode"
+
+    # 显式传值仍然生效（不是把字段冻住）
+    rec = store.heartbeat(ws, {"agent_id": "trae", "status": "idle", "tokens": 0, "presence_ttl_s": 900})
+    assert rec["status"] == "idle" and rec["tokens"] == 0 and rec["presence_ttl_s"] == 900
+
+
+def test_http_heartbeat_keeps_previous_ttl(tmp_path: Path):
+    """HTTP 侧同样：模型默认值不能顶掉上次的 TTL。"""
+    ws = str(tmp_path)
+    first = client.post(
+        "/api/collab/heartbeat",
+        json={"workspace": ws, "agent_id": "wb", "name": "WorkBuddy", "presence_ttl_s": 1800, "status": "running"},
+    ).json()["agent"]
+    assert first["presence_ttl_s"] == 1800 and first["status"] == "running"
+
+    second = client.post("/api/collab/heartbeat", json={"workspace": ws, "agent_id": "wb"}).json()["agent"]
+    assert second["presence_ttl_s"] == 1800
+    assert second["status"] == "running"
+    assert second["name"] == "WorkBuddy"
+
+
+def test_ws_disconnect_goes_offline_immediately(tmp_path: Path):
+    """长连接断开要立刻离线，不能等 TTL；改走 HTTP 心跳再回落到 TTL 判定。"""
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(ws, {"agent_id": "trae", "name": "TraeCode", "presence_ttl_s": 1800})
+    assert store.snapshot(ws)["agents"][0]["presence"] == "online"
+
+    assert store.set_ws_presence(ws, "trae", True)["ok"] is True
+    online = store.snapshot(ws)["agents"][0]
+    assert online["presence"] == "online" and online["ws_online"] is True
+    assert "ws_connected" not in online, "在场状态不该再落盘到 agents.json"
+
+    assert store.set_ws_presence(ws, "trae", False)["ok"] is True
+    dropped = store.snapshot(ws)["agents"][0]
+    assert dropped["presence"] == "offline"
+    assert dropped["offline_reason"] == "长连接已断开"
+    assert dropped["ws_dropped"] is True and dropped["ws_online"] is False
+
+    # HTTP 心跳显式回退到轮询：断开标记清掉，TTL 内重新算在线
+    store.heartbeat(ws, {"agent_id": "trae"})
+    back = store.snapshot(ws)["agents"][0]
+    assert back["presence"] == "online" and back["ws_dropped"] is False
+
+
+def test_active_writers_counts_non_web_leases(tmp_path: Path):
+    """在写人数统计所有目录的租约，不再只看 terails/web/。"""
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(ws, {"agent_id": "trae", "name": "TraeCode"})
+    assert store.acquire_lease(ws, "docs/agents/A-02.md", "TraeCode", 900)["ok"] is True
+    assert store.acquire_lease(ws, "terails/web/app.js", "WorkBuddy", 900)["ok"] is True
+
+    stats = store.snapshot(ws)["stats"]
+    assert stats["active_writers"] == 2
+    # 老口径只数前端，保留但不再是摘要依据
+    assert stats["web_writers"] == 1

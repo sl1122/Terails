@@ -883,19 +883,25 @@ class OpsEventRequest(BaseModel):
 
 
 class CollabHeartbeatRequest(BaseModel):
+    """心跳载荷：除 workspace / agent_id 外全部可选。
+
+    缺省即“本次不改”，服务端沿用上一条记录——否则只想报个活的心跳会把
+    status 重置成 idle、把自定义 TTL 重置成 600、把 tokens 清零。
+    """
+
     workspace: str = ""
     agent_id: str = ""
-    name: str = ""
-    role: str = ""
-    model: str = ""
-    client: str = ""
-    integrated: bool = True
-    quota_status: str = "ok"
-    presence_ttl_s: int = Field(default=600, ge=30, le=86400)
-    heartbeat_interval_s: int = Field(default=0, ge=0, le=86400)
-    status: str = "idle"
-    task: str = ""
-    tokens: int = Field(default=0, ge=0)
+    name: str | None = None
+    role: str | None = None
+    model: str | None = None
+    client: str | None = None
+    integrated: bool | None = None
+    quota_status: str | None = None
+    presence_ttl_s: int | None = Field(default=None, ge=30, le=86400)
+    heartbeat_interval_s: int | None = Field(default=None, ge=0, le=86400)
+    status: str | None = None
+    task: str | None = None
+    tokens: int | None = Field(default=None, ge=0)
 
 
 class CollabLeaseAcquireRequest(BaseModel):
@@ -1146,7 +1152,9 @@ async def api_collab_state(workspace: str = "", limit: int = 60) -> dict[str, An
 @app.post("/api/collab/heartbeat")
 async def api_collab_heartbeat(req: CollabHeartbeatRequest) -> dict[str, Any]:
     ws = _collab_workspace(req.workspace)
-    agent = await asyncio.to_thread(collab_store.heartbeat, ws, req.model_dump(exclude={"workspace"}))
+    agent = await asyncio.to_thread(
+        collab_store.heartbeat, ws, req.model_dump(exclude_none=True, exclude={"workspace"})
+    )
     return {"ok": True, "agent": agent}
 
 
@@ -1273,7 +1281,7 @@ async def ws_agent_presence(websocket: WebSocket, agent_id: str) -> None:
         "status": "running",
         "presence_ttl_s": int(q.get("presence_ttl_s", "180") or 180),
     }
-    rec = await asyncio.to_thread(collab_store.heartbeat, workspace, meta)
+    rec = await asyncio.to_thread(collab_store.heartbeat, workspace, meta, via_ws=True)
     resolved = rec["agent_id"]
     await asyncio.to_thread(collab_store.set_ws_presence, workspace, resolved, True, meta)
     try:
@@ -1281,7 +1289,7 @@ async def ws_agent_presence(websocket: WebSocket, agent_id: str) -> None:
             text = await websocket.receive_text()
             if text == "ping":
                 await asyncio.to_thread(
-                    collab_store.heartbeat, workspace, {**meta, "agent_id": resolved}
+                    collab_store.heartbeat, workspace, {**meta, "agent_id": resolved}, via_ws=True
                 )
                 await websocket.send_text("pong")
     except WebSocketDisconnect:

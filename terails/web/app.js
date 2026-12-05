@@ -1200,13 +1200,20 @@ function renderCollabPane() {
   const agentBox = $("collabAgentList");
   if (agentBox) {
     const all = c.agents || [];
-    const agents = state.collabShowOffline ? all : all.filter((a) => a.presence !== "offline");
-    if ($("btnShowOffline")) $("btnShowOffline").textContent = state.collabShowOffline ? "只看在线" : "全部";
+    const onlineish = all.filter((a) => a.presence !== "offline");
+    /* 在线 + 挂起都为 0 时强制展示离线列表：全员掉线时显示“暂无 Agent”等于把原因藏起来 */
+    const forceOffline = all.length > 0 && onlineish.length === 0;
+    const agents = state.collabShowOffline || forceOffline ? all : onlineish;
+    if ($("btnShowOffline")) {
+      $("btnShowOffline").textContent = state.collabShowOffline ? "只看在线" : "全部";
+      $("btnShowOffline").hidden = all.length === 0 || forceOffline;
+    }
     agentBox.innerHTML = agents.length
       ? agents
           .map((a) => {
             const cls = collabPresenceClass(a);
             const sub = [a.role || "执行 Agent", a.task || "待命"];
+            if (a.presence === "offline" && a.offline_reason) sub.push(a.offline_reason);
             if (a.presence !== "online" && a.seconds_since_seen != null) sub.push(collabAgoText(a.seconds_since_seen));
             return `<div class="collab-row">
         <span class="presence-dot ${cls}" title="${escapeHtml(collabPresenceTitle(a))}"></span>
@@ -1477,14 +1484,9 @@ function updateCollabSummary() {
   const stats = c.stats || {};
   const online = Number(stats.online_agents ?? agents.filter((a) => a.presence === "online").length);
   const writers = Number(
-    stats.web_writers ??
-      new Set(
-        (c.leases || [])
-          .filter((l) => String(l.resource || "").replaceAll("\\", "/").startsWith("terails/web/"))
-          .map((l) => l.owner)
-      ).size
+    stats.active_writers ?? new Set((c.leases || []).map((l) => l.owner).filter(Boolean)).size
   );
-  text.textContent = `${online} 人在线 · ${writers ? `${writers} 个在写前端` : "无人在写"}`;
+  text.textContent = `${online} 人在线 · ${writers ? `${writers} 个在写` : "无人在写"}`;
   dot.className = `presence-dot ${online > 0 ? "online" : agents.some((a) => a.presence === "stale") ? "stale" : "offline"}`;
 }
 
