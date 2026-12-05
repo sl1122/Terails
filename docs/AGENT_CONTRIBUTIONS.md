@@ -438,6 +438,37 @@ Ledger: A-02/R2
 
 **证据**：`py -3.12 -c "from terails.build_info import health_fields; print(health_fields())"` → `{'commit': '4fa6d46', ..., 'dirty': True}`；`git diff --cached --name-only` 提交前仅含 `.gitignore`、`terails/build_info.py`、`terails/server.py`、`tools/stamp_build.py`；提交 `1ca3758`（151 insertions, 1 deletion）
 
+#### R8 2026-12-05 协作界面规范（评估，未改代码）
+
+**本轮改动**：按用户提供的界面截图与 `/api/collab/state` 实测，产出 `docs/COLLAB_UI_SPEC.md`：删左侧编队面板、修 presence 语义、右栏摘要 + 抽屉、写冲突拦截、消息渲染与零压盖，并附 7 项非 UI 待修。
+
+**巡检结论**（本轮实测，20:36）
+
+```text
+巡检：HEAD b0492aa，A-04 连推三笔（ce17af4 / 6ff5668 / b0492aa），工作区 web 三件与 server.py 再次被改
+租约：web 三件仍归 WorkBuddy；server.py 有未提交改动但无租约
+判断：只写文档，不碰 web/server；规范里把"先锁后动"写成硬约束
+```
+
+**修改位置**
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `docs/COLLAB_UI_SPEC.md` | 新建：一页提示词、现场证据、目标形态、三档状态与心跳根因、消息渲染、压盖与栅格、7 项非 UI 待修、执行顺序 |
+| `AGENTS.md` | 文档索引补一行 |
+
+**影响面与回归**：纯文档，未改任何界面与接口；`report_build.py --check` 类脚本不受影响。
+
+**后续安排**：由 UI 执行 Agent 认领 `T-UI`，先修 presence 再删面板（顺序不可颠倒，否则删完没有可信的"谁在线"）；web 三件与 server.py 必须先申领租约。
+
+**未完成与风险**
+
+1. 本轮**没有改任何代码**：`/api/collab/state` 的 presence 仍按旧逻辑判定，WorkBuddy 仍会被显示成心跳超时。
+2. 删面板会丢失"谁在写"的常驻可见性，写冲突拦截必须与删除同批完成，否则并行写会真撞车。
+3. `terails/server.py` 的 58 行任务看板 API 一直未提交且无租约，属协议 3.2 违规，需其所有者补锁后提交。
+
+**证据**：截图（20:30 界面：在线 2 / 租约 3 / 任务 0 / 产物 0 / tokens 1820，WorkBuddy 标心跳超时而实际持 3 条租约）；`/api/health` 返回 `commit=7f04b70 dirty=true`；提交 `6da508e`（2 files, 180 insertions）
+
 ---
 
 ### A-04 WorkBuddy（桌面 AI 工作台 Agent）
