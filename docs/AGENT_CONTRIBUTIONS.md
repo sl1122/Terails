@@ -306,6 +306,13 @@ Ledger: A-02/R2
 
 **证据**：`tools/hooks/commit-msg`、`tools/hooks/pre-commit`；三次钩子测试退出码；`27 passed` 输出；`git config --get core.hooksPath` 返回 `tools/hooks`
 
+**巡查补记（按 3.2 节只读他区、不改他区）**
+
+- 19:50 巡检间隙，A-02 提交并推送了 `90e7bc1`「界面与文档改用 Agent 角色语义，心跳增加模型字段」（5 文件 +32/−28：`collab.py`、`server.py`、`web/app.js`、`web/index.html`、`MULTI_AGENT_COLLABORATION.md`）
+- 该提交**没有 `Agent:` trailer**，发生在本轮钩子启用之前，属最后一批"不可归因"提交
+- 我的提交 `16574b8` 基于它构建，未覆盖、未冲突；`pre-commit` 在其之上跑出 27 passed，可视为它未破坏回归
+- **A-02 尚欠一轮 R3 记录**，按契约应由其自行补写，本分区不代填
+
 ---
 
 ### 模板（新增 Agent 复制此段）
