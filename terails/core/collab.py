@@ -72,6 +72,10 @@ class CollabStore:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        # 长连接在场状态只存内存：进程重启即清空，杜绝 ws_connected 落盘后残留成“永远在线”
+        self._ws_online: set[tuple[str, str]] = set()
+        # 本进程内见过 WS 的 Agent：断开后据此立即判离线，不再给 TTL 宽限
+        self._ws_seen: set[tuple[str, str]] = set()
 
     # ---------- 基础读写 ----------
 
@@ -80,6 +84,10 @@ class CollabStore:
         if not raw:
             return Path.home() / ".terails" / "collab"
         return Path(raw) / ".collab"
+
+    def _ws_key(self, workspace: str, agent_id: str) -> tuple[str, str]:
+        """长连接在场状态的键：工作区目录 + agent_id（Windows 下忽略大小写）。"""
+        return (os.path.normcase(str(self._base_dir(workspace))), str(agent_id or "").lower())
 
     def _read_json(self, path: Path, default: dict[str, Any]) -> dict[str, Any]:
         if not path.exists():
@@ -137,7 +145,13 @@ class CollabStore:
 
     # ---------- Agent 心跳 ----------
 
-    def heartbeat(self, workspace: str, agent: dict[str, Any]) -> dict[str, Any]:
+    def heartbeat(self, workspace: str, agent: dict[str, Any], *, via_ws: bool = False) -> dict[str, Any]:
+        """Agent 心跳；`agent` 里没给的字段一律沿用上一条记录。
+
+        调用方常常只想说“我还活着”，以前每跳一次就把 status 重置成 idle、把
+        presence_ttl_s 重置成 600、tokens 清零——这些字段必须保留 prev。
+        `via_ws=True` 表示这次心跳来自长连接通道，不参与“回退到轮询”的判定。
+        """
         raw_id = str(agent.get("agent_id") or agent.get("id") or "").strip()
         if not raw_id:
             seed = f"{agent.get('client') or ''}-{agent.get('name') or ''}".strip("-")
@@ -148,8 +162,14 @@ class CollabStore:
             data = self._read_json(path, {"agents": {}})
             agents = data.setdefault("agents", {})
             prev = agents.get(agent_id) or {}
-            interval = int(agent.get("heartbeat_interval_s", prev.get("heartbeat_interval_s", 0)) or 0)
-            requested_ttl = int(agent.get("presence_ttl_s", prev.get("presence_ttl_s", 0)) or 0)
+
+            def keep(field: str, default: Any = None) -> Any:
+                """字段缺省（None / 根本没给）时取上一条记录的值。"""
+                value = agent.get(field)
+                return prev.get(field, default) if value is None else value
+
+            interval = int(keep("heartbeat_interval_s", 0) or 0)
+            requested_ttl = int(keep("presence_ttl_s", 0) or 0)
             ttl = max(requested_ttl or DEFAULT_PRESENCE_TTL_S, interval * 2 if interval else 0)
             record = {
                 "agent_id": agent_id,
@@ -157,18 +177,22 @@ class CollabStore:
                 "role": str(agent.get("role") or prev.get("role") or "执行 Agent"),
                 "model": str(agent.get("model") or prev.get("model") or ""),
                 "client": str(agent.get("client") or prev.get("client") or ""),
-                "integrated": bool(agent.get("integrated", prev.get("integrated", True))),
-                "quota_status": str(agent.get("quota_status") or prev.get("quota_status") or "ok"),
+                "integrated": bool(keep("integrated", True)),
+                "quota_status": str(keep("quota_status") or "ok"),
                 "presence_ttl_s": max(30, ttl),
                 "heartbeat_interval_s": interval,
-                "ws_connected": bool(prev.get("ws_connected", False)),
-                "status": str(agent.get("status") or "idle"),
-                "task": str(agent.get("task") or ""),
-                "tokens": int(agent.get("tokens", prev.get("tokens") or 0) or 0),
+                "status": str(keep("status") or "idle"),
+                "task": str(keep("task") or ""),
+                "tokens": int(keep("tokens", 0) or 0),
                 "last_seen": _iso(),
                 "first_seen": prev.get("first_seen") or _iso(),
             }
             agents[agent_id] = record
+            key = self._ws_key(workspace, agent_id)
+            # WS 断开后改走 HTTP 心跳 = 显式回退到轮询模式，清掉“刚断开”标记让 TTL 重新生效；
+            # 仍在 WS 在线时不清，免得连接期间的 HTTP 心跳把长连接误判成已断开
+            if not via_ws and key not in self._ws_online:
+                self._ws_seen.discard(key)
             self._write_json(path, data)
             return record
 
@@ -179,7 +203,11 @@ class CollabStore:
         connected: bool,
         meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """长连接在线状态：WebSocket 打开即在线，断开即离线，避免纯心跳误判。"""
+        """长连接在场状态：只记在服务端内存，连接即在线、断开即离线。
+
+        曾经把 ws_connected 写进 agents.json，进程重启后残留成“永远在线”，
+        且断开时要等 TTL 到期才肯判离线。现在内存集合即真相，落盘只留心跳时间。
+        """
         with self._lock:
             path = self._base_dir(workspace) / "agents.json"
             data = self._read_json(path, {"agents": {}})
@@ -187,12 +215,17 @@ class CollabStore:
             rec = agents.get(agent_id)
             if not rec:
                 return {"ok": False, "error": "Agent 未注册，请先发送心跳"}
-            rec["ws_connected"] = bool(connected)
+            key = self._ws_key(workspace, agent_id)
             if connected:
+                self._ws_online.add(key)
+                self._ws_seen.add(key)
                 rec["last_seen"] = _iso()
-                for key in ("name", "role", "model", "client"):
-                    if meta and meta.get(key):
-                        rec[key] = str(meta[key])
+                for field in ("name", "role", "model", "client"):
+                    if meta and meta.get(field):
+                        rec[field] = str(meta[field])
+            else:
+                self._ws_online.discard(key)
+                # 保留 _ws_seen：快照据此立刻判“长连接已断开”，不再等 TTL
             self._write_json(path, data)
             return {"ok": True, "agent": rec}
 
@@ -796,13 +829,20 @@ class CollabStore:
                 seen = _parse_iso(rec.get("last_seen", ""))
                 age = int((now - seen).total_seconds()) if seen else None
                 ttl = int(rec.get("presence_ttl_s") or DEFAULT_PRESENCE_TTL_S)
-                ws_on = bool(rec.get("ws_connected")) and (age is not None and age <= max(ttl, 600))
+                ws_key = self._ws_key(workspace, str(rec.get("agent_id") or ""))
+                ws_on = ws_key in self._ws_online
+                # 本进程内见过它的长连接、此刻却不在线 → 断开即离线，不给 TTL 宽限
+                ws_dropped = (ws_key in self._ws_seen) and not ws_on
                 quota = str(rec.get("quota_status") or "ok")
                 owner_keys = {str(rec.get("agent_id") or ""), str(rec.get("name") or "")}
                 busy = bool(busy_owners & owner_keys)
                 if quota == "exhausted":
                     presence, offline_reason, is_online = "offline", "额度用尽", False
-                elif ws_on or (age is not None and age <= ttl):
+                elif ws_on:
+                    presence, offline_reason, is_online = "online", "", True
+                elif ws_dropped:
+                    presence, offline_reason, is_online = "offline", "长连接已断开", False
+                elif age is not None and age <= ttl:
                     presence, offline_reason, is_online = "online", "", True
                 elif busy:
                     presence, offline_reason, is_online = "stale", "", False
@@ -816,6 +856,8 @@ class CollabStore:
                 item["has_lease"] = bool(active_lease_owners & owner_keys)
                 item["has_task"] = bool(running_task_owners & owner_keys)
                 item["seconds_since_seen"] = age
+                item["ws_online"] = ws_on
+                item["ws_dropped"] = ws_dropped
                 agents.append(item)
             agents.sort(
                 key=lambda x: (
@@ -833,6 +875,8 @@ class CollabStore:
                 item["remaining_s"] = max(0, int((exp - now).total_seconds()))
                 leases.append(item)
             leases.sort(key=lambda x: x.get("expires_at") or "")
+            # 在写人数按租约去重统计（含非 web 目录）；web_writers 保留给“谁在改前端”的老口径
+            active_writers = {str(rec.get("owner") or "") for rec in leases}
             web_writers = {
                 str(rec.get("owner") or "")
                 for rec in leases
@@ -866,6 +910,7 @@ class CollabStore:
                     "online_agents": sum(1 for a in agents if a.get("presence") == "online"),
                     "stale_agents": sum(1 for a in agents if a.get("presence") == "stale"),
                     "in_progress_agents": len({name for name in running_task_owners if name}),
+                    "active_writers": len({name for name in active_writers if name}),
                     "web_writers": len({name for name in web_writers if name}),
                     "total_agents": len(agents),
                     "active_leases": len(leases),
