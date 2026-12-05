@@ -14,7 +14,7 @@
 - **防幻觉结构化执行规划与硬性 QA 门禁**：遵循 `terails-gis-planning` Skill（融合 `superpowers` 与 `planning-with-files`），支持目标/口径/CRS/Findings 持久落盘、真实产物按钮直达、单源真相 `qa_report.json` 机器门禁校验与数据体检积木。
 - **600 DPI 出版级出图与原生 `.aprx`**：支持 `.tif` 栅格 + Colorbar 色带与 `.shp`/`.gpkg`/`.gdb` 矢量混合出图、防压字比例尺与一键真机生成原生 `.aprx` 工程。
 
-项目演进背景见 [docs/STORY.md](docs/STORY.md)，最新工程交接快照见 [docs/HANDOFF.md](docs/HANDOFF.md)。
+项目演进背景见 [docs/STORY.md](docs/STORY.md)，最新工程交接快照见 [docs/HANDOFF.md](docs/HANDOFF.md)，多 Agent 贡献与改动归属见 [docs/AGENT_CONTRIBUTIONS.md](docs/AGENT_CONTRIBUTIONS.md)。
 
 ## 启动方式
 

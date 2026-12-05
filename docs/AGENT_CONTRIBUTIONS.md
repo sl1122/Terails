@@ -1,0 +1,281 @@
+# 多 Agent 贡献台账（Agent Contribution Ledger）
+
+> 定位：记录**每个 Agent 对本项目做了什么、改在哪里、后面怎么接**的唯一事实源
+> 形态：单文件 · 固定分区 · 追加式写入（不同 Agent 在同一文件的不同分区汇报）
+> 起始：2026-12-05 | 仓库：`sl1122/Terails` | 基准提交：`f3b15b2`
+
+---
+
+## 1. 为什么需要这份台账
+
+Git 本身回答不了"谁改了什么"，本项目有三条具体证据：
+
+| 现象 | 证据 | 后果 |
+| :--- | :--- | :--- |
+| 身份共用 | 全库 45 笔提交只有 `sl1122` 与 `GIS Advisor Dev` 两个名字，邮箱同为 `dev@gis-advisor.local` | 人类与 Agent 的提交无法区分 |
+| 无署名 trailer | 全历史检索 `Co-Authored-By`、`Generated with` 均为 0 命中 | 提交信息只有一行 `docs: xxx`，看不出执行者 |
+| 同文件反复改写 | `docs/MULTI_AGENT_COLLABORATION.md` 在 12-05 一天内被改 4 次（229 → 435 → 471 行） | 想知道"第几节是谁写的"只能翻 diff |
+
+结论：Agent 身份的声明目前只存在于文档正文里（如该文第 0 节自述"Agent 身份 TraeCode / 运行模型 DeepSeek-V4.1-Flash"），而**不落在版本控制的可检索元数据里**。本台账把这个缺口补上。
+
+---
+
+## 2. 文件形态选型
+
+| 方案 | 形态 | 优点 | 缺点 | 结论 |
+| :--- | :--- | :--- | :--- | :--- |
+| **A. 单文件分区 Markdown** | `docs/AGENT_CONTRIBUTIONS.md`，每个 Agent 一个 `##` 分区 | 人可直接读、可在 PR 里评审、与项目"单源真相"习惯（`qa_report.json`）一致、diff 友好 | 多 Agent 同时写会有合并冲突 | **主台账（采用）** |
+| B. 每 Agent 一文件 | `docs/agents/<agent-id>.md` + 索引文件 | 零写冲突、可独立 PR | 汇总需拼接，跨 Agent 对比要跳文件 | 备选：Agent 数 > 6 或冲突频发时切换 |
+| C. JSONL 事件流 | `.agents/ledger/contributions.jsonl`，一行一条 | 机器可读、追加无冲突、可聚合看板 | 不可读、评审不友好 | **影子层（由 A 生成）** |
+| D. Git Notes | `git notes add` 绑定到提交 | 不占工作区、与提交严格绑定 | 需额外 fetch/push 配置，工具链支持弱 | 不采用 |
+| E. 全局 CHANGELOG | 单一流水账 | 简单 | 无法区分 Agent，信息粒度太粗 | 只作摘要，不单独使用 |
+
+**推荐组合：A + C。** Markdown 台账是唯一事实源，JSONL 由脚本从台账导出（可反查校验），两者不各写各的。这样既满足"人看得懂"，又满足"程序能核验"。
+
+---
+
+## 3. 写入契约
+
+### 3.1 分区规则
+
+- 分区键固定为 `## A-<两位序号> <Agent 名>`，**一经建立不得改名**（改名会断掉 `Ledger:` trailer 的引用）
+- 每个 Agent 只写自己的分区；跨分区**只读**
+- 每轮工作追加一个 `### R<n> <日期> <一句话主题>`，只追加、不改写历史轮次；确需更正时新增 `### R<n>-修正` 并说明原因
+- 分区内固定七小节，顺序不可调：身份与接入 / 本轮改动 / 修改位置 / 影响面与回归 / 后续安排 / 未完成与风险 / 证据
+
+### 3.2 并发写规则
+
+同一文件多 Agent 写，靠三条硬约定避免打架：
+
+1. **只在自己的分区内动**，跨分区改动视为冲突（对应协同文档 B8「禁止私下改他人产物」）
+2. 需要改别人分区时，走 `.collab/` 租约：`POST /api/collab/lease/acquire`，资源名写 `docs/AGENT_CONTRIBUTIONS.md#A-02`
+3. 台账条目**先落盘再提交**，不与代码改动混在同一笔提交里；代码提交只带 `Ledger:` 引用
+
+### 3.3 提交署名约定
+
+每笔提交追加三行 trailer，零成本、可 `git log --grep` 检索：
+
+```text
+feat(collab): 多 Agent 编队面板与写租约（P0）
+
+Agent: TraeCode
+Scope: terails/core/collab.py, terails/server.py, terails/web/*
+Ledger: A-02/R2
+```
+
+- `Agent:` 必填，与台账分区名一致
+- `Scope:` 填改动的主要路径，逗号分隔
+- `Ledger:` 指向台账分区与轮次，便于双向追溯
+- `Model:` 可选，仅在需要区分同 Agent 不同模型时填写
+
+---
+
+## 4. 当前台账
+
+### A-01 Terails 主开发线
+
+**身份与接入**：本地开发身份 `sl1122 <dev@gis-advisor.local>`；人类操作与本机 IDE Agent 混合，**当前无法逐笔归因**。范围为本仓库全部 45 笔提交中的 41 笔。
+
+**本轮改动**（近期关键节点）
+
+| 日期 | 提交 | 内容 |
+| :--- | :--- | :--- |
+| 12-03 | `778e2cf` | 全库品牌更名 Meridian → Terails（代码、CLI、文档） |
+| 12-03 | `591693c` | 能力自省 `/api/capabilities`、MCP 全功能联动、控件聚光灯 |
+| 12-03 | `36159cf` | 顶刊科研制图风格、经纬网密度调节、自然中文语义命名 |
+| 12-04 | `8e076f2` · `ba07786` | P0/P1/P2 全量重构：1x2 多图统一、左右可折叠画布、Choropleth 分级、风格热扩展 |
+| 12-05 | `a1cfc21` | 全局防压盖制图、实况 ops/code 遥测、统一底栏与可拖拽主从布局（8 文件 +1858/−156） |
+
+**修改位置**：`terails/` 全模块、`terails/web/{app.js,index.html,styles.css}`、`docs/`、`tests/`
+
+**后续安排**：`docs/HANDOFF.md` 第 4 节列了三项待办，实测两项已完成、文档未同步——
+
+1. 品牌全面更名至 Terails：**已完成**（`778e2cf`）
+2. 绑定并推送 GitHub 远端：**已完成**（`origin` 已配，`main` 已推送）
+3. 扩充高阶科研积木（Jenks 5 级源地、Delaunay+MST 廊道、1km 格网 GWR）：**未开始**
+
+**未完成与风险**：`HANDOFF.md` 头部基准提交仍停在 `e35b588`，与当前 `f3b15b2` 相差 20+ 笔，交接文档已失真，需按"版本主线随版本同步、不留旧版本号"的约定更新。
+
+**证据**：`git log --all`；`git remote -v`；`git ls-remote origin -h refs/heads/main`
+
+---
+
+### A-02 TraeCode
+
+**身份与接入**：TraeCode（Trae IDE 内置 Agent），以外部 Agent 身份经 HTTP REST 直连 Terails；自述运行模型 DeepSeek-V4.1-Flash；行事风格"先读规范再动手、文档-only、高风险先出方案、全程中文"。声明见 `docs/MULTI_AGENT_COLLABORATION.md` 第 0 节。提交身份与人类共用 `sl1122`，**无 trailer**，归属由文档自述推定。
+
+#### R1 2026-12-05 多 Agent 协同方案文档
+
+**本轮改动**：3 笔提交（`e52851b` → `6135381` → `c28f725`），单文件从 229 行长到 435 行
+
+| 提交 | 时间 | 增量 |
+| :--- | :--- | :--- |
+| `e52851b` | 19:11 | 初稿 +229 |
+| `6135381` | 19:13 | 按飞鸟编队重构 +169/−153 |
+| `c28f725` | 19:22 | 补强硬边界、用户终裁、省 token 与 Skill 清单 +191/−2 |
+
+**修改位置**：`docs/MULTI_AGENT_COLLABORATION.md`（唯一文件）
+
+**影响面与回归**：纯文档，无代码与数据影响；未触碰 `terails/`。
+
+**后续安排**：文档内已给出 L0 基线 → L1 契约+只读侦察 → L2 编队+写租约 → L3 互检+quorum → L4 指标看板的落地路线，其中 L0（真实基线测量）至今未做。
+
+#### R2 2026-12-05 协作层 P0 实现
+
+**本轮改动**：`f3b15b2`（19:33），7 文件 +1163/−14，已推送至 `origin/main`
+
+**修改位置**
+
+| 层 | 文件 | 增量 | 具体位置 |
+| :--- | :--- | :--- | :--- |
+| 状态层 | `terails/core/collab.py` | +343 | 新增 `CollabStore`：心跳、租约（申领/续约/释放/过期回收）、黑板登记、消息、升级，落盘 `.collab/` |
+| 路由 | `terails/server.py` | +130 | 新增 8 个端点：`GET /api/collab/state`；`POST /api/collab/{heartbeat, lease/acquire, lease/renew, lease/release, artifact, message, escalation}` |
+| 前端结构 | `terails/web/index.html` | +85 | 左侧 rail 新增「多 Agent 编队」入口；底部新增「群聊」「成本」页签 |
+| 前端交互 | `terails/web/app.js` | +266/−14 | 6 秒轮询协作状态，渲染成员/租约/产物/升级；群聊与成本渲染 |
+| 前端样式 | `terails/web/styles.css` | +191 | 编队行、状态点、群聊气泡、成本表 |
+| 测试 | `tests/test_collab.py` | +125 | 单写租约、租约过期、产物版本、心跳与消息、HTTP 端点 |
+| 文档 | `docs/MULTI_AGENT_COLLABORATION.md` | +37 | 新增 19.5 节「P0 实现说明」 |
+
+**影响面与回归**：新增后端状态层与 8 个路由、前端新增面板与两个页签；按 `git show --stat` 核对，未触碰 `map_engine.py`、`qgis_bridge.py`、`recipes.py` 等分析执行模块。自述 `pytest` 27 项通过。
+
+**后续安排**：按协同文档第 19.4 节，P1 剩余项为决策卡 A/B 对比、群聊 `@角色` 定向、轮次上限；P2 为自动编队伸缩与复盘时间线。L0 基线仍未测，这意味着第 1 节的效率/正确率指标目前无基线可对照。
+
+**未完成与风险**（均由本次审计实测得出）
+
+1. **运行端未生效**：正在运行的 `dist/Terails/Terails.exe` 仍是旧构建，连续三次实测 `GET /api/collab/state` 返回 404。代码已提交，但桌面端需重新构建/重启才能看到编队面板。
+2. **面板截图是种子数据，不是真实协作**：`D:\桌面\AutoGIS工作文档\.collab\` 下五个文件时间戳全为 `19:32:18`（同一秒），`registry.json` 中 `sha256` 为 `9f2c7a1b3d4e5f60...` 这类 44 位占位串（真实 SHA-256 应为 64 位十六进制），路径指向并不存在的 `04_成果数据/建设用地年均变化空间分布_2000_2011.shp`。提交信息中"浏览器实测：在线 4 / 租约 1 / 产物 1"应理解为面板渲染验证，**不构成真实多 Agent 协作的验证**。
+3. **文档自相矛盾未修**：协同文档第 0 节与第 12 节仍写"`terails/` 代码目录零改动"，而 `f3b15b2` 恰恰改了 `terails/` 四个文件；文档未随之修订。
+4. **不可追溯**：该笔提交同样没有 `Agent:` trailer，`git log` 里看不到 TraeCode。
+5. **章节编号断档**：第 13 节之后直接跳到第 15 节，缺 14。
+6. **"27 项通过"本机无法复现**：本机没有任何解释器同时具备 `fastapi` 与 `pytest`——`Python312` 有 fastapi 0.165.0、无 pytest；`arcgispro-py3` 有 pytest 8.4.2、无 fastapi，`pytest` 在收集阶段即报 2 处 `ImportError`（`tests/test_collab.py`、`tests/test_terails.py`）。该结论来自打包环境或曾补装依赖的临时环境，需要在统一测试环境里重新复核。
+
+---
+
+### A-03 Doubao（接入与审计）
+
+**身份与接入**：豆包桌面 Agent，经 HTTP REST 直连 Terails（动态读取 `~/.terails/runtime.json`）；本轮为只读接入与仓库审计。
+
+**本轮改动**
+
+#### R1 2026-12-05 接入自省与多 Agent 变更审计
+
+**修改位置**：仅 `docs/AGENT_CONTRIBUTIONS.md`（本文件）与 `README.md` 文档索引一行
+
+**做了什么**
+
+- 接入自检：`/api/health`（Terails 2.0.0）→ `/api/capabilities` → `/api/agent-bridge/inbox`（0 条待处理）
+- 审计 12-05 的 4 笔提交，识别出 A-02 归属，并实测出上述 5 条风险
+- 设计本台账的文件形态与写入契约
+
+**影响面与回归**：零数据写入，未改任何代码与产物，未重启桌面端，未触碰 `01_原始数据`。
+
+**后续安排**：待用户确认优先级后，可选承接——① 跑 `pytest tests/test_collab.py` 独立复验；② 落地 `commit-msg` 钩子；③ 按 L0 给 `terails_test_gx_gis2` 测串行基线。
+
+**未完成与风险**：未做任何写操作以外的验证；B 方案（每 Agent 一文件）未实施，仅作备选记录。另发现仓库 `pre-commit` 钩子直接调用裸 `python`，在纯文档提交时也会因缺 `pytest` 被误拦（`scripts/functional_audit.py` 本身通过，0 error / 0 warn），属测试环境缺陷而非代码缺陷。
+
+---
+
+### 模板（新增 Agent 复制此段）
+
+```markdown
+### A-<序号> <Agent 名>
+
+**身份与接入**：<客户端/模型/接入方式>；提交身份 <git author>；<是否有 trailer>
+
+#### R<n> <YYYY-MM-DD> <主题>
+
+**本轮改动**：<笔数与一句话概括>
+
+**修改位置**：<文件清单，建议表格：文件 / 增量 / 具体位置>
+
+**影响面与回归**：<影响哪些模块；跑了什么验证；明确"未触碰"清单>
+
+**后续安排**：<下一步、依赖、优先级>
+
+**未完成与风险**：<留白、已知缺陷、未验证项——禁止写"已完成"却没有证据>
+
+**证据**：<提交哈希、测试输出、实测接口返回>
+```
+
+---
+
+## 5. 后续安排（按优先级）
+
+| 优先级 | 事项 | 落点 | 验收标准 |
+| :--- | :--- | :--- | :--- |
+| P0 | 台账生效：三名在册 Agent 各补一轮 R 记录 | 本文件 | 3 个分区、七小节齐全、`Ledger:` trailer 可反查 |
+| P0 | `commit-msg` 钩子强制 `Agent:` 行 | `.git/hooks/commit-msg` → 纳入 `tools/` | 缺失 trailer 的提交被拒绝 |
+| P0 | 修复 `pre-commit` 钩子的解释器选择 | `.git/hooks/pre-commit` | 钩子按 `TERAILS_TEST_PYTHON` → 自动探测（同时具备 fastapi+pytest）→ 裸 `python` 的顺序解析；纯文档提交不再被环境缺陷误拦 |
+| P1 | 台账 → JSONL 导出脚本 | `tools/ledger_sync.py` | `contributions.jsonl` 与台账逐条对应，可校验轮次连续性 |
+| P1 | 独立复验 A-02 的 P0 实现 | `pytest` + 重启桌面端 | `/api/collab/state` 返回 200，且数据非种子值 |
+| P1 | 修订协同文档第 0/12 节与章节断号 | `docs/MULTI_AGENT_COLLABORATION.md` | "零改动"表述与实际一致 |
+| P2 | 台账视图接入桌面端「编队」面板 | 复用 `GET /api/collab/state` | 面板可显示每个 Agent 的最近一轮 R 记录 |
+
+---
+
+## 6. 配套自动化
+
+### 6.1 commit-msg 钩子（强制署名）
+
+`.git/hooks/commit-msg`（或纳入 `tools/hooks/` 并用 `git config core.hooksPath tools/hooks` 指向）：
+
+```bash
+#!/bin/sh
+# 拒绝缺少 Agent: trailer 的提交，避免再次出现"无法归因"
+if ! grep -qE '^Agent: .+' "$1"; then
+  echo "[ledger] 提交信息缺少 'Agent: <名称>' 行，请补台账署名后重试" >&2
+  exit 1
+fi
+```
+
+### 6.2 台账导出与校验脚本
+
+`tools/ledger_sync.py` 建议做三件事：
+
+1. 解析 `## A-` 分区与 `### R` 轮次，导出 `.agents/ledger/contributions.jsonl`
+2. 校验轮次编号连续、七小节齐全，缺项即非零退出
+3. 用 `git log` 反查每个 `Ledger: A-xx/Rn` 是否真实存在对应提交，双向对账
+
+### 6.3 与 Terails 现有能力复用
+
+- 租约/黑板/消息：直接用 `f3b15b2` 新增的 `/api/collab/*`，台账不另造一套
+- 台账条目与产物挂接：黑板登记时带上 `ledger_ref: A-02/R2`，面板即可反查"这个文件是谁做的"
+- 出图留痕：`show_publication` 推送时附 `agent` 字段，成图画廊即成为贡献的第二视图
+
+---
+
+## 7. 可调用的 Skill
+
+### 7.1 本机已装（`workspace/.user_skills`）
+
+| Skill | 在这件事里负责什么 |
+| :--- | :--- |
+| `skill-creator-for-work` | 把本台账的七小节模板与提交约定固化成项目 Skill，让新 Agent 一进来就照做 |
+| `dev-engineering` | 写 `commit-msg` 钩子与 `ledger_sync.py`，含解析与校验逻辑 |
+| `doubao-self-review` | 交付前自检：分区是否越界、轮次是否连续、有没有"无证据的已完成" |
+| `doc-text-cleaner` | 中文标点、全半角、空格规范，避免台账出现格式噪声 |
+
+### 7.2 项目内置（`.agents/skills`）
+
+- `gis-code-guard`：代码改动前的防遮盖/防死机门禁，台账"影响面"一栏的事实来源
+- `terails-gis-planning`：结构化规划与防幻觉规范，与台账"未完成与风险"呼应
+
+### 7.3 外部可借鉴
+
+| 项目 | 用途 | 许可 |
+| :--- | :--- | :--- |
+| `obra/superpowers` | 技能框架与方法论，适合定义"什么算一轮完成" | MIT |
+| `wshobson/agents` | Agent Teams 与团队预设，可直接借角色划分 | MIT |
+| `VoltAgent/awesome-claude-code-subagents` | 100+ 子 Agent 定义，按角色裁剪 | MIT |
+| `yamadashy/repomix` | 打包仓库并统计 token，交接时避免整仓投喂 | MIT |
+| `ccusage/ccusage` | 统计 token 与成本，为台账"成本"维度提供数据 | MIT |
+
+> 选择原则：只装当前真会用的。每多装一个，系统提示与工具 schema 都会变长，反而抬高固定开销。
+
+---
+
+## 8. 变更记录
+
+| 日期 | 变更 | Agent |
+| :--- | :--- | :--- |
+| 2026-12-05 | 建台账：文件形态选型、写入契约、三名在册 Agent 的 R1/R2 记录、自动化与 Skill 清单 | Doubao |
