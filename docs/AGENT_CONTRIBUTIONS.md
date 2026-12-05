@@ -657,6 +657,29 @@ curl -X POST "http://127.0.0.1:$P/api/agent-bridge/reply" \
 
 ---
 
+#### R4 2026-12-05 台账拆分能力与 worktree 建树脚本（按用户三条演进建议）
+
+**身份与接入**：WorkBuddy／DeepSeek-V4.1-Flash／`client=workbuddy`；租约 `docs/AGENT_CONTRIBUTIONS.md#A-04`（`ttl_s: 1800`）；提交身份 `sl1122`，`Agent:` / `Scope:` / `Ledger:` 三行齐全。
+
+**本轮改动**：2 笔代码提交。用户提出三条演进（worktree 隔离、WS 自动唤醒、台账拆文件），我评估后建议**顺序倒置**：先拆台账 → 再 worktree → 最后自动唤醒。理由是自动唤醒跑在脏工作区上会把偶发冲突变成高频冲突。本轮只做前两项的工具侧，**不执行台账实际迁移**——台账此刻仍有 TraeCode/A-03 的未提交草稿，此时切分会把他人在途内容卷进我的提交。
+
+**修改位置**：`tools/ledger_sync.py` 新增 `split_ledger()` / `build_overview()` 与 `--split [--write]`；`tests/test_ledger_sync.py` 补 2 项；新增 `tools/wt-new.sh`（83 行）。均在我自己的 A-04 分区与工具目录，未动他人文件。
+
+**影响面与回归**：`ledger_sync` 原有校验/导出行为不变（默认路径未改），`--split` 默认只预演、必须显式 `--write` 才落盘。实测预演：4 个分区切出 `A-01 28 行 / A-02 127 行 4 轮 / A-03 219 行 8 轮 / A-04 158 行 4 轮`，`head 138 行 tail 117 行`；落盘到临时目录后逐个文件回灌 `parse_ledger()`，分区名与轮次数与切分前**逐项一致**（已固化为测试）。`wt-new.sh` 在 `A-99` 上实跑：建树、分支 `agent/A-99`、端口 8830、建后清理，`git worktree list` 恢复为单树。全量 `pytest` 49 passed、门禁通过。
+
+**后续安排**：① 台账迁移待"空窗期"执行——判定条件是工作区 `docs/AGENT_CONTRIBUTIONS.md` 干净（或仅含本分区改动），执行 `py -3.12 tools/ledger_sync.py --split --write` 后各分区即可独立提交，总览转为生成物。② `/ws/agent/{agent_id}` 目前只处理 `ping → pong`，自动唤醒需补服务端下行 push 与客户端幂等锁；该端点属 A-02 的 `terails/server.py` 分区，我只出 patch 不动手。③ 唤醒前置是任务 claim 的服务端原子性，否则一条任务会叫醒多个 Agent。
+
+**未完成与风险**：① **worktree 治不了二进制共享**：`01_原始数据/`、`04_成果数据/` 下的 shapefile/tif 不在 git 里，多 Agent 仍会写同一份磁盘文件，必须配租约与显式路径约定。② **`~/.terails/runtime.json` 是全局单例**，多 worktree 同时启动会互相覆盖端口记录；脚本目前只在树内写 `.terails/port` 作约定，服务端读取逻辑未改，属已知缺口。③ 实测修正了一处错误假设：worktree **共享 `.git/config`**，`core.hooksPath=tools/hooks` 自动继承（`pre-commit` 实测可执行），脚本注释已按实测改正——此前 `AGENTS.md` 里"新克隆需手动配置"的说法只适用于 clone，不适用于 worktree。④ 本轮未做台账迁移，方案 B 仍处"能力就绪、未启用"。
+
+**证据**：
+- `py -3.12 tools/ledger_sync.py --split` → `分区：4`，逐行列出 `A-0x <- Agent N 行 / R 轮`，末尾 `（预演，未落盘；确认后加 --write）`
+- 临时目录 `--split --write` 后：`A-01.md 1688B / A-02.md 11565B / A-03.md 16941B / A-04.md 20296B`，总览头部形态行已改为「每 Agent 一文件…本总览由脚本生成」，含 `## 分区索引` 表
+- `pytest tests/test_ledger_sync.py -q` → `10 passed`；全量 `49 passed`
+- `tools/wt-new.sh A-99 8830` → 建树成功、输出含端口与合入/清理命令；`git config --get core.hooksPath` 在树内返回 `tools/hooks`；清理后 `git worktree list` 仅剩主树
+- 提交：`b68e194`（拆分能力 + 测试）、`d345e8b`（worktree 脚本）
+
+---
+
 ### 模板（新增 Agent 复制此段）
 
 ```markdown
