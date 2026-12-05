@@ -991,39 +991,96 @@ ROSTER_RE = re.compile(r"^###\s+4\.0\b")
 HEADING_RE = re.compile(r"^(#{1,6})\s+")
 
 
-def ledger_digest(path: Path, max_round_lines: int = LEDGER_ROUND_MAX_LINES) -> tuple[str, dict[str, Any]]:
-    """提取「4.0 在册名册 + 各分区最近一轮记录」，避免整份台账超长。"""
-    text = read_utf8(path)
-    lines = text.splitlines()
+AGENTS_DIR_REL = "docs/agents"
+PART_FILE_RE = re.compile(r"^A-\d{2}\.md$")
 
-    blocks: list[str] = []
 
-    # 1) 4.0 名册：到下一个同级或更高级标题为止
-    for idx, line in enumerate(lines):
-        if ROSTER_RE.match(line):
-            roster = [line]
-            for follow in lines[idx + 1:]:
-                if HEADING_RE.match(follow):
-                    break
-                roster.append(follow)
-            blocks.append("\n".join(roster).strip())
-            break
+def partition_files(root: Path) -> list[Path]:
+    """方案 B 的分区文件 `docs/agents/A-0x.md`，按分区号升序；未迁移时为空。"""
+    directory = root / AGENTS_DIR_REL
+    if not directory.is_dir():
+        return []
+    return sorted(
+        (p for p in directory.iterdir() if p.is_file() and PART_FILE_RE.match(p.name)),
+        key=lambda p: p.name,
+    )
 
-    # 2) 各分区最近一轮
-    part_count = 0
-    round_count = 0
+
+def _partition_units(lines: list[str]) -> list[dict[str, Any]]:
+    """把「`### A-xx` 标题 + 其下正文」切成单元，正文到下一个同级标题为止。"""
+    units: list[dict[str, Any]] = []
     cursor = 0
     while cursor < len(lines):
-        match = PART_RE.match(lines[cursor])
-        if not match:
+        if not PART_RE.match(lines[cursor]):
             cursor += 1
             continue
         header = lines[cursor]
         cursor += 1
-        body_start = cursor
+        start = cursor
         while cursor < len(lines) and not re.match(r"^###\s+", lines[cursor]):
             cursor += 1
-        body = lines[body_start:cursor]
+        units.append({"header": header, "body": lines[start:cursor]})
+    return units
+
+
+def ledger_units(path: Path, root: Path | None = None) -> tuple[list[dict[str, Any]], bool]:
+    """台账分区单元，布局自适应。
+
+    方案 B（台账拆分后）：正文在各 `docs/agents/A-0x.md`，逐个文件取；总览只剩索引表，
+    不能再从总览拿分区。未迁移：仍从单文件总览取。返回 (units, 是否方案 B)，
+    units 每项带 `src`，供截断提示指向真正的位置。
+    """
+    root = root or path.parent.parent
+    files = partition_files(root)
+    if files:
+        units: list[dict[str, Any]] = []
+        for item in files:
+            for unit in _partition_units(read_utf8(item).splitlines()):
+                unit["src"] = f"{AGENTS_DIR_REL}/{item.name}"
+                units.append(unit)
+        return units, True
+
+    units = _partition_units((read_utf8(path) if path.is_file() else "").splitlines())
+    for unit in units:
+        unit["src"] = LEDGER_REL
+    return units, False
+
+
+def _roster_block(lines: list[str]) -> str | None:
+    """取 4.0 在册名册：到下一个同级或更高级标题为止。"""
+    for idx, line in enumerate(lines):
+        if not ROSTER_RE.match(line):
+            continue
+        roster = [line]
+        for follow in lines[idx + 1:]:
+            if HEADING_RE.match(follow):
+                break
+            # 方案 B 总览里的生成注记不属于名册
+            if "本文件由" in follow and "生成" in follow:
+                continue
+            roster.append(follow)
+        return "\n".join(roster).strip()
+    return None
+
+
+def ledger_digest(
+    path: Path, max_round_lines: int = LEDGER_ROUND_MAX_LINES, root: Path | None = None
+) -> tuple[str, dict[str, Any]]:
+    """提取「4.0 在册名册 + 各分区最近一轮记录」，避免整份台账超长。"""
+    blocks: list[str] = []
+
+    # 1) 4.0 名册（两种布局都在总览里）
+    roster = _roster_block((read_utf8(path) if path.is_file() else "").splitlines())
+    if roster:
+        blocks.append(roster)
+
+    # 2) 各分区最近一轮
+    units, split = ledger_units(path, root)
+    part_count = 0
+    round_count = 0
+    for unit in units:
+        header = unit["header"]
+        body = unit["body"]
         part_count += 1
 
         last_round = -1
@@ -1047,14 +1104,14 @@ def ledger_digest(path: Path, max_round_lines: int = LEDGER_ROUND_MAX_LINES) -> 
         round_count += 1
         if len(chunk) > max_round_lines:
             kept = chunk[:max_round_lines]
-            kept.append(f"…（本轮记录已截断，原 {len(chunk)} 行；完整内容见 {LEDGER_REL}）")
+            kept.append(f"…（本轮记录已截断，原 {len(chunk)} 行；完整内容见 {unit['src']}）")
             chunk = kept
         blocks.append(header.strip() + "\n\n" + "\n".join(chunk).strip())
 
     if not blocks:
-        return f"（未能解析 {LEDGER_REL}，请人工确认文件结构）", {"parts": 0, "rounds": 0}
+        return f"（未能解析 {LEDGER_REL}，请人工确认文件结构）", {"parts": 0, "rounds": 0, "split": split}
 
-    meta = {"parts": part_count, "rounds": round_count}
+    meta = {"parts": part_count, "rounds": round_count, "split": split}
     return "\n\n".join(blocks), meta
 
 
@@ -1108,34 +1165,22 @@ def _tree_text(root: Path, depth: int, max_lines: int = 400) -> str:
     return "\n".join(lines)
 
 
-def ledger_decision_digest(path: Path, fallback_lines: int = 6) -> tuple[str, dict[str, Any]]:
+def ledger_decision_digest(
+    path: Path, fallback_lines: int = 6, root: Path | None = None
+) -> tuple[str, dict[str, Any]]:
     """决策版台账：4.0 名册 + 各分区最近一轮的「后续安排 / 未完成与风险」。"""
-    lines = read_utf8(path).splitlines()
     blocks: list[str] = []
 
-    for idx, line in enumerate(lines):
-        if ROSTER_RE.match(line):
-            roster = [line]
-            for follow in lines[idx + 1:]:
-                if HEADING_RE.match(follow):
-                    break
-                roster.append(follow)
-            blocks.append("\n".join(roster).strip())
-            break
+    roster = _roster_block((read_utf8(path) if path.is_file() else "").splitlines())
+    if roster:
+        blocks.append(roster)
 
+    units, split = ledger_units(path, root)
     parts = 0
     with_plan = 0
-    cursor = 0
-    while cursor < len(lines):
-        if not PART_RE.match(lines[cursor]):
-            cursor += 1
-            continue
-        header = lines[cursor]
-        cursor += 1
-        body_start = cursor
-        while cursor < len(lines) and not re.match(r"^###\s+", lines[cursor]):
-            cursor += 1
-        body = lines[body_start:cursor]
+    for unit in units:
+        header = unit["header"]
+        body = unit["body"]
         parts += 1
 
         last_round = -1
@@ -1172,7 +1217,7 @@ def ledger_decision_digest(path: Path, fallback_lines: int = 6) -> tuple[str, di
         else:
             blocks.append(header.strip() + "\n（本分区暂无轮次记录）")
 
-    meta = {"parts": parts, "with_plan": with_plan}
+    meta = {"parts": parts, "with_plan": with_plan, "split": split}
     if not blocks:
         return f"（未能解析 {LEDGER_REL}，请人工确认文件结构）", meta
     return "\n\n".join(blocks), meta
@@ -1258,13 +1303,14 @@ def cmd_pack_decision(args: argparse.Namespace) -> int:
 
     if terails:
         ledger_path = root / LEDGER_REL
-        if ledger_path.is_file():
-            digest, meta = ledger_decision_digest(ledger_path)
+        if ledger_path.is_file() or partition_files(root):
+            digest, meta = ledger_decision_digest(ledger_path, root=root)
+            src = f"{AGENTS_DIR_REL}/A-0x.md" if meta.get("split") else LEDGER_REL
             parts.append(
-                f"## 6. 台账决策摘要：名册 + 各分区「后续安排 / 未完成与风险」（源：{LEDGER_REL}）\n\n{digest}\n"
+                f"## 6. 台账决策摘要：名册 + 各分区「后续安排 / 未完成与风险」（源：{src}）\n\n{digest}\n"
             )
             included.append(
-                f"{LEDGER_REL}（名册 + {meta['parts']} 个分区，{meta['with_plan']} 个有后续安排/风险）"
+                f"{src}（名册 + {meta['parts']} 个分区，{meta['with_plan']} 个有后续安排/风险）"
             )
         else:
             parts.append(f"## 6. 台账决策摘要\n\n（未找到 {LEDGER_REL}）\n")
@@ -1422,11 +1468,12 @@ def cmd_pack(args: argparse.Namespace) -> int:
     # 4) 台账摘要（仅 Terails）
     if terails:
         ledger_path = root / LEDGER_REL
-        if ledger_path.is_file():
-            digest, meta = ledger_digest(ledger_path)
-            parts.append(f"## 4. 台账摘要：4.0 名册 + 各分区最近一轮（源：{LEDGER_REL}）\n\n" + digest + "\n")
+        if ledger_path.is_file() or partition_files(root):
+            digest, meta = ledger_digest(ledger_path, root=root)
+            src = f"{AGENTS_DIR_REL}/A-0x.md" if meta.get("split") else LEDGER_REL
+            parts.append(f"## 4. 台账摘要：4.0 名册 + 各分区最近一轮（源：{src}）\n\n" + digest + "\n")
             included.append(
-                f"{LEDGER_REL}（名册 + {meta['parts']} 个分区，其中 {meta['rounds']} 个含轮次记录）"
+                f"{src}（名册 + {meta['parts']} 个分区，其中 {meta['rounds']} 个含轮次记录）"
             )
         else:
             parts.append(f"## 4. 台账摘要\n\n（未找到 {LEDGER_REL}）\n")
