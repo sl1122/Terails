@@ -2,6 +2,8 @@
 
 本文件是**任何 Agent 在本仓库动手前的第一入口**，优先于其他文档。适用于人类开发者、IDE 内置 Agent（Trae / Claude Code / Cursor / Codex 等）与外部接入 Agent。
 
+接入新 Agent 时，把「一页提示词」原样发给它即可：见 [.agents/skills/agent-onboarding/SKILL.md](.agents/skills/agent-onboarding/SKILL.md) 第 5 节（台账 3.4 节保留同一份副本，两处须同步改）。提示词之外的细节在下面五步里。
+
 ## 第 0 步：开工前巡检（不许跳过）
 
 动手之前先搞清"别人刚做了什么、现在谁在动、我该动哪里"。完整检查清单见 `.agents/skills/agent-onboarding/SKILL.md`，最小动作是四查：
@@ -54,7 +56,7 @@ git worktree remove ../wt-A03 && git branch -d agent/A-03
 
 1. 等领航 Agent 把指令拆成 `T-01 … T-n` 写进台账「任务看板」；拆分粒度是"能否独立验收"
 2. 自评三道闸：角色允许 → `quota_status` 可用 → `integrated` 已完成；任一不过就不认领
-3. 申领：`POST /api/collab/lease/acquire`，`resource: "task/T-0x"`，`ttl_s: 900`
+3. 申领：`POST /api/collab/task/claim`；端点不可用时退回 `POST /api/collab/lease/acquire`，`resource: "task/T-0x"`，`ttl_s: 900`
 4. 认领成功立刻发 `[claim]` 到群聊（`target=all`），写清预计耗时与 scope
 5. 抢不到（`conflict: true`）就排队或转 `assist`，**绝不自建同 scope 的任务**
 
