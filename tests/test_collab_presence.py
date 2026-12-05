@@ -133,3 +133,90 @@ def test_lease_check_http(tmp_path: Path):
         json={"workspace": ws, "resource": "terails/web/styles.css"},
     ).json()
     assert free["held"] is False
+
+
+def test_heartbeat_without_optional_fields_preserves_previous(tmp_path: Path):
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(
+        ws,
+        {
+            "agent_id": "preserve",
+            "name": "Preserve",
+            "presence_ttl_s": 1800,
+            "status": "running",
+            "task": "T-UI",
+            "tokens": 123,
+            "integrated": False,
+            "quota_status": "ok",
+        },
+    )
+
+    rec = store.heartbeat(ws, {"agent_id": "preserve"})
+    assert rec["presence_ttl_s"] == 1800
+    assert rec["status"] == "running"
+    assert rec["task"] == "T-UI"
+    assert rec["tokens"] == 123
+    assert rec["integrated"] is False
+    assert rec["quota_status"] == "ok"
+
+
+def test_heartbeat_http_without_ttl_preserves_previous(tmp_path: Path):
+    ws = str(tmp_path)
+    first = client.post(
+        "/api/collab/heartbeat",
+        json={
+            "workspace": ws,
+            "agent_id": "http",
+            "name": "HTTP",
+            "presence_ttl_s": 1800,
+            "status": "running",
+        },
+    )
+    assert first.status_code == 200
+    second = client.post(
+        "/api/collab/heartbeat",
+        json={"workspace": ws, "agent_id": "http"},
+    )
+    assert second.status_code == 200
+    assert second.json()["agent"]["presence_ttl_s"] == 1800
+    assert second.json()["agent"]["status"] == "running"
+
+
+def test_ws_memory_disconnect_is_immediately_offline(tmp_path: Path):
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(ws, {"agent_id": "wsagent", "name": "WS", "presence_ttl_s": 600})
+    assert store.set_ws_presence(ws, "wsagent", True)["ok"] is True
+    _set_last_seen(ws, "wsagent", _past_iso(1200))
+
+    snap = store.snapshot(ws)
+    agent = _agent(snap, "WS")
+    assert agent["presence"] == "online"
+    assert agent["ws_online"] is True
+
+    store.set_ws_presence(ws, "wsagent", False)
+    snap = store.snapshot(ws)
+    agent = _agent(snap, "WS")
+    assert agent["presence"] == "offline"
+    assert agent["offline_reason"] == "长连接已断开"
+    assert agent["ws_online"] is False
+    assert agent["ws_dropped"] is True
+
+    # WS 断开后改走 HTTP 心跳：视为回退轮询模式，重新按 TTL 判定
+    store.heartbeat(ws, {"agent_id": "wsagent"})
+    snap = store.snapshot(ws)
+    agent = _agent(snap, "WS")
+    assert agent["presence"] == "online"
+    assert agent["ws_dropped"] is False
+
+
+def test_active_writers_counts_all_leases(tmp_path: Path):
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(ws, {"agent_id": "trae", "name": "TraeCode"})
+    assert store.acquire_lease(ws, "docs/notes.md", "TraeCode", 600)["ok"] is True
+
+    snap = store.snapshot(ws)
+    assert snap["stats"]["active_writers"] == 1
+    assert snap["stats"]["web_writers"] == 0

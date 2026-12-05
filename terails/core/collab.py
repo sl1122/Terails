@@ -72,6 +72,10 @@ class CollabStore:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        # 长连接在场状态只存内存：进程重启即清空，杜绝 ws_connected 落盘残留
+        self._ws_online: set[tuple[str, str]] = set()
+        # 本进程内曾经连过 WS 的 Agent；断开后用于立即判离线
+        self._ws_seen: set[tuple[str, str]] = set()
 
     # ---------- 基础读写 ----------
 
@@ -80,6 +84,9 @@ class CollabStore:
         if not raw:
             return Path.home() / ".terails" / "collab"
         return Path(raw) / ".collab"
+
+    def _ws_key(self, workspace: str, agent_id: str) -> tuple[str, str]:
+        return (os.path.normcase(str(self._base_dir(workspace))), str(agent_id or "").lower())
 
     def _read_json(self, path: Path, default: dict[str, Any]) -> dict[str, Any]:
         if not path.exists():
@@ -137,7 +144,7 @@ class CollabStore:
 
     # ---------- Agent 心跳 ----------
 
-    def heartbeat(self, workspace: str, agent: dict[str, Any]) -> dict[str, Any]:
+    def heartbeat(self, workspace: str, agent: dict[str, Any], *, via_ws: bool = False) -> dict[str, Any]:
         raw_id = str(agent.get("agent_id") or agent.get("id") or "").strip()
         if not raw_id:
             seed = f"{agent.get('client') or ''}-{agent.get('name') or ''}".strip("-")
@@ -148,27 +155,61 @@ class CollabStore:
             data = self._read_json(path, {"agents": {}})
             agents = data.setdefault("agents", {})
             prev = agents.get(agent_id) or {}
-            interval = int(agent.get("heartbeat_interval_s", prev.get("heartbeat_interval_s", 0)) or 0)
-            requested_ttl = int(agent.get("presence_ttl_s", prev.get("presence_ttl_s", 0)) or 0)
+
+            interval_raw = agent.get("heartbeat_interval_s")
+            interval = int(prev.get("heartbeat_interval_s", 0) if interval_raw is None else interval_raw or 0)
+            ttl_raw = agent.get("presence_ttl_s")
+            requested_ttl = int(prev.get("presence_ttl_s", 0) if ttl_raw is None else ttl_raw or 0)
             ttl = max(requested_ttl or DEFAULT_PRESENCE_TTL_S, interval * 2 if interval else 0)
+
+            integrated_raw = agent.get("integrated")
+            integrated = bool(prev.get("integrated", True) if integrated_raw is None else integrated_raw)
+
+            quota_raw = agent.get("quota_status")
+            if quota_raw is None:
+                quota = str(prev.get("quota_status") or "ok")
+            else:
+                quota = str(quota_raw or prev.get("quota_status") or "ok")
+
+            status_raw = agent.get("status")
+            if status_raw is None:
+                status = str(prev.get("status") or "idle")
+            else:
+                status = str(status_raw or "idle")
+
+            task_raw = agent.get("task")
+            if task_raw is None:
+                task = str(prev.get("task") or "")
+            else:
+                task = str(task_raw or "")
+
+            tokens_raw = agent.get("tokens")
+            if tokens_raw is None:
+                tokens = int(prev.get("tokens") or 0)
+            else:
+                tokens = int(tokens_raw or 0)
+
             record = {
                 "agent_id": agent_id,
                 "name": str(agent.get("name") or prev.get("name") or agent_id),
                 "role": str(agent.get("role") or prev.get("role") or "执行 Agent"),
                 "model": str(agent.get("model") or prev.get("model") or ""),
                 "client": str(agent.get("client") or prev.get("client") or ""),
-                "integrated": bool(agent.get("integrated", prev.get("integrated", True))),
-                "quota_status": str(agent.get("quota_status") or prev.get("quota_status") or "ok"),
+                "integrated": integrated,
+                "quota_status": quota,
                 "presence_ttl_s": max(30, ttl),
                 "heartbeat_interval_s": interval,
-                "ws_connected": bool(prev.get("ws_connected", False)),
-                "status": str(agent.get("status") or "idle"),
-                "task": str(agent.get("task") or ""),
-                "tokens": int(agent.get("tokens", prev.get("tokens") or 0) or 0),
+                "status": status,
+                "task": task,
+                "tokens": tokens,
                 "last_seen": _iso(),
                 "first_seen": prev.get("first_seen") or _iso(),
             }
             agents[agent_id] = record
+            key = self._ws_key(workspace, agent_id)
+            # WS 断开后若改走 HTTP 心跳，视为显式回退到轮询模式；仍在 WS 在线时不清除
+            if not via_ws and key not in self._ws_online:
+                self._ws_seen.discard(key)
             self._write_json(path, data)
             return record
 
@@ -179,7 +220,7 @@ class CollabStore:
         connected: bool,
         meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """长连接在线状态：WebSocket 打开即在线，断开即离线，避免纯心跳误判。"""
+        """长连接在场状态只存内存：连接即在线，断开即离线，重启不残留。"""
         with self._lock:
             path = self._base_dir(workspace) / "agents.json"
             data = self._read_json(path, {"agents": {}})
@@ -187,12 +228,17 @@ class CollabStore:
             rec = agents.get(agent_id)
             if not rec:
                 return {"ok": False, "error": "Agent 未注册，请先发送心跳"}
-            rec["ws_connected"] = bool(connected)
+            key = self._ws_key(workspace, agent_id)
             if connected:
+                self._ws_online.add(key)
+                self._ws_seen.add(key)
                 rec["last_seen"] = _iso()
-                for key in ("name", "role", "model", "client"):
-                    if meta and meta.get(key):
-                        rec[key] = str(meta[key])
+                for field in ("name", "role", "model", "client"):
+                    if meta and meta.get(field):
+                        rec[field] = str(meta[field])
+            else:
+                self._ws_online.discard(key)
+                # 保留 _ws_seen：快照据此立即判“长连接已断开”
             self._write_json(path, data)
             return {"ok": True, "agent": rec}
 
@@ -796,13 +842,20 @@ class CollabStore:
                 seen = _parse_iso(rec.get("last_seen", ""))
                 age = int((now - seen).total_seconds()) if seen else None
                 ttl = int(rec.get("presence_ttl_s") or DEFAULT_PRESENCE_TTL_S)
-                ws_on = bool(rec.get("ws_connected")) and (age is not None and age <= max(ttl, 600))
+                ws_key = self._ws_key(workspace, str(rec.get("agent_id") or ""))
+                ws_on = ws_key in self._ws_online
+                # 本进程内连过 WS 且当前不在线：立即离线，不再给 TTL 宽限
+                ws_dropped = (ws_key in self._ws_seen) and not ws_on
                 quota = str(rec.get("quota_status") or "ok")
                 owner_keys = {str(rec.get("agent_id") or ""), str(rec.get("name") or "")}
                 busy = bool(busy_owners & owner_keys)
                 if quota == "exhausted":
                     presence, offline_reason, is_online = "offline", "额度用尽", False
-                elif ws_on or (age is not None and age <= ttl):
+                elif ws_on:
+                    presence, offline_reason, is_online = "online", "", True
+                elif ws_dropped:
+                    presence, offline_reason, is_online = "offline", "长连接已断开", False
+                elif age is not None and age <= ttl:
                     presence, offline_reason, is_online = "online", "", True
                 elif busy:
                     presence, offline_reason, is_online = "stale", "", False
@@ -816,6 +869,8 @@ class CollabStore:
                 item["has_lease"] = bool(active_lease_owners & owner_keys)
                 item["has_task"] = bool(running_task_owners & owner_keys)
                 item["seconds_since_seen"] = age
+                item["ws_online"] = ws_on
+                item["ws_dropped"] = ws_dropped
                 agents.append(item)
             agents.sort(
                 key=lambda x: (
@@ -833,6 +888,7 @@ class CollabStore:
                 item["remaining_s"] = max(0, int((exp - now).total_seconds()))
                 leases.append(item)
             leases.sort(key=lambda x: x.get("expires_at") or "")
+            active_writers = {str(rec.get("owner") or "") for rec in leases}
             web_writers = {
                 str(rec.get("owner") or "")
                 for rec in leases
@@ -866,6 +922,7 @@ class CollabStore:
                     "online_agents": sum(1 for a in agents if a.get("presence") == "online"),
                     "stale_agents": sum(1 for a in agents if a.get("presence") == "stale"),
                     "in_progress_agents": len({name for name in running_task_owners if name}),
+                    "active_writers": len({name for name in active_writers if name}),
                     "web_writers": len({name for name in web_writers if name}),
                     "total_agents": len(agents),
                     "active_leases": len(leases),
