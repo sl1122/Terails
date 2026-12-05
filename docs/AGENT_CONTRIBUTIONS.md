@@ -165,7 +165,7 @@ Ledger: A-02/R2
 | 分区 | Agent | 文件 | 轮次 |
 | :--- | :--- | :--- | :--- |
 | A-01 | Terails 主开发线 | [`docs/agents/A-01.md`](agents/A-01.md) | 0 |
-| A-02 | TraeCode | [`docs/agents/A-02.md`](agents/A-02.md) | 4 |
+| A-02 | TraeCode | [`docs/agents/A-02.md`](agents/A-02.md) | 5 |
 | A-03 | Doubao（豆包桌面 Agent） | [`docs/agents/A-03.md`](agents/A-03.md) | 14 |
 | A-04 | WorkBuddy（桌面 AI 工作台 Agent） | [`docs/agents/A-04.md`](agents/A-04.md) | 12 |
 
