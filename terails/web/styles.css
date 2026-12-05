@@ -1447,6 +1447,138 @@ table.attr-table th {
   white-space: pre-wrap;
 }
 
+/* ── AI 助手回复排版规范化（由 reply_format.js 结构化输出）────────────
+   目标：中文长回复可扫读——结论先行、段间留白、列表有缩进、标识符等宽。
+   只作用于 .reply-body 内部，不覆盖其它面板的 .md-body 排版。 */
+.reply-body {
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.78;
+  letter-spacing: 0.01em;
+  color: var(--fg-0);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.reply-body > *:last-child {
+  margin-bottom: 0;
+}
+
+.reply-body p {
+  margin: 0 0 10px;
+}
+
+/* 结论卡：首块的标题与首段，左侧竖线 + 浅底，避免整段贴边 */
+.reply-title {
+  margin: 12px 0 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--fg-0);
+}
+.reply-title.is-lead {
+  margin: 0 0 4px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-strong);
+  font-size: 14px;
+  line-height: 1.5;
+}
+/* 结论区用一条左侧导轨串起标题与首段，避免在窄气泡里套一层方框 */
+.reply-lead-text {
+  margin: 0 0 10px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-strong);
+  line-height: 1.72;
+}
+
+.reply-list {
+  margin: 2px 0 12px 12px;
+  padding-left: 1.4em;
+}
+.reply-list li {
+  margin: 0 0 5px;
+  padding-left: 2px;
+}
+.reply-list li::marker {
+  color: var(--fg-2);
+  font-variant-numeric: tabular-nums;
+}
+.reply-list.is-lead {
+  margin-top: 0;
+}
+/* 列表里的哈希密集，胶囊收紧一点，避免行尾被撑得参差不齐 */
+.reply-list code {
+  padding: 0 4px;
+  font-size: 0.84em;
+}
+
+/* 标识符：提交哈希、台账引用、行内代码统一等宽胶囊，避免与正文挤成一团 */
+.reply-body code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-0);
+  color: var(--fg-0);
+  overflow-wrap: anywhere;
+}
+.reply-body code.tok-ref {
+  color: var(--fg-1);
+}
+
+.reply-code {
+  margin: 0 0 12px 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-0);
+  overflow-x: auto;
+}
+.reply-code code {
+  border: 0;
+  padding: 0;
+  background: none;
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+/* 长回复折叠：默认露出结论与要点，其余收进「展开全文」 */
+.reply-more {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+.reply-more > summary {
+  cursor: pointer;
+  user-select: none;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--fg-1);
+}
+.reply-more[open] > summary {
+  margin-bottom: 8px;
+}
+
+/* 元信息行：Agent 名与工具徽章分层，弱化工具、突出执行者 */
+.reply-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-bottom: 8px;
+}
+.reply-meta .tool-badge {
+  margin: 0;
+}
+.reply-meta .tool-badge.tool-agent {
+  color: var(--fg-0);
+  border-color: var(--border-strong);
+  background: var(--bg-3);
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
 .metrics-bar {
   margin-top: 8px;
   padding-top: 6px;

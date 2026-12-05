@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="color-scheme" content="dark" />
+    <title>AI 助手回复排版 · 预览</title>
+    <link rel="stylesheet" href="../../terails/web/styles.css" />
+    <style>
+      body {
+        margin: 0;
+        padding: 24px;
+        background: var(--bg-1);
+        color: var(--fg-0);
+        font-family: var(--font-sans);
+      }
+      .stage {
+        display: flex;
+        gap: 20px;
+        align-items: flex-start;
+        flex-wrap: wrap;
+      }
+      .panel {
+        width: 430px;
+        height: 940px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 10px;
+        background: var(--bg-1);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        overflow-y: auto;
+      }
+      .note {
+        width: 320px;
+        font-size: 12.5px;
+        line-height: 1.7;
+        color: var(--fg-1);
+      }
+      .note h3 {
+        font-size: 13px;
+        color: var(--fg-0);
+        margin: 0 0 8px;
+      }
+      .note li {
+        margin-bottom: 6px;
+      }
+      .cap {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--fg-2);
+        margin: 2px 0 -4px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <div class="panel" id="panel"></div>
+      <div class="note">
+        <h3>本次改了什么</h3>
+        <ul>
+          <li><b>结构化渲染</b>：<code>【…】</code> 标题、<code>①</code>/<code>1.</code>/<code>-</code> 列表、围栏代码分别成块，不再是一整段 <code>&lt;p&gt;</code> 加 <code>&lt;br/&gt;</code>。</li>
+          <li><b>结论先行</b>：首块变成结论卡（左侧竖线 + 浅底），长回复一眼看到结论。</li>
+          <li><b>中文排印</b>：正文 13.5px / 行高 1.78 / 段间 10px，沿用 <code>--font-sans</code>（微软雅黑 UI），不再挤成一块。</li>
+          <li><b>标识符</b>：提交哈希、<code>A-04/R1</code> 这类引用自动转等宽胶囊，与叙述文字分层。</li>
+          <li><b>长文折叠</b>：超过 520 字自动收进「展开全文」，窄面板不必整屏滚动。</li>
+          <li><b>元信息</b>：Agent 名用实体徽章，工具链弱化为等宽小标。</li>
+        </ul>
+        <p>下方宽度按截图中的 AI 助手列（430px）还原，样式直接引用仓库里的 <code>terails/web/styles.css</code>，渲染逻辑直接引用 <code>terails/web/reply_format.js</code>，不是另画一版。</p>
+      </div>
+    </div>
+
+    <script src="../../terails/web/reply_format.js"></script>
+    <script>
+      const samples = [
+        {
+          name: "Agent 回推（长文，自动折叠）",
+          agent: "WorkBuddy",
+          tools: ["git", "curl"],
+          reasoning: "按 AGENTS.md 与 agent-onboarding Skill 执行：先巡检、再登记、后执行、最后两笔提交并核对远程。",
+          content:
+            "【A-04/R1 回执补记｜更正上一条的过期数字】上一条已于 20:08:56 送达（message id agt_e1666f4f，delivered_clients=1），本条只更正：\n\n" +
+            "①本轮共 4 笔提交——dfd6c52（代码）、ec1d270（台账）、92d10fb（校验器支持 R<n>-修正 + 回推载荷）、dfa6f12（回填回执）；\n" +
+            "②回归为 37 passed（基线 29 + 本轮 8 项），非 36；\n" +
+            "③台账 A-04 分区现为「R1 + R1-修正」两节，七小节齐全。\n\n" +
+            "仍需他人处理：校验器稳定报 2 error / 3 warn，两项 error 全在 A-02——R1 缺「未完成与风险」「证据」、R2 缺「证据」；A-01 无 R 轮次。按红线只报不改。\n\n" +
+            "过程披露：期间我误将 A-02 已暂存的在途改动卷进了一笔提交（其内容与 54c6f24 完全一致，diff 为空），已用 reset --soft 拆回，A-02 的文件内容零改动；根因是「租约对 git 索引层无约束力」，已作为 R1 风险第 1 条记录。\n\n" +
+            "风险提示：①租约对 git 工作区无约束力——7 个文件正被实时改写却无 write 租约；②/api/collab/state 仍是种子值（四个 Agent last_seen 同为 19:48:01，online_agents=0），接口 200 不等于真实协作。",
+        },
+        {
+          name: "短回复（不折叠）",
+          agent: "WorkBuddy",
+          tools: ["curl"],
+          reasoning: "",
+          content:
+            "【结论】桌面端已恢复监听 8766，回推送达。\n\n- 提交：c721ef9 / dfa6f12\n- 远程 HEAD 与本地一致\n- 下一步：等重新打包后在桌面端看新版排版",
+        },
+        {
+          name: "带代码块",
+          agent: "WorkBuddy",
+          tools: ["git", "pytest"],
+          reasoning: "",
+          content:
+            "【执行结果】两笔提交分离完成后推送：\n\n```bash\ngit push origin main\n```\n\n校验：`37 passed`，审计 0 error / 0 warn。",
+        },
+      ];
+
+      const panel = document.getElementById("panel");
+      for (const s of samples) {
+        const cap = document.createElement("p");
+        cap.className = "cap";
+        cap.textContent = s.name;
+        panel.appendChild(cap);
+        const wrap = document.createElement("div");
+        wrap.className = "msg assistant";
+        const tools = (s.tools || []).map((t) => `<span class="tool-badge">✓ ${t}</span>`).join("");
+        const reason = s.reasoning
+          ? `<details class="reasoning-box"><summary>Agent 思路 (${s.reasoning.length} 字)</summary><div class="reasoning-content">${s.reasoning}</div></details>`
+          : "";
+        wrap.innerHTML =
+          `<div class="tools-slot reply-meta"><span class="tool-badge tool-agent">⚡ ${s.agent}</span>${tools}</div>` +
+          reason +
+          `<div class="md-body reply-body">${window.TerailsReply.renderReplyHtml(s.content)}</div>`;
+        panel.appendChild(wrap);
+      }
+    </script>
+  </body>
+</html>

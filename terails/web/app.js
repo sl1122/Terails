@@ -813,7 +813,11 @@ async function handleUiAction(action, payload = {}) {
     const reasonHtml = p.reasoning
       ? `<details class="reasoning-box"><summary>Agent 思路 (${p.reasoning.length} 字)</summary><div class="reasoning-content">${escapeHtml(p.reasoning)}</div></details>`
       : "";
-    aWrap.innerHTML = `<div class="tools-slot"><span class="tool-badge">⚡ ${escapeHtml(p.agent_name || "External Agent")}</span>${toolsHtml}</div>${reasonHtml}<div class="md-body">${renderMarkdown(p.content)}</div>`;
+    // 结构化渲染优先；reply_format.js 未加载时退回通用 markdown，避免功能遮盖
+    const replyHtml = window.TerailsReply && typeof window.TerailsReply.renderReplyHtml === "function"
+      ? window.TerailsReply.renderReplyHtml(p.content)
+      : renderMarkdown(p.content);
+    aWrap.innerHTML = `<div class="tools-slot reply-meta"><span class="tool-badge tool-agent">⚡ ${escapeHtml(p.agent_name || "External Agent")}</span>${toolsHtml}</div>${reasonHtml}<div class="md-body reply-body">${replyHtml}</div>`;
     $("chatMessages").appendChild(aWrap);
     $("chatMessages").scrollTop = $("chatMessages").scrollHeight;
     state.chatHistory.push({ role: "assistant", content: p.content });
