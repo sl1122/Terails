@@ -29,3 +29,11 @@ python -m terails
 ```powershell
 python -m terails --web-only --port 8766
 ```
+
+## 归属与许可
+
+© 2026 佘磊（GitHub: sl1122）。**保留所有权利**，源码公开可见不构成使用授权。
+
+- 许可全文：[LICENSE](LICENSE)
+- 第三方组件与底图条款：[NOTICE](NOTICE)
+- 作者与协作方式：[AUTHORS](AUTHORS)

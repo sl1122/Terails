@@ -6,6 +6,8 @@ build-backend = "setuptools.build_meta"
 name = "terails-gis"
 version = "1.0.0"
 description = "Desktop GIS studio for spatial analysis, scientific cartography, and AI-assisted workflows."
+authors = [{ name = "佘磊", email = "she1122lei@gmail.com" }]
+license = { text = "Proprietary - All Rights Reserved (see LICENSE)" }
 requires-python = ">=3.10"
 dependencies = [
     "fastapi>=0.115.0",

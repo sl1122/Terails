@@ -1,0 +1,62 @@
+# NOTICE — 第三方组件与数据来源
+
+本文件列出 Terails 使用或调用的第三方组件、在线服务与数据来源，各自遵循其原有许可与条款。
+本项目的专有许可（见 `LICENSE`）不改变、也不覆盖以下条款。
+
+维护约定：新增依赖或更换底图来源时，必须同步更新本文件；提交信息里注明 `Scope: NOTICE`。
+
+---
+
+## 1. 运行时依赖（Python）
+
+| 组件 | 许可 | 用途 |
+| :--- | :--- | :--- |
+| FastAPI | MIT | HTTP 与 WebSocket 服务 |
+| uvicorn | BSD-3-Clause | ASGI 服务器 |
+| pydantic | MIT | 请求/响应模型 |
+| httpx | BSD-3-Clause | 外部服务调用 |
+| websockets | BSD-3-Clause | 双向控制总线 |
+| pywebview | BSD-3-Clause | 桌面窗口容器 |
+| pandas | BSD-3-Clause | 属性表处理 |
+| numpy | BSD-3-Clause | 数值计算 |
+| matplotlib | PSF-based（BSD 兼容） | 出版级出图 |
+| openpyxl | MIT | Excel 读写 |
+| pytest | MIT | 测试（仅开发环境） |
+
+## 2. 前端
+
+| 组件 | 许可 | 用途 |
+| :--- | :--- | :--- |
+| MapLibre GL JS | BSD-3-Clause | 矢量瓦片渲染与交互地图 |
+
+## 3. 打包
+
+| 组件 | 许可 | 说明 |
+| :--- | :--- | :--- |
+| PyInstaller | GPL-2.0-or-later，附 bootloader 例外 | 仅用于生成 Windows 可执行文件。项目自身代码不因使用该工具而受 GPL 约束；打包产物中包含的 PyInstaller 部分仍受其原许可约束。 |
+
+## 4. 本机 GIS 引擎（不随本软件分发）
+
+| 组件 | 许可 | 边界说明 |
+| :--- | :--- | :--- |
+| QGIS | GPL-2.0-or-later | 本项目通过 `qgis_process` **子进程**调用，未修改、未链接、未打包其代码，不构成衍生作品。**若将来把 QGIS 二进制随安装包分发，须同时遵守 GPL 并提供相应源码。** |
+| GDAL / OGR | MIT/X11 | 通过 Python 绑定调用 |
+| PROJ | MIT | 坐标转换 |
+| rasterio | BSD-3-Clause | 栅格读写 |
+| ArcGIS Pro / arcpy | 商业许可 | 需用户单独授权，本项目不分发、不打包 |
+| InVEST / WhiteboxTools | 各自许可 | 由用户自行安装，本项目仅探测与调用 |
+
+## 5. 在线底图与数据来源
+
+| 来源 | 条款要点 | 本项目用法 |
+| :--- | :--- | :--- |
+| Esri World Dark Gray（学术底图） | 受 Esri 服务条款约束 | 仅本地预览与学术制图；瓦片缓存**不得再分发**，不得用于商业产品 |
+| 高德地图瓦片 | 受高德开放平台条款约束 | 同上，仅本地预览 |
+
+- 用户导入的矢量、栅格、遥感数据，权利归数据提供方；本项目不主张任何权利。
+- 对外发布的图件必须按数据方要求标注来源。
+- **界面与图件中的 attribution（来源标注）不得被移除、裁切或遮盖**——这既是许可要求，也是项目自身的制图红线。
+
+## 6. 许可咨询
+
+she1122lei@gmail.com
