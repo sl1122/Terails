@@ -107,7 +107,8 @@ class CollabStore:
             record = {
                 "agent_id": agent_id,
                 "name": str(agent.get("name") or prev.get("name") or agent_id),
-                "role": str(agent.get("role") or prev.get("role") or "执行鸟"),
+                "role": str(agent.get("role") or prev.get("role") or "执行 Agent"),
+                "model": str(agent.get("model") or prev.get("model") or ""),
                 "status": str(agent.get("status") or "idle"),
                 "task": str(agent.get("task") or ""),
                 "tokens": int(agent.get("tokens", prev.get("tokens") or 0) or 0),

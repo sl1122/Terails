@@ -883,6 +883,7 @@ class CollabHeartbeatRequest(BaseModel):
     agent_id: str = ""
     name: str = ""
     role: str = ""
+    model: str = ""
     status: str = "idle"
     task: str = ""
     tokens: int = Field(default=0, ge=0)

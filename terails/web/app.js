@@ -1040,14 +1040,14 @@ function renderCollabPane() {
             (a) => `<div class="collab-row">
         <span class="collab-dot ${a.online ? "ok" : ""}"></span>
         <div class="collab-row-main">
-          <div class="collab-row-title">${escapeHtml(a.name || a.agent_id)} <span class="collab-tag">${escapeHtml(a.role || "Agent")}</span></div>
-          <div class="collab-row-sub">${escapeHtml(a.task || "待命")} · ${Number(a.tokens || 0)} tokens</div>
+          <div class="collab-row-title">${escapeHtml(a.name || a.agent_id)} <span class="collab-tag">${escapeHtml(a.role || "执行 Agent")}</span></div>
+          <div class="collab-row-sub">${a.model ? escapeHtml(a.model) + " · " : ""}${escapeHtml(a.task || "待命")} · ${Number(a.tokens || 0)} tokens</div>
         </div>
         <span class="collab-status">${a.online ? "在线" : "离线"}</span>
       </div>`
           )
           .join("")
-      : `<div class="empty-tip">暂无 Agent 心跳。外部 Agent 调用 /api/collab/heartbeat 后显示。</div>`;
+      : `<div class="empty-tip">暂无 Agent 接入。外部 Agent 调用 /api/collab/heartbeat 注册后显示。</div>`;
   }
 
   const leaseBox = $("collabLeaseList");
