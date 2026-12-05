@@ -2,7 +2,7 @@
 
 > 适用：用户一次发出**统一指令**、多个 Agent 同时在册时，谁做什么、怎么认、怎么交
 > 一句话原则：**一条指令拆成可验收的任务，一个任务只有一个持有者，认领即承诺，完成即汇报**
-> 配套：`AGENTS.md`（入场巡检）、`docs/AGENT_CONTRIBUTIONS.md`（贡献台账）、`docs/MULTI_AGENT_COLLABORATION.md`（协同与边界）
+> 配套：`AGENTS.md`（入场巡检）、`docs/AGENT_CONTRIBUTIONS.md`（台账总览，生成物；正文见 `docs/agents/A-0x.md`）、`docs/MULTI_AGENT_COLLABORATION.md`（协同与边界）
 
 ---
 
@@ -26,20 +26,20 @@
 用户统一指令（广播）
         │
         ▼  ① 拆解（只有领航做）
-任务看板 docs/AGENT_CONTRIBUTIONS.md「任务看板」分区：T-01 … T-n
+任务看板（运行时 .collab/tasks.json，POST /api/collab/task）：T-01 … T-n
         │
         ▼  ② 认领（每个 Agent 自己做）
-租约 POST /api/collab/lease/acquire  资源名 task/T-0x
+POST /api/collab/task/claim（自动过闸、上锁、广播）；不可用时退回租约 task/T-0x
         │
         ▼  ③ 执行与汇报
 群聊 progress / done  +  黑板 artifact  +  台账 R 轮
 ```
 
 - **指令层**：用户在 Terails 群聊（`target=all`）、AI 助手、或外部会话里发一条统一指令。**不指定分工，只给目标与验收标准**。
-- **任务层**：由领航 Agent 拆解，写进 git（可审计、可复查）。任务单是"活的合同"。
+- **任务层**：由领航 Agent 拆解，经 `POST /api/collab/task` 落到运行时 `.collab/tasks.json`（唯一事实源）；台账只留一句摘要。任务单是"活的合同"。
 - **认领层**：租约是运行时的锁，不写 git；它只回答"此刻谁在动"。
 
-两层必须同时存在：只有任务单会撞车，只有租约则事后查不到账。
+三者缺一不可：只有租约会撞车，只有任务单则事后查不到账，只有台账摘要则不知道此刻谁在动。
 
 ---
 
@@ -61,10 +61,10 @@
 
 ## 4. 认领六步（Agent 侧）
 
-0. **建树**：`tools/wt-new.sh A-xx`，之后所有 `add/commit` 在自己的工作树里做。主树的索引只有一个，多人在主树里改，`git add` 必然把别人的在途改动卷进你的提交（2026-12-05 已实际发生两次）。细则见第 13 节。
-1. **读看板**：读任务板当前所有 `T-0x`，看 `depends_on` 是否已 `done`、`scope` 是否已被占。
+0. **建树**：`tb start A-xx`（Windows 原生：对齐远端 + 建/进 `../wt-Axx` + 打包现场），或 `tools/wt-new.sh A-xx`。之后所有 `add/commit` 在自己的工作树里做，别在主树改。细则见第 13 节。
+1. **读看板**：`GET /api/collab/state` 的 `tasks`（落盘于 `.collab/tasks.json`），看 `depends_on` 是否已 `done`、`scope` 是否已被占。
 2. **能力自评**：过三道闸，任一不过就**不认领**（见第 6 节）。
-3. **申领租约**：
+3. **申领**：优先 `POST /api/collab/task/claim`——服务端自动过三道闸、上锁并广播 `[claim]`，一步到位；仅在接口不可用（旧构建 404）时退回租约：
 
 ```json
 POST /api/collab/lease/acquire
@@ -140,9 +140,21 @@ POST /api/collab/lease/acquire
 
 ---
 
-## 9. 任务看板格式（写在台账内）
+## 9. 任务看板（运行时为准，不写台账）
 
-在 `docs/AGENT_CONTRIBUTIONS.md` 增加一个 `## 任务看板` 分区，由领航维护，其他 Agent 只读：
+任务看板**只有一个事实源**：运行时的 `.collab/tasks.json`，由 `/api/collab/task` 系列端点维护。台账里不再手写看板，避免文档与运行时两份状态打架。
+
+发布任务（领航）：
+
+```json
+POST /api/collab/task
+{"goal":"统一坐标系到 49N","scope":"subject1/*.tif","depends_on":"",
+ "verify":"全部 EPSG:32649","capability":"执行 · GDAL","budget":"15min"}
+```
+
+查看：`GET /api/collab/state` 的 `tasks` / `tasks_pending` / `tasks_running` / `tasks_done` / `open_tasks`。
+
+字段口径（与第 3 节任务单一致）：
 
 | task_id | goal | scope | depends_on | verify | capability | 状态 | 持有者 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -151,6 +163,8 @@ POST /api/collab/lease/acquire
 | T-03 | 独立复算面积字段 | 只读 | T-01 | 误差 <0.1% | 校核 · 独立实现 | pending | — |
 
 状态只允许四个值：`pending` / `running` / `done` / `blocked`。`blocked` 必须写原因与阻塞对象。
+
+> 桌面端未启动时看板不可用：此时以 `.collab/tasks.json` 文件内容为准，仍不允许"没看板就自己新开一个同 scope 任务"。
 
 ---
 
@@ -178,7 +192,7 @@ POST /api/collab/lease/acquire
 
 ## 12. 运行时实现（R4，2026-12-05）
 
-第 3 节的任务单除写进台账外，Terails 现在有运行时副本 `.collab/tasks.json`，认领锁复用 `leases.json` 的 `task/T-0x`：
+第 3 节的任务单以运行时 `.collab/tasks.json` 为准（台账只留摘要），认领锁复用 `leases.json` 的 `task/T-0x`：
 
 | 动作 | 端点 | 说明 |
 | :--- | :--- | :--- |
@@ -204,7 +218,11 @@ POST /api/collab/lease/acquire
 
 ### 13.1 用法
 
-```bash
+```powershell
+# Windows 原生（推荐）：对齐远端 + 建/进工作树 + 打包现场
+tb start A-03
+
+# 纯 git / Git Bash
 tools/wt-new.sh A-03            # 建 ../wt-A03，分支 agent/A-03，端口 8800 起自动挑
 cd ../wt-A03
 python -m terails --web-only --port $(cat .terails/port)
@@ -213,6 +231,7 @@ python -m terails --web-only --port $(cat .terails/port)
 - 每棵树独立的索引与 HEAD，`git add` 只看得见自己的改动
 - `core.hooksPath` 随共享 `.git/config` 继承，门禁自动生效（已实测）
 - 前端改动跑源码验证，别在树里打 `dist`：`_internal` 会带旧 web
+- 网页端 AI 拿不到本机文件：`tb start` 打包现场 → AI 回 unified diff → `tb apply` 落盘 → `tb commit` / `tb finish`
 
 ### 13.2 它不解决的问题（三条，必须记住）
 
@@ -226,6 +245,7 @@ python -m terails --web-only --port $(cat .terails/port)
 
 ```bash
 cd <主树> && git merge --no-ff agent/A-03     # 冲突一律交用户终裁，不自行合并
+py -3.12 tools/ledger_sync.py --overview      # 台账总览与分区对齐（幂等）
 git worktree remove ../wt-A03 && git branch -d agent/A-03
 ```
 
@@ -275,6 +295,4 @@ git push --force-with-lease origin <自己的分支>   # 只推自己的分支�
 
 - 一个功能域同一时间**只有一个代码 owner**，其余人只出审核意见、不落代码
 - 归口由用户裁定，写进 `docs/decisions.jsonl` 与台账决策单 `D-xx`
-- 归口未定时，后来者必须先问"这块现在归谁"，答不上来就不许动
-
-当前待裁：presence 归 A-02（后端判定优先）还是 A-04（前端呈现优先）。在裁定前，两边都不得继续扩大改动面。
+- 归口未定时，后来者必须先问"这块现在归谁"，答不上来就不许动；已并行的两条线，先同步基线再谈归属

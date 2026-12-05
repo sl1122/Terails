@@ -10,47 +10,37 @@
 
 1. `git log -8 --pretty="%h|%ad|%an|%s" --date=format:"%m-%d %H:%M"` —— 有陌生提交就 `git show <hash> --stat` 看清改了哪些文件
 2. `git log --all --grep="^Agent: "` —— 看哪些提交是可归因的；没有 trailer 的转查台账各分区
-3. 读 `docs/AGENT_CONTRIBUTIONS.md` 第 4.0 节名册 + 各分区最近一轮的「后续安排」「未完成与风险」——别重复劳动、别踩已知的坑
+3. 读 `docs/AGENT_CONTRIBUTIONS.md` 第 4.0 节名册，再遍历 `docs/agents/A-0x.md` 各分区最近一轮的「后续安排」「未完成与风险」——别重复劳动、别踩已知的坑
 4. `GET /api/collab/state` 与 `GET /api/agent-bridge/inbox?only_pending=true&mark_read=true`（端口从 `~/.terails/runtime.json` 读）—— 目标文件若已被 `write` 租约持有，排队，不许抢
 
 **巡检结论必须写成三行贴进台账草稿**：别人做了什么 / 租约状态 / 我能不能开工。答不上来就不许开工。
 
 ## 第一步：建独立工作树（并行开工前）
 
-只要可能有人在同时改代码，**就不要在主树里改**。主树的索引只有一个，一次 `git add` 会把别人的在途改动卷进你的提交——2026-12-05 实际发生过两次，靠 `reset --soft` 才退回来。
+只要可能有人在同时改代码，**就不要在主树里改**。主树索引只有一个，一次 `git add` 会把别人的在途改动卷进你的提交。
 
-```bash
-git fetch origin && git switch main && git pull --ff-only   # 先让本地 main 追上远程
-tools/wt-new.sh A-03              # 从本地 main 建 ../wt-A03，分支 agent/A-03，端口 8800 起自动挑
-cd ../wt-A03
-python -m terails --web-only --port $(cat .terails/port)
+```powershell
+# Windows 原生一键（推荐）：对齐远端 + 建/进 ../wt-A03 + 打包现场
+tb start A-03
+
+# 纯 git / Git Bash 版：从本地 main 建分支 agent/A-03，端口 8800 起自动挑
+git fetch origin && git switch main && git pull --ff-only
+tools/wt-new.sh A-03
+cd ../wt-A03 && python -m terails --web-only --port $(cat .terails/port)
+
+# 动手前必查：落后必须为 0
+git rev-list --count HEAD..main
 ```
 
-- 每棵树有自己的索引与 HEAD，物理上不可能互相污染
-- `core.hooksPath` 随共享的 `.git/config` 继承，无需重配（已实测 `pre-commit` 生效）
-- 前端改动跑源码验证即可，**别在树里打 `dist`**：`_internal` 会把旧 web 打进去
+隔离只能解决"同时改"，解决不了"基于旧版本改"——后者不报冲突、会静默回退别人的成果。完整规则（基线同步、一域一线、合并四检）见 [TASK_CLAIM_PROTOCOL 第 13 节](docs/TASK_CLAIM_PROTOCOL.md)。
 
-**建树前必查基线**——worktree 解决"同时改"，解决不了"基于旧版本改"，后者不报冲突、会静默回退别人的成果。2026-12-05 的真实事故：`fix/presence-r5` 建在 `6638409`（22:17）上，此后 main 前进 13 笔，`app.js` 被改 214 行、`styles.css` 被改 493 行，该分支那 20 行若直接合入，会把新的胶囊条整段带回旧结构。
-
-```bash
-git fetch origin
-git rev-list --count HEAD..main    # 必须是 0，不为 0 先 rebase 再动手
-```
-
-- 落后的分支**不许先改完再合**，改的是别人已废弃的结构
-- 分支存在超过一天，或 main 前进超过 5 笔，必须同步一次
-- **同一功能域只允许一条活跃分支**；第二条要先并入或撤掉
-
-**worktree 管不了的三件事**，别误以为隔离就万事大吉：
-
-1. `01_原始数据/`、`04_成果数据/` 下的 shp / tif 不在 git 里，多棵树仍写同一份磁盘文件 → 必须靠租约与显式路径约定
-2. `~/.terails/runtime.json` 是全局单例，多棵树同时启动会互相覆盖端口记录 → 以树内 `.terails/port` 为准
-3. 二进制数据与发布产物仍要串行，隔离只解决文本与索引
+**网页端 AI 怎么协作**：网页端拿不到本机文件，走桥接器闭环——`tb start A-xx` 打包现场 → 粘给网页端 AI → 它只回 unified diff → `tb apply A-xx` 落盘 → `tb commit` / `tb finish` 推送并回推结论。首次使用先 `tools\bridge.ps1 -InstallAlias` 装 `tb` 命令。
 
 收工合入由用户或领航执行，**冲突一律交用户终裁**：
 
-```bash
+```powershell
 cd <主树> && git merge --no-ff agent/A-03
+py -3.12 tools/ledger_sync.py --overview          # 台账总览与分区对齐（幂等）
 git worktree remove ../wt-A03 && git branch -d agent/A-03
 ```
 
@@ -60,16 +50,16 @@ git worktree remove ../wt-A03 && git branch -d agent/A-03
 2. **认领或新建分区**：没有你的分区，就新建 `## A-<序号> <你的名字>` 并在名册补一行，不要插在别人的分区里。
 3. **动工前先写草稿**：在自己分区追加 `### R<n> <日期> <主题>`，先写清"打算改哪里、为什么"。
 
-> **台账位置正在迁移**：当前仍是单文件 `docs/AGENT_CONTRIBUTIONS.md`；`tools/ledger_sync.py --split --write` 执行后，正文改到 `docs/agents/A-0x.md`，总览变生成物。两阶段都只写自己那一份，不改他人分区。
+> **台账已按方案 B 拆分**：正文在各 Agent 自己的 `docs/agents/A-0x.md`，`docs/AGENT_CONTRIBUTIONS.md` 是由 `tools/ledger_sync.py --overview` 生成的总览（含 4.0 名册与分区索引），**不要手改**。只写自己那一份，不碰他人分区。
 
 ## 第三步：认领任务（收到统一指令时）
 
 用户一次发给所有人（`target=all`）时，**不要各自开工**，按 `docs/TASK_CLAIM_PROTOCOL.md` 走：
 
-1. 等领航 Agent 把指令拆成 `T-01 … T-n` 写进台账「任务看板」；拆分粒度是"能否独立验收"
+1. 等领航 Agent 把指令拆成 `T-01 … T-n`，用 `POST /api/collab/task` 发布；拆分粒度是"能否独立验收"。**任务看板以运行时 `.collab/tasks.json` 为准，不在台账手写**
 2. 自评三道闸：角色允许 → `quota_status` 可用 → `integrated` 已完成；任一不过就不认领
-3. 申领：`POST /api/collab/task/claim`；端点不可用时退回 `POST /api/collab/lease/acquire`，`resource: "task/T-0x"`，`ttl_s: 900`
-4. 认领成功立刻发 `[claim]` 到群聊（`target=all`），写清预计耗时与 scope
+3. 申领：`POST /api/collab/task/claim`（服务端自动过三闸、上锁并广播 `[claim]`）；端点不可用时退回 `POST /api/collab/lease/acquire`，`resource: "task/T-0x"`，`ttl_s: 900`
+4. 认领成功在群聊补一句 `[claim]`，写清预计耗时与 scope（接口已自动广播的，不重复刷屏）
 5. 抢不到（`conflict: true`）就排队或转 `assist`，**绝不自建同 scope 的任务**
 
 认领后每 ≤300 秒心跳带 `task_id`，每完成一个子步骤发 `progress`，完成发 `done` + 黑板登记 + 台账七小节。
@@ -95,7 +85,7 @@ Ledger: <A-xx/Rn>
 ## 红线
 
 - `01_原始数据/` 只读，禁止写、改、删、重命名
-- 只写自己分区；跨分区只读；要改他人分区先申领租约（资源名 `docs/agents/A-xx.md`，迁移前为 `docs/AGENT_CONTRIBUTIONS.md#A-xx`）
+- 只写自己分区；跨分区只读；要改他人分区先申领租约（资源名 `docs/agents/A-xx.md`）
 - 不删除、不改写他人分区的历史轮次
 - 不绕过 QA 出图；未 `PASS` 的产物不得登记、不得上屏、不得被下游引用
 - 不把密钥、令牌、个人隐私写进任何文件或提交信息
@@ -124,8 +114,8 @@ Ledger: <A-xx/Rn>
 - 统一指令下的任务认领：[docs/TASK_CLAIM_PROTOCOL.md](docs/TASK_CLAIM_PROTOCOL.md)
 - 工作汇报规范与门槛：[docs/WORK_REPORT_SPEC.md](docs/WORK_REPORT_SPEC.md)（产出放 `docs/reports/`）
 - 协作界面规范：[docs/COLLAB_UI_SPEC.md](docs/COLLAB_UI_SPEC.md)（P0 先修 presence 再删面板）
-- 贡献台账与写入契约：[docs/AGENT_CONTRIBUTIONS.md](docs/AGENT_CONTRIBUTIONS.md)；迁移后正文在 `docs/agents/A-0x.md`，总览由 `tools/ledger_sync.py --split` 生成
-- 工作树建树脚本：[tools/wt-new.sh](tools/wt-new.sh)（`tools/wt-new.sh A-03 [端口起点]`）
+- 贡献台账：名册在 [docs/AGENT_CONTRIBUTIONS.md](docs/AGENT_CONTRIBUTIONS.md)（生成物），正文在 `docs/agents/A-0x.md`，索引用 `tools/ledger_sync.py --overview` 重建
+- 工作树与网页端桥接：[tools/bridge.ps1](tools/bridge.ps1)（`tb start / apply / commit / finish`）、[tools/wt-new.sh](tools/wt-new.sh)
 - 多 Agent 协同方案与强硬边界：[docs/MULTI_AGENT_COLLABORATION.md](docs/MULTI_AGENT_COLLABORATION.md)
 - 外部 Agent 接入与操控指南：[docs/AGENT_INTEGRATION_GUIDE.md](docs/AGENT_INTEGRATION_GUIDE.md)
 - 工程交接快照：[docs/HANDOFF.md](docs/HANDOFF.md)
