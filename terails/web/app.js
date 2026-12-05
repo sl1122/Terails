@@ -1168,6 +1168,28 @@ function renderCollabPane() {
   }
 }
 
+/* 群聊卡片阈值：超过这个字数才折叠（3 行 ≈ 88 字），短消息不出现「展开全文」 */
+const COLLAB_FOLD_CHARS = 88;
+/* 同一发送者 2 分钟内的连续消息归并为一条视觉块，只保留正文卡片 */
+const COLLAB_MERGE_MS = 2 * 60 * 1000;
+
+function collabWithinMergeWindow(prevIso, curIso) {
+  const prev = Date.parse(prevIso || "");
+  const cur = Date.parse(curIso || "");
+  return Number.isFinite(prev) && Number.isFinite(cur) && cur >= prev && cur - prev <= COLLAB_MERGE_MS;
+}
+
+/** 色条语义：绿=协调与用户、蓝=审阅、黄=系统通知。 */
+function collabAccent(m, role) {
+  const kind = String(m.kind || "").toLowerCase();
+  const roleText = String(role || "");
+  if (kind === "notice" || kind === "task") return "system";
+  if (["evidence", "proposal", "question", "vote"].includes(kind)) return "review";
+  if (/审阅|复核|审查/.test(roleText)) return "review";
+  if (m.role === "user" || /协调/.test(roleText)) return "coord";
+  return "coord";
+}
+
 function collabMessageParts(m) {
   const raw = String(m.content || "");
   const tagMatch = raw.match(/^\[(notice|claim|done|release|task|proposal|question|evidence|vote)\]\s*/i);
@@ -1218,7 +1240,7 @@ function renderCollabChat() {
 
   const box = $("collabChatLog");
   if (box) {
-    let lastAgent = "";
+    let prev = null;
     box.innerHTML = messages.length
       ? messages
           .map((m) => {
@@ -1226,30 +1248,44 @@ function renderCollabChat() {
             const isMe = m.role === "user";
             const agent = agents.find((a) => a.name === name);
             const role = agent?.role || (isMe ? "用户" : "");
-            const kind = m.kind || "note";
-            const showHead = name !== lastAgent;
-            lastAgent = name;
+            const accent = collabAccent(m, role);
+            /* 归并判定要在更新 prev 之前完成 */
+            const merged = Boolean(prev) && prev.name === name && collabWithinMergeWindow(prev.at, m.created_at);
+            prev = { name, at: m.created_at };
             const targetName =
               m.target && m.target !== "all"
                 ? agents.find((a) => a.agent_id === m.target)?.name || m.target
                 : "";
             const parts = collabMessageParts(m);
-            const tag = parts.tag || kind;
+            /* 折叠态只展示一段正文；内嵌 JSON 与 JSON 之后的补充文字都要等展开后才出现。
+               正文为空、只有 JSON 的消息不做折叠，否则会折叠出一张空卡片。 */
+            const primary = parts.before || parts.after;
+            const secondary = parts.before && parts.after ? parts.after : "";
             const expanded = state.collabExpanded.has(m.id);
-            const foldable = parts.before.length + parts.after.length > 110 || parts.json.length > 0;
-            return `<div class="collab-msg ${isMe ? "me" : ""} kind-${escapeHtml(tag)} ${expanded ? "" : "collapsed"}" data-msg-id="${escapeHtml(m.id || "")}">
-        ${showHead ? `<div class="collab-msg-head">
+            const foldable = Boolean(primary) && (parts.json.length > 0 || primary.length + secondary.length > COLLAB_FOLD_CHARS);
+            const clamped = foldable && !expanded;
+            const extra = clamped
+              ? ""
+              : [
+                  parts.json
+                    ? `<pre class="collab-json"><code>${escapeHtml(parts.json)}</code><button class="json-copy" type="button">复制</button></pre>`
+                    : "",
+                  secondary ? `<div class="collab-msg-text">${escapeHtml(secondary)}</div>` : "",
+                ].join("");
+            return `<div class="collab-msg accent-${accent}${isMe ? " me" : ""}${merged ? " merged" : ""}${clamped ? " clamped" : ""}" data-msg-id="${escapeHtml(m.id || "")}">
+        ${merged
+          ? ""
+          : `<div class="collab-msg-head">
           <span class="collab-avatar small">${escapeHtml(name.slice(0, 1))}</span>
           <span class="collab-msg-name">${escapeHtml(name)}</span>
           ${role ? `<span class="collab-tag">${escapeHtml(role)}</span>` : ""}
           <span class="collab-time">${collabMsgTime(m.created_at)}</span>
-        </div>` : ""}
+        </div>`}
         ${targetName ? `<div class="collab-msg-target">@${escapeHtml(targetName)}</div>` : ""}
         <div class="collab-msg-body">
           <span class="collab-kind-bar"></span>
-          <div class="collab-msg-text">${escapeHtml(parts.before)}</div>
-          ${parts.json ? `<pre class="collab-json"><code>${escapeHtml(parts.json)}</code><button class="json-copy" type="button">复制</button></pre>` : ""}
-          ${parts.after ? `<div class="collab-msg-text">${escapeHtml(parts.after)}</div>` : ""}
+          ${primary ? `<div class="collab-msg-text">${escapeHtml(primary)}</div>` : ""}
+          ${extra}
         </div>
         ${foldable ? `<button class="msg-expand" type="button">${expanded ? "收起" : "展开全文"}</button>` : ""}
       </div>`;
@@ -1387,6 +1423,17 @@ async function refreshCollabState() {
   } catch (_) {}
 }
 
+/** 输入框高度跟随内容在 1–4 行之间伸缩，超过 4 行转为内部滚动。 */
+function autoGrowCollabInput() {
+  const input = $("collabChatInput");
+  if (!input) return;
+  const maxHeight = 88;
+  input.style.height = "auto";
+  const next = Math.min(input.scrollHeight, maxHeight);
+  input.style.height = `${next}px`;
+  input.style.overflowY = input.scrollHeight > maxHeight ? "auto" : "hidden";
+}
+
 async function sendCollabMessage() {
   const input = $("collabChatInput");
   const content = (input?.value || "").trim();
@@ -1400,6 +1447,7 @@ async function sendCollabMessage() {
       body: JSON.stringify({ workspace: ws, content, role: "user", agent_name: "我", kind, target }),
     });
     input.value = "";
+    autoGrowCollabInput();
     await refreshCollabState();
   } catch (err) {
     setStatus(`发送协作消息失败: ${err.message}`);
@@ -1572,6 +1620,7 @@ function setCopilotTab(name) {
     renderCollabChat();
     renderCollabTasks();
     refreshCollabState();
+    autoGrowCollabInput();
   } else if (valid === "decision") {
     renderCollabDecisions();
     refreshCollabState();
@@ -4030,6 +4079,14 @@ document.addEventListener("DOMContentLoaded", () => {
   $("collabTaskScope")?.addEventListener("input", clearTaskConflict);
   $("btnCollabEscalate")?.addEventListener("click", createCollabEscalation);
   $("btnCollabSend")?.addEventListener("click", sendCollabMessage);
+  $("collabChatInput")?.addEventListener("input", autoGrowCollabInput);
+  $("collabChatInput")?.addEventListener("keydown", (e) => {
+    /* Enter 发送、Shift+Enter 换行；中文输入法组合期间的 Enter 不能当作发送 */
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      sendCollabMessage();
+    }
+  });
   $("btnCreateTask")?.addEventListener("click", createCollabTask);
   $("collabTaskGoal")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
@@ -4041,12 +4098,6 @@ document.addEventListener("DOMContentLoaded", () => {
     if (e.key === "Enter") {
       e.preventDefault();
       createCollabTask();
-    }
-  });
-  $("collabChatInput")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      sendCollabMessage();
     }
   });
   $("btnOpsOpenPlan")?.addEventListener("click", () => {

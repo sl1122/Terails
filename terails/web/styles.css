@@ -2548,50 +2548,6 @@ table.attr-table th {
   gap: 8px;
 }
 
-.collab-msg {
-  max-width: 78%;
-  padding: 7px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-2);
-  align-self: flex-start;
-}
-
-.collab-msg.me {
-  align-self: flex-end;
-  background: color-mix(in srgb, var(--ok) 12%, var(--bg-2));
-  border-color: color-mix(in srgb, var(--ok) 35%, var(--border));
-}
-
-.collab-msg-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--fg-2);
-  margin-bottom: 3px;
-}
-
-.collab-msg-body {
-  font-size: 12.5px;
-  color: var(--fg-0);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.collab-chat-compose {
-  display: flex;
-  gap: 8px;
-  padding: 9px 10px;
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.collab-chat-compose input {
-  flex: 1;
-  min-width: 0;
-}
-
 .collab-cost {
   flex: 1;
   min-height: 0;
@@ -2683,56 +2639,28 @@ table.attr-table th {
   min-height: 0;
 }
 
-.collab-msg {
-  border-left: 2px solid var(--border);
-}
-
-.collab-msg.kind-proposal { border-left-color: var(--ok); }
-.collab-msg.kind-question { border-left-color: var(--warn); }
-.collab-msg.kind-evidence { border-left-color: #60a5fa; }
-.collab-msg.kind-vote { border-left-color: #a78bfa; }
-.collab-msg.kind-escalation { border-left-color: var(--danger); }
-
 .collab-msg-name {
   font-size: 11.5px;
   color: var(--fg-0);
   font-weight: 600;
 }
 
-.collab-kind-badge {
-  font-size: 10px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--bg-3);
-  color: var(--fg-1);
-}
-
-.collab-time {
-  margin-left: auto;
-  font-size: 10px;
-  color: var(--fg-2);
-}
-
-.collab-msg-target {
-  font-size: 10.5px;
-  color: var(--fg-2);
-  margin-bottom: 2px;
-}
-
 .collab-status.on { color: var(--ok); }
 .collab-status.off { color: var(--fg-2); }
 
-.collab-chat-compose select {
-  max-width: 118px;
-}
-
-/* ===== 右侧 AI 助手：对话 / 群聊 / 决策 三 Tab ===== */
+/* ===== 右侧 AI 助手：对话 / 群聊 / 决策 三 Tab（分段控件） ===== */
 .copilot-tabbar {
-  display: flex;
-  gap: 2px;
-  padding: 0 8px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+.copilot-segmented {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-2);
 }
 
 .copilot-tab {
@@ -2740,22 +2668,25 @@ table.attr-table th {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 7px 6px;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
   border: 0;
-  border-bottom: 2px solid transparent;
+  border-radius: 6px;
   background: transparent;
   color: var(--fg-2);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
 .copilot-tab:hover { color: var(--fg-0); }
 
 .copilot-tab.active {
+  background: var(--bg-3);
   color: var(--fg-0);
-  border-bottom-color: var(--ok);
+  font-weight: 600;
 }
 
 .copilot-tab-pane {
@@ -2940,10 +2871,12 @@ table.attr-table th {
 }
 
 #copilotTabGroup .collab-chat-log {
-  padding: 8px 10px;
+  padding: 8px;
+  gap: 8px;
   min-height: 70px;
 }
 
+/* 底部输入区：上排两枚紧凑胶囊 + 右侧快捷提示，下排自适应输入框 + 发送 */
 .collab-chat-compose {
   display: flex;
   flex-direction: column;
@@ -2953,15 +2886,68 @@ table.attr-table th {
   flex-shrink: 0;
 }
 
-.collab-compose-meta,
-.collab-compose-input {
+.collab-compose-meta {
   display: flex;
-  gap: 6px;
   align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
-.collab-compose-meta select { flex: 1; min-width: 0; max-width: none; }
-.collab-compose-input input { flex: 1; min-width: 0; }
+.compose-pill {
+  height: 26px;
+  max-width: 132px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-2);
+  color: var(--fg-1);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.compose-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--fg-0);
+}
+
+.compose-hint {
+  margin-left: auto;
+  color: var(--fg-2);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.collab-compose-input {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+
+.collab-compose-input textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 88px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-2);
+  color: var(--fg-0);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  resize: none;
+  overflow-y: hidden;
+}
+
+.collab-compose-input textarea:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--ok) 55%, var(--border));
+}
+
+.collab-compose-input .btn-primary-xs {
+  height: 30px;
+  flex-shrink: 0;
+}
 
 .collab-decision-body {
   flex: 1;
@@ -2979,38 +2965,62 @@ table.attr-table th {
   padding-top: 2px;
 }
 
-.collab-msg.kind-task { border-left-color: #f59e0b; }
-.collab-msg.kind-claim { border-left-color: var(--ok); }
-.collab-msg.kind-done { border-left-color: #3b82f6; }
-.collab-msg.kind-release { border-left-color: var(--fg-2); }
-
 /* ===== T-UI：协作界面重做（画布优先） ===== */
-.copilot-collab-summary {
-  display: flex;
-  align-items: center;
+
+/* 顶部压缩为单行（<=36px）：「AI 助手」标题 + 在线摘要胶囊 + 动作 */
+.copilot-head {
+  height: 36px;
   gap: 8px;
-  width: 100%;
-  height: 24px;
-  padding: 0 12px;
-  border: 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-2);
-  color: var(--fg-1);
-  font-size: 12px;
-  line-height: 24px;
-  text-align: left;
-  cursor: pointer;
-  flex-shrink: 0;
+  padding: 0 10px;
 }
 
-.copilot-collab-summary:hover {
+.copilot-title {
+  flex: 0 0 auto;
+  font-size: 12.5px;
+  font-weight: 600;
   color: var(--fg-0);
 }
 
+.copilot-collab-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 150px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-2);
+  color: var(--fg-1);
+  font-size: 11.5px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.copilot-collab-summary:hover {
+  border-color: var(--border-strong);
+  color: var(--fg-0);
+}
+
+.summary-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .summary-caret {
-  margin-left: auto;
+  flex: 0 0 auto;
   color: var(--fg-2);
-  font-size: 12px;
+  font-size: 10px;
+}
+
+.copilot-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: 0 0 auto;
 }
 
 .presence-dot {
@@ -3026,21 +3036,21 @@ table.attr-table th {
 .presence-dot.offline { background: var(--fg-2); }
 
 .tab-count {
-  min-width: 14px;
-  height: 14px;
-  padding: 0 4px;
-  border-radius: 7px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
   background: var(--bg-3);
   color: var(--fg-1);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 14px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
   text-align: center;
 }
 
 .copilot-tab.active .tab-count {
-  background: var(--ok);
-  color: var(--bg-0);
+  background: color-mix(in srgb, var(--ok) 22%, transparent);
+  color: var(--ok);
 }
 
 .collab-drawer {
@@ -3131,64 +3141,106 @@ table.attr-table th {
 .collab-status.stale { color: var(--warn); }
 .collab-status.offline { color: var(--fg-2); }
 
-#copilotTabGroup .collab-chat-log {
-  padding: 8px;
-  gap: 6px;
-}
-
+/* 群聊消息卡片：3px 角色色条 + 3 行折叠 + 连续消息归并 */
 .collab-msg {
-  max-width: 100%;
-  padding: 6px 8px;
   position: relative;
-  border-left: 3px solid var(--border);
-  font-size: 12px;
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--msg-accent, var(--ok));
+  border-radius: 8px;
+  background: var(--bg-2);
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .collab-msg.me {
   max-width: 92%;
+  align-self: flex-end;
+  background: color-mix(in srgb, var(--ok) 10%, var(--bg-2));
+  border-color: color-mix(in srgb, var(--ok) 30%, var(--border));
+  border-left-color: var(--msg-accent, var(--ok));
 }
 
-.collab-msg.collapsed .collab-msg-body {
-  max-height: 52px;
-  overflow: hidden;
+/* 色条语义：绿=协调与用户、蓝=审阅、黄=系统通知 */
+.collab-msg.accent-coord { --msg-accent: var(--ok); }
+.collab-msg.accent-review { --msg-accent: #60a5fa; }
+.collab-msg.accent-system { --msg-accent: var(--warn); }
+
+/* 同一发送者 2 分钟内连发的后续消息：去掉角色行，并把卡片贴紧上一条，视觉上成组 */
+.collab-msg.merged {
+  margin-top: -4px;
+  padding-top: 7px;
 }
 
 .collab-msg-head {
-  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 16px;
   margin-bottom: 2px;
+  font-size: 11.5px;
+  color: var(--fg-2);
+}
+
+.collab-msg-head .collab-avatar.small {
+  width: 16px;
+  height: 16px;
+  font-size: 9px;
 }
 
 .collab-msg-name {
-  font-size: 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fg-0);
 }
 
-.collab-time,
+.collab-msg-head .collab-tag {
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 14px;
+}
+
+.collab-time {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--fg-2);
+}
+
 .collab-msg-target {
-  font-size: 12px;
+  margin-bottom: 2px;
+  font-size: 10.5px;
+  color: var(--fg-2);
 }
 
+/* 正文用普通流式排版：这里绝不能再写 pre-wrap——模板里的缩进换行会被当成
+   真实空行，把正文顶到折叠裁剪窗口之外（历史 bug：折叠态只剩空白 + 「展开全文」）。
+   真正的换行交给 .collab-msg-text 自己保留。 */
 .collab-msg-body {
   font-size: 13px;
-  line-height: 1.4;
+  line-height: 1.5;
+  color: light-dark(#27272a, #e5e7eb);
+  white-space: normal;
 }
 
 .collab-msg-text {
   white-space: pre-wrap;
+  word-break: break-word;
 }
 
+.collab-msg.clamped .collab-msg-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+/* 折叠态由渲染层只输出一段正文（JSON 与后续补充文字不渲染），这里只负责截断 */
 .collab-kind-bar {
   display: none;
 }
 
-.collab-msg.kind-notice { border-left-color: var(--warn); }
-.collab-msg.kind-claim { border-left-color: var(--ok); }
-.collab-msg.kind-done { border-left-color: #3b82f6; }
-.collab-msg.kind-release { border-left-color: var(--fg-2); }
-.collab-msg.kind-task { border-left-color: #f59e0b; }
-.collab-msg.kind-proposal { border-left-color: var(--ok); }
-.collab-msg.kind-question { border-left-color: var(--warn); }
-.collab-msg.kind-evidence { border-left-color: #60a5fa; }
-.collab-msg.kind-vote { border-left-color: #a78bfa; }
 
 .collab-json {
   position: relative;
@@ -3222,16 +3274,21 @@ table.attr-table th {
   cursor: pointer;
 }
 
+/* 「展开全文」走文末行内按钮，不再用绝对定位渐变条压住正文 */
 .msg-expand {
-  position: absolute;
-  right: 6px;
-  bottom: 4px;
+  display: block;
+  margin: 2px 0 0 auto;
+  padding: 0;
   border: 0;
-  background: linear-gradient(90deg, transparent, var(--bg-2) 40%);
-  color: var(--fg-1);
-  font-size: 12px;
-  padding: 1px 4px 1px 12px;
+  background: transparent;
+  color: var(--ok);
+  font-size: 11.5px;
+  line-height: 1.6;
   cursor: pointer;
+}
+
+.msg-expand:hover {
+  text-decoration: underline;
 }
 
 .lease-conflict {

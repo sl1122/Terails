@@ -457,9 +457,14 @@
       <!-- Right Optional AI Copilot -->
       <aside id="copilotPane" class="copilot" hidden>
         <div id="copilotResizer" class="col-resizer left" title="左右拖动调整 AI 助手宽度（双击复位）"></div>
-        <div class="pane-head">
-          <span>AI 助手</span>
-          <div class="row-gap">
+        <div class="pane-head copilot-head">
+          <span class="copilot-title">AI 助手</span>
+          <button id="collabSummaryBtn" class="copilot-collab-summary" type="button" aria-expanded="false" aria-controls="collabDrawer" title="展开协作详情">
+            <span id="collabSummaryDot" class="presence-dot offline"></span>
+            <span id="collabSummaryText" class="summary-text">无人在线</span>
+            <span class="summary-caret">▾</span>
+          </button>
+          <div class="copilot-head-actions">
             <label class="auto-perm-chk" title="开启后本会话不再弹出工具执行许可卡片">
               <input id="chkAutoApprove" type="checkbox" /> 自动许可
             </label>
@@ -467,20 +472,16 @@
           </div>
         </div>
 
-        <button id="collabSummaryBtn" class="copilot-collab-summary" type="button" aria-expanded="false" aria-controls="collabDrawer">
-          <span id="collabSummaryDot" class="presence-dot offline"></span>
-          <span id="collabSummaryText">无人在线</span>
-          <span class="summary-caret">▾</span>
-        </button>
-
-        <div class="copilot-tabbar" role="tablist" aria-label="AI 助手视图">
-          <button id="copilotTabChatBtn" class="copilot-tab active" type="button" role="tab" aria-selected="true">对话</button>
-          <button id="copilotTabGroupBtn" class="copilot-tab" type="button" role="tab" aria-selected="false">
-            群聊 <span id="collabChatBadge" class="tab-count" hidden>0</span>
-          </button>
-          <button id="copilotTabDecisionBtn" class="copilot-tab" type="button" role="tab" aria-selected="false">
-            决策 <span id="collabDecisionBadge" class="tab-count" hidden>0</span>
-          </button>
+        <div class="copilot-tabbar">
+          <div class="copilot-segmented" role="tablist" aria-label="AI 助手视图">
+            <button id="copilotTabChatBtn" class="copilot-tab active" type="button" role="tab" aria-selected="true">对话</button>
+            <button id="copilotTabGroupBtn" class="copilot-tab" type="button" role="tab" aria-selected="false">
+              群聊 <span id="collabChatBadge" class="tab-count" hidden>0</span>
+            </button>
+            <button id="copilotTabDecisionBtn" class="copilot-tab" type="button" role="tab" aria-selected="false">
+              决策 <span id="collabDecisionBadge" class="tab-count" hidden>0</span>
+            </button>
+          </div>
         </div>
 
         <div id="copilotTabChat" class="copilot-tab-pane">
@@ -508,17 +509,18 @@
 
           <div class="collab-chat-compose">
             <div class="collab-compose-meta">
-              <select id="collabChatTarget" class="drawer-select" title="发送对象"></select>
-              <select id="collabChatKind" class="drawer-select" title="消息类型">
+              <select id="collabChatTarget" class="compose-pill" title="发送对象"></select>
+              <select id="collabChatKind" class="compose-pill" title="消息类型">
                 <option value="note">消息</option>
                 <option value="proposal">提案</option>
                 <option value="question">质疑</option>
                 <option value="evidence">证据</option>
                 <option value="vote">投票</option>
               </select>
+              <span class="compose-hint">Enter 发送 · Shift+Enter 换行</span>
             </div>
             <div class="collab-compose-input">
-              <input id="collabChatInput" type="text" placeholder="输入消息" />
+              <textarea id="collabChatInput" rows="1" placeholder="输入消息"></textarea>
               <button id="btnCollabSend" class="btn-primary-xs" type="button">发送</button>
             </div>
           </div>
