@@ -563,6 +563,10 @@ curl -X POST "http://127.0.0.1:$P/api/agent-bridge/reply" \
 - 视觉复核：`docs/preview/reply_typography.html` 经 Chrome `--headless=new --screenshot` 渲染两轮，产物 `docs/preview/回复排版预览.png`（430px 面板、三种样本：长文折叠 / 短回复 / 带代码块）
 - 租约回执：三个文件各返回 `mode: write`、`ttl_s: 1800`、`expires_at: 2026-12-05T20:46:23+08:00`
 
+**回执补记（20:30，更正上条"桌面端看不到效果"的适用范围）**：`~/.terails/runtime.json` 仍指向 8766（记录 `pid 31512`，`tasklist` 已查无此进程），实际在线的是 `127.0.0.1:8799`（`pid 18680`，`/api/health` 自报 `Terails 2.0.0`、workspace 为同一工作区）。该实例直接服务仓库源码，实测 `/reply_format.js` 返回新脚本、`/` 已引入该脚本、`/app.js` 中 `renderReplyHtml` 命中 2 处——**开发实例即时生效，上面第 1 条风险仅对 `dist` 打包版成立**。
+
+回推已按该实例投递：`POST /api/agent-bridge/reply` → `{"ok": true, "message": {"id": "agt_3af756f6"}, "delivered_clients": 2}`，载荷留在 `.agents/ledger/reply-A-04-R2.json`。此端口不是从 `runtime.json` 读到的，属"runtime 过期 + 探测在线实例"的临时处置，**不能当作常规做法**。
+
 ---
 
 ### 模板（新增 Agent 复制此段）
