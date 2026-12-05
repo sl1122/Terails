@@ -448,7 +448,7 @@ def _build_lonlat_transformer(layer_paths: list[str], bins: dict[str, Any] | Non
     gdalinfo_bin = (bins or {}).get("gdalinfo")
     if not gdalinfo_bin:
         try:
-            gdalinfo_bin = detect_binaries().get("gdalinfo")
+            gdalinfo_bin = detect_toolchain(fast=True)["binaries"].get("gdalinfo")
         except Exception:
             gdalinfo_bin = None
     for raw in layer_paths:
@@ -1577,6 +1577,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         leg_fs = max(5.4, preset["label_pt"] - 0.4)
         leg_title_fs = max(6.0, preset["label_pt"] + 0.1)
         leg_loc = spec.legend_loc or "inside_br"
+        leg = None
         if spec.legend_xy and len(spec.legend_xy) >= 2:
             lx = max(0.02, min(0.98, float(spec.legend_xy[0])))
             ly = max(0.02, min(0.98, float(spec.legend_xy[1])))
@@ -1604,33 +1605,6 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             leg.get_frame().set_linewidth(0.55)
             leg.set_zorder(26)
 
-        # 实测图例包围盒碰撞二次校验（get_window_extent）：若图例仍侵入数据外包，自动微扩对应侧留白 1 次
-        if spec.legend_loc not in {"outside_right", "outside_bottom"}:
-            try:
-                fig.canvas.draw()
-                rend = fig.canvas.get_renderer()
-                leg_bbox = leg.get_window_extent(renderer=rend).transformed(ax.transData.inverted())
-                ov_x = max(0.0, min(leg_bbox.x1, xmax) - max(leg_bbox.x0, xmin))
-                ov_y = max(0.0, min(leg_bbox.y1, ymax) - max(leg_bbox.y0, ymin))
-                leg_w = max(leg_bbox.x1 - leg_bbox.x0, 1e-6)
-                leg_h = max(leg_bbox.y1 - leg_bbox.y0, 1e-6)
-                if (ov_x * ov_y) / (leg_w * leg_h) > 0.25:
-                    cx_cur0, cx_cur1 = ax.get_xlim()
-                    cy_cur0, cy_cur1 = ax.get_ylim()
-                    leg_cx = 0.5 * (leg_bbox.x0 + leg_bbox.x1)
-                    leg_cy = 0.5 * (leg_bbox.y0 + leg_bbox.y1)
-                    if leg_cx < 0.5 * (cx_cur0 + cx_cur1):
-                        cx_cur0 -= span_x * 0.14
-                    else:
-                        cx_cur1 += span_x * 0.14
-                    if leg_cy < 0.5 * (cy_cur0 + cy_cur1):
-                        cy_cur0 -= span_y * 0.10
-                    else:
-                        cy_cur1 += span_y * 0.10
-                    ax.set_xlim(cx_cur0, cx_cur1)
-                    ax.set_ylim(cy_cur0, cy_cur1)
-            except Exception:
-                pass
         elif leg_loc == "outside_right":
             leg = ax.legend(
                 handles=legend_handles,
@@ -1686,8 +1660,9 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             leg.get_frame().set_linewidth(0.55)
             leg.set_zorder(26)
 
-        # 实测图例包围盒碰撞二次校验（get_window_extent）：若图例仍侵入数据外包，自动微扩对应侧留白 1 次
-        if spec.legend_loc not in {"outside_right", "outside_bottom"}:
+        # 图例画完（inside_* / legend_xy 两种路径都已落地）再做一次包围盒碰撞校验：
+        # 若仍侵入数据外包，自动微扩对应侧留白 1 次。outside_* 不参与。
+        if leg is not None and spec.legend_loc not in {"outside_right", "outside_bottom"}:
             try:
                 fig.canvas.draw()
                 rend = fig.canvas.get_renderer()
