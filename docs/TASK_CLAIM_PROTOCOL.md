@@ -59,8 +59,9 @@
 
 ---
 
-## 4. 认领五步（Agent 侧）
+## 4. 认领六步（Agent 侧）
 
+0. **建树**：`tools/wt-new.sh A-xx`，之后所有 `add/commit` 在自己的工作树里做。主树的索引只有一个，多人在主树里改，`git add` 必然把别人的在途改动卷进你的提交（2026-12-05 已实际发生两次）。细则见第 13 节。
 1. **读看板**：读任务板当前所有 `T-0x`，看 `depends_on` 是否已 `done`、`scope` 是否已被占。
 2. **能力自评**：过三道闸，任一不过就**不认领**（见第 6 节）。
 3. **申领租约**：
@@ -172,3 +173,42 @@ POST /api/collab/lease/acquire
 - [ ] 每个 `done` 是否都有黑板登记 + 台账 R 轮 + 提交 trailer
 - [ ] 是否存在两个任务 `scope` 重叠却并行执行
 - [ ] 被回收的任务是否记录了 `attempted_by` 并换了人
+
+---
+
+## 13. 物理隔离：worktree 解决什么、不解决什么
+
+前 12 节管的是"谁该做什么"，本节管"在哪做"。任务认领解决逻辑冲突，worktree 解决物理冲突，两者缺一不可。
+
+### 13.1 用法
+
+```bash
+tools/wt-new.sh A-03            # 建 ../wt-A03，分支 agent/A-03，端口 8800 起自动挑
+cd ../wt-A03
+python -m terails --web-only --port $(cat .terails/port)
+```
+
+- 每棵树独立的索引与 HEAD，`git add` 只看得见自己的改动
+- `core.hooksPath` 随共享 `.git/config` 继承，门禁自动生效（已实测）
+- 前端改动跑源码验证，别在树里打 `dist`：`_internal` 会带旧 web
+
+### 13.2 它不解决的问题（三条，必须记住）
+
+| 缺口 | 现象 | 补救 |
+| :--- | :--- | :--- |
+| 二进制数据不在 git 里 | `01_原始数据/`、`04_成果数据/` 的 shp / tif 被多棵树同时读写 | 租约 + 显式路径约定，串行化 |
+| `runtime.json` 是全局单例 | 多树同时启动互相覆盖端口记录，`/api/collab/state` 指向错的那个 | 以树内 `.terails/port` 为准；服务端读取逻辑待改 |
+| 发布产物只有一份 | 多树各自打 `dist` 会互相覆盖 | 只由主树构建，且构建前 `tools/stamp_build.py` |
+
+### 13.3 合入与清理
+
+```bash
+cd <主树> && git merge --no-ff agent/A-03     # 冲突一律交用户终裁，不自行合并
+git worktree remove ../wt-A03 && git branch -d agent/A-03
+```
+
+### 13.4 与台账的关系
+
+台账从单文件拆成 `docs/agents/A-0x.md` 后，与 worktree 形成双重隔离：**文件不同 + 索引不同**。此前"两个 Agent 同写 `docs/AGENT_CONTRIBUTIONS.md`、谁先提交谁卷走对方"的问题从机制上消失，不再依赖 hunk 级暂存的手工技巧。
+
+> 迁移由 `py -3.12 tools/ledger_sync.py --split --write` 执行，条件是工作区台账无他人未提交草稿；迁移后总览为生成物，**不要手改**。

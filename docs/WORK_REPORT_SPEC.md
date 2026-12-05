@@ -48,7 +48,9 @@
 | G2 | 无未处理的升级单 | `escalations` 里无 `pending` |
 | G3 | 无残留写租约 | `leases` 为空，或全部为 `task/*` 且已 `done` |
 | G4 | 台账校验 0 error | `py -3.12 tools/ledger_sync.py --check` |
-| G5 | 工作区干净且构建可追溯 | `git status` 无改动；`dist/` 构建时间晚于最后一次源码提交 |
+| G5 | 工作区干净且构建可追溯 | `git status` 无改动；`dist/` 构建时间晚于最后一次源码提交，且产物来自主树 |
+
+**G5 的补充口径（worktree 之后）**：交付产物只认主树的 `dist`；worktree 里的 `dist` 属于临时验证，不得作为交付证据。证据附录需同时记录产物所在工作树路径与 `/api/health` 返回的 `commit`，两者都要能与 `git rev-parse --short HEAD` 对上。
 
 G5 是这次新加的硬门槛：**构建早于提交 = 运行端内容不可证明**，报告里必须点名，不能算通过。
 
@@ -133,6 +135,8 @@ D-01 <一句话标题>
 ```powershell
 py -3.12 tools/report_build.py --since <基线sha> --out docs/reports/<日期>-<主题>.md
 ```
+
+**数据源随台账迁移而变**：迁移前读 `docs/AGENT_CONTRIBUTIONS.md`，迁移后读 `docs/agents/A-0x.md`（每 Agent 一文件）。脚本与报告都应同时兼容两种布局，不得把"某分区不存在"当成"该 Agent 没干活"。
 
 ---
 
