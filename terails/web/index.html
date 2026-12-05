@@ -30,7 +30,7 @@
       <div class="topbar-tabs">
         <button id="tabInteractive" class="top-tab active">交互地图</button>
         <button id="tabPublication" class="top-tab">出版布局</button>
-        <button id="tabPipeline" class="top-tab">执行规划</button>
+        <button id="tabPipeline" class="top-tab">执行规划 <span id="tabPipelineBadge" class="tab-live-badge" hidden></span></button>
       </div>
 
       <div class="topbar-right">
@@ -249,6 +249,7 @@
             <div id="cfgStatus" class="mono-log">未配置 API 时，所有本地与联网 GIS 工具仍可独立使用。</div>
           </div>
         </div>
+        <div id="inspectorResizer" class="col-resizer right" title="左右拖动调整侧栏宽度（双击复位）"></div>
       </aside>
 
       <!-- Main Stage -->
@@ -290,7 +291,16 @@
                   点击「本地直接渲染」或左侧「出 600DPI」生成科研专题图。
                 </div>
               </div>
-              <div id="pubGallery" class="pub-gallery" hidden></div>
+              <div id="pubGalleryWrap" class="pub-gallery-wrap" hidden>
+                <div class="pub-gallery-bar">
+                  <span id="pubGalleryCount" class="mono-dim">出图记录 · 0</span>
+                  <div class="row-gap">
+                    <button id="btnTogglePubGallery" class="btn-link-xs" type="button" title="收起或展开底部缩略图栏">收起 ▾</button>
+                    <button id="btnClearPubGallery" class="btn-link-xs danger" type="button" title="清空底部出图记录（不删除磁盘文件）">清空</button>
+                  </div>
+                </div>
+                <div id="pubGallery" class="pub-gallery"></div>
+              </div>
             </div>
 
             <aside class="pub-decision-panel">
@@ -393,28 +403,58 @@
           </div>
         </div>
 
-        <!-- 底部可折叠专业属性表抽屉（不遮挡地图） -->
-        <section id="tableDrawer" class="table-drawer" hidden>
-          <div class="drawer-bar">
-            <div class="row-gap" style="flex:1;min-width:0;">
-              <select id="tableLayerSelect" class="drawer-select" title="切换查看图层属性表"></select>
-              <input id="tableFilterInput" class="drawer-search" type="text" placeholder="搜索过滤任意字段..." />
-              <span id="tableMeta" class="mono-dim">未加载</span>
-              <span id="tableStatsBadge" class="stats-pill" hidden></span>
+        <!-- 统一底部多标签面板（Unified Bottom Dock：实况监控 | 属性表，互斥不叠罗汉，支持拖拽调高与 Ctrl+J） -->
+        <section id="bottomDock" class="bottom-dock" hidden>
+          <div id="bottomDockResizer" class="dock-resizer" title="上下拖动调整底部面板高度（双击复位）"></div>
+          <div class="dock-header">
+            <div class="dock-tabs">
+              <button id="dockTabOps" class="dock-tab active" type="button">
+                <span class="readout-reticle" aria-hidden="true"></span>
+                <span>实况监控</span>
+                <span id="opsDrawerProgress" class="stats-pill">空闲</span>
+              </button>
+              <button id="dockTabTable" class="dock-tab" type="button">
+                <span>属性表</span>
+                <span id="tableMeta" class="mono-dim" style="font-size:10.5px;">未加载</span>
+              </button>
             </div>
             <div class="row-gap">
-              <button id="btnExportTableCsv" class="btn-outline-xs" title="导出当前过滤结果为 CSV">导出 CSV</button>
-              <button id="btnCloseTableDrawer" class="mini-icon-btn" title="收起属性表">✕</button>
+              <div id="dockOpsActions" class="row-gap">
+                <button id="btnOpsOpenPlan" class="btn-outline-xs" type="button" title="前往完整执行规划视图">完整规划</button>
+                <button id="btnClearOpsTrace" class="btn-outline-xs" type="button" title="清空当前实况轨迹">清空</button>
+              </div>
+              <div id="dockTableActions" class="row-gap" hidden>
+                <select id="tableLayerSelect" class="drawer-select" title="切换查看图层属性表"></select>
+                <input id="tableFilterInput" class="drawer-search" type="text" placeholder="搜索过滤..." />
+                <span id="tableStatsBadge" class="stats-pill" hidden></span>
+                <button id="btnExportTableCsv" class="btn-outline-xs" title="导出当前过滤结果为 CSV">导出 CSV</button>
+              </div>
+              <button id="btnCloseBottomDock" class="mini-icon-btn" type="button" title="收起底部面板 (Ctrl+J)">✕</button>
             </div>
           </div>
-          <div id="tableScroll" class="table-scroll">
-            <div class="empty-tip">点击左侧任意矢量或表格打开属性表。</div>
+
+          <div id="opsDrawer" class="dock-pane">
+            <div class="ops-body">
+              <div id="opsMiniPlan" class="ops-mini-plan">
+                <div class="empty-tip" style="padding:14px;">暂无大局规划。</div>
+              </div>
+              <div id="opsTraceList" class="ops-trace-list">
+                <div class="empty-tip" style="padding:14px;">等待 Agent 调用工具或运行代码...</div>
+              </div>
+            </div>
+          </div>
+
+          <div id="tableDrawer" class="dock-pane" hidden>
+            <div id="tableScroll" class="table-scroll">
+              <div class="empty-tip">点击左侧任意矢量或表格打开属性表。</div>
+            </div>
           </div>
         </section>
       </main>
 
       <!-- Right Optional AI Copilot -->
       <aside id="copilotPane" class="copilot" hidden>
+        <div id="copilotResizer" class="col-resizer left" title="左右拖动调整 AI 助手宽度（双击复位）"></div>
         <div class="pane-head">
           <span>AI 助手</span>
           <div class="row-gap">
@@ -447,12 +487,13 @@
         <span id="sbArcpy" class="sb-dot">● ArcGIS Pro</span>
         <span id="sbQgis" class="sb-dot">● QGIS</span>
         <span id="sbGdal" class="sb-dot">● GDAL</span>
-        <span id="agentReadout" class="agent-readout" hidden>
+        <button id="agentReadout" class="agent-readout" type="button" title="点击展开/收起 Agent 实时执行监控（大局步骤、工具流与代码）" hidden>
           <span class="readout-reticle" aria-hidden="true"></span>
           <span id="agentReadoutText">AGENT · IDLE</span>
-        </span>
+        </button>
       </div>
       <div class="sb-grp">
+        <button id="btnToggleOpsDrawer" class="sb-btn" title="展开/收起 Agent 实时执行监控">实况 ▲</button>
         <button id="btnToggleTableDrawer" class="sb-btn" title="展开/收起底部属性表">属性表 ▲</button>
         <span id="sbCrs">CRS: —</span>
         <span id="sbMsg">就绪</span>

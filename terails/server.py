@@ -47,6 +47,7 @@ from .core.recipes import (
     recipe_data_audit,
     recipe_entropy_weight,
     set_interactive_plan,
+    update_pipeline_step,
 )
 from .core.toolbox import (
     fetch_osm_features,
@@ -93,6 +94,9 @@ class LayerPayload(BaseModel):
     alpha: float = 0.85
     visible: bool = True
     label_field: str = ""
+    value_field: str = ""
+    discrete_labels: list[str] = Field(default_factory=list)
+    discrete_colors: list[str] = Field(default_factory=list)
 
 
 class QgisRunRequest(BaseModel):
@@ -585,10 +589,43 @@ async def api_render_map(req: RenderMapRequest) -> dict[str, Any]:
             fast_preview=req.fast_preview,
         )
         from urllib.parse import quote
+        import time as _time
 
-        res = await asyncio.to_thread(render_real_map, spec)
-        res["preview_url"] = f"/api/map/preview/{quote(Path(res['preview_png']).name)}"
-        return res
+        t0 = _time.monotonic()
+        op_rec = await control_bus.emit_op(
+            kind="tool",
+            engine="MapEngine",
+            tool_name="render_real_map",
+            title=f"出版制图 · {req.title} ({req.layout_mode})",
+            args_summary=f"style={req.journal_style} | layers={len(req.layers)} | dpi={req.export_dpi}",
+            status="running",
+        )
+        try:
+            res = await asyncio.to_thread(render_real_map, spec)
+            res["preview_url"] = f"/api/map/preview/{quote(Path(res['preview_png']).name)}"
+            await control_bus.emit_op(
+                op_id=op_rec["id"],
+                kind="artifact",
+                engine="MapEngine",
+                tool_name="render_real_map",
+                title=f"成图完成 · {req.title}",
+                status="done",
+                output=str(res.get("preview_png") or ""),
+                elapsed_ms=int((_time.monotonic() - t0) * 1000),
+            )
+            return res
+        except Exception as inner_exc:
+            await control_bus.emit_op(
+                op_id=op_rec["id"],
+                kind="tool",
+                engine="MapEngine",
+                tool_name="render_real_map",
+                title=f"制图失败 · {req.title}",
+                status="failed",
+                log=str(inner_exc),
+                elapsed_ms=int((_time.monotonic() - t0) * 1000),
+            )
+            raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -810,11 +847,81 @@ async def api_pipeline_clear() -> dict[str, Any]:
     return await asyncio.to_thread(clear_pipeline_steps)
 
 
+class PipelineStepUpdateRequest(BaseModel):
+    step_id: str = Field(..., min_length=1)
+    status: str | None = None
+    engine: str | None = None
+    goal: str | None = None
+    output: str | None = None
+    qa_status: str | None = None
+    elapsed_s: float | None = None
+    code: str | None = None
+    code_lang: str | None = None
+    log_line: str | None = None
+    tool_event: dict[str, Any] | None = None
+
+
+class OpsEventRequest(BaseModel):
+    op_id: str = ""
+    kind: str = "tool"
+    step_id: str = ""
+    engine: str = "Agent"
+    tool_name: str = ""
+    title: str = ""
+    status: str = "running"
+    args_summary: str = ""
+    code: str = ""
+    code_lang: str = "python"
+    log: str = ""
+    output: str = ""
+    elapsed_ms: int | None = None
+
+
 @app.post("/api/pipeline/plan")
 async def api_pipeline_set_plan(req: PlanStepsRequest) -> dict[str, Any]:
     steps = await asyncio.to_thread(set_interactive_plan, req.steps, req.meta)
     await control_bus.dispatch("refresh_pipeline", {"meta": req.meta, "steps": steps})
     return {"ok": True, "meta": req.meta, "steps": steps}
+
+
+@app.post("/api/pipeline/step/update")
+async def api_pipeline_update_step(req: PipelineStepUpdateRequest) -> dict[str, Any]:
+    """增量更新大局规划中的单个步骤，并实时广播步骤/工具/代码实况。"""
+    res = await asyncio.to_thread(
+        update_pipeline_step,
+        req.step_id,
+        status=req.status,
+        engine=req.engine,
+        goal=req.goal,
+        output=req.output,
+        qa_status=req.qa_status,
+        elapsed_s=req.elapsed_s,
+        code=req.code,
+        code_lang=req.code_lang,
+        log_line=req.log_line,
+        tool_event=req.tool_event,
+    )
+    if not res.get("ok"):
+        raise HTTPException(status_code=404, detail=res.get("error", "更新步骤失败"))
+    step = res["step"]
+    await control_bus.dispatch("pipeline_step_delta", {"meta": res["meta"], "step": step, "steps": res["steps"]})
+    if req.tool_event or req.code or req.log_line or req.status in {"running", "completed", "done", "failed"}:
+        te = req.tool_event or {}
+        await control_bus.emit_op(
+            kind="code" if req.code else ("tool" if te else "step"),
+            step_id=str(step.get("id") or req.step_id),
+            engine=str(te.get("engine") or step.get("engine") or "Agent"),
+            tool_name=str(te.get("name") or te.get("tool_name") or ""),
+            title=str(te.get("name") or step.get("title") or req.step_id),
+            status="done" if (te.get("status") or req.status) in {"completed", "done"} else str(te.get("status") or req.status or "running"),
+            args_summary=str(te.get("args") or ""),
+            code=req.code or "",
+            code_lang=req.code_lang or "python",
+            log=req.log_line or "",
+            output=req.output or "",
+            elapsed_ms=int(req.elapsed_s * 1000) if req.elapsed_s is not None else None,
+        )
+    return res
 
 
 @app.post("/api/copilot/chat")
@@ -838,7 +945,62 @@ async def api_copilot_permission(req: PermissionDecisionRequest) -> dict[str, An
 
 @app.post("/api/script/run")
 async def api_script_run(req: ScriptRunRequest) -> dict[str, Any]:
-    return await asyncio.to_thread(_run_python_sandbox, req.code, 60)
+    import time as _time
+
+    t0 = _time.monotonic()
+    op = await control_bus.emit_op(
+        kind="code",
+        engine="Python Sandbox",
+        tool_name="run_python_sandbox",
+        title="运行 Python 脚本",
+        status="running",
+        code=req.code,
+        code_lang="python",
+    )
+    res = await asyncio.to_thread(_run_python_sandbox, req.code, 60)
+    await control_bus.emit_op(
+        op_id=op["id"],
+        kind="code",
+        engine="Python Sandbox",
+        tool_name="run_python_sandbox",
+        title="Python 脚本执行完成" if res.get("ok") else "Python 脚本执行失败",
+        status="done" if res.get("ok") else "failed",
+        log=str(res.get("stdout") or res.get("stderr") or ""),
+        elapsed_ms=int((_time.monotonic() - t0) * 1000),
+    )
+    return res
+
+
+@app.get("/api/control/ops")
+async def api_control_get_ops(limit: int = 40) -> dict[str, Any]:
+    return {"ok": True, "ops": control_bus.get_ops_trace(limit=limit)}
+
+
+@app.post("/api/control/ops")
+async def api_control_emit_op(req: OpsEventRequest) -> dict[str, Any]:
+    rec = await control_bus.emit_op(
+        op_id=req.op_id,
+        kind=req.kind,
+        step_id=req.step_id,
+        engine=req.engine,
+        tool_name=req.tool_name,
+        title=req.title,
+        status=req.status,
+        args_summary=req.args_summary,
+        code=req.code,
+        code_lang=req.code_lang,
+        log=req.log,
+        output=req.output,
+        elapsed_ms=req.elapsed_ms,
+    )
+    return {"ok": True, "op": rec}
+
+
+@app.post("/api/control/ops/clear")
+async def api_control_clear_ops() -> dict[str, Any]:
+    control_bus.clear_ops_trace()
+    await control_bus.dispatch("ops_cleared", {})
+    return {"ok": True}
 
 
 @app.get("/api/control/state")

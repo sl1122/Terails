@@ -126,18 +126,20 @@ body {
 }
 
 .shell-grid {
+  --inspector-w: 296px;
+  --copilot-w: 370px;
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 46px 296px 1fr 370px;
+  grid-template-columns: 46px var(--inspector-w) 1fr var(--copilot-w);
 }
 
 .shell-grid.copilot-collapsed {
-  grid-template-columns: 46px 296px 1fr;
+  grid-template-columns: 46px var(--inspector-w) 1fr;
 }
 
 .shell-grid.inspector-collapsed {
-  grid-template-columns: 46px 0 1fr 370px;
+  grid-template-columns: 46px 0 1fr var(--copilot-w);
 }
 
 .shell-grid.copilot-collapsed.inspector-collapsed {
@@ -147,6 +149,33 @@ body {
 .shell-grid.inspector-collapsed .inspector {
   overflow: hidden;
   border-right: none;
+}
+
+.inspector,
+.copilot {
+  position: relative;
+}
+
+.col-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 25;
+}
+
+.col-resizer.right {
+  right: -3px;
+}
+
+.col-resizer.left {
+  left: -3px;
+}
+
+.col-resizer:hover,
+.col-resizer.dragging {
+  background: color-mix(in srgb, var(--ok) 45%, transparent);
 }
 
 .rail {
@@ -929,11 +958,48 @@ button:active:not(:disabled),
   transition: transform 80ms ease;
 }
 
-.pub-gallery {
-  height: 76px;
+.pub-gallery-wrap {
   border-top: 1px solid var(--border);
   background: var(--bg-1);
-  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.pub-gallery-wrap[hidden] {
+  display: none;
+}
+
+.pub-gallery-wrap.collapsed .pub-gallery {
+  display: none;
+}
+
+.pub-gallery-bar {
+  height: 24px;
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  background: color-mix(in srgb, var(--bg-2) 65%, var(--bg-1));
+}
+
+.pub-gallery-wrap.collapsed .pub-gallery-bar {
+  border-bottom: none;
+}
+
+.btn-link-xs.danger {
+  color: var(--fg-2);
+}
+
+.btn-link-xs.danger:hover {
+  color: #f87171;
+}
+
+.pub-gallery {
+  height: 70px;
+  padding: 6px 12px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -945,10 +1011,11 @@ button:active:not(:disabled),
 }
 
 .pub-thumb {
-  height: 58px;
-  min-width: 108px;
-  max-width: 168px;
-  padding: 4px 7px;
+  position: relative;
+  height: 54px;
+  min-width: 112px;
+  max-width: 176px;
+  padding: 4px 22px 4px 7px;
   border-radius: 6px;
   border: 1px solid var(--border);
   background: var(--bg-2);
@@ -957,6 +1024,7 @@ button:active:not(:disabled),
   gap: 7px;
   cursor: pointer;
   flex-shrink: 0;
+  transition: border-color 140ms ease, background 140ms ease;
 }
 
 .pub-thumb.active {
@@ -964,9 +1032,38 @@ button:active:not(:disabled),
   background: color-mix(in srgb, var(--ok) 10%, var(--bg-2));
 }
 
+.pub-thumb-close {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.pub-thumb:hover .pub-thumb-close {
+  opacity: 0.9;
+}
+
+.pub-thumb-close:hover {
+  opacity: 1;
+  background: rgba(248, 113, 113, 0.18);
+  color: #f87171;
+}
+
 .pub-thumb img {
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
   object-fit: cover;
   border-radius: 3px;
   background: #fff;
@@ -1666,21 +1763,451 @@ table.attr-table th {
   align-items: center;
   gap: 6px;
   margin-left: 8px;
-  padding-left: 10px;
+  padding: 2px 8px 2px 10px;
+  border: none;
   border-left: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: transparent;
+  cursor: pointer;
   font-family: var(--font-mono);
   font-size: 11px;
   letter-spacing: 0.02em;
   color: var(--fg-0);
-  max-width: 440px;
+  max-width: 460px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  transition: background 140ms ease;
   animation: readoutFade 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.agent-readout:hover {
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
 }
 
 .agent-readout[hidden] {
   display: none !important;
+}
+
+/* ===== 5. 大局规划实时作战面板 + 跨视图 Agent 实况抽屉 ===== */
+.plan-progress-wrap {
+  margin-top: 6px;
+  height: 4px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--border-strong) 70%, transparent);
+  overflow: hidden;
+}
+
+.plan-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #0d9488, #34d399);
+  transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.plan-step-card.st-running {
+  border-left: 2.5px solid light-dark(#0f766e, #6ee7b7) !important;
+  background: color-mix(in srgb, var(--ok) 6%, var(--bg-1));
+}
+
+.step-tool-chain {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--fg-1);
+}
+
+.tool-chip.running {
+  border-color: light-dark(#0f766e, #6ee7b7);
+  color: light-dark(#0f766e, #6ee7b7);
+  animation: toolChipPulse 1.8s ease-in-out infinite;
+}
+
+.tool-chip.done {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  color: var(--ok);
+}
+
+.tool-chip.failed {
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #f87171;
+}
+
+@keyframes toolChipPulse {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
+}
+
+.step-live-code {
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: light-dark(#0f172a, #0b101b);
+  color: #e2e8f0;
+  overflow: hidden;
+}
+
+.step-live-code summary {
+  padding: 4px 9px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #94a3b8;
+  cursor: pointer;
+  user-select: none;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.step-live-code pre {
+  margin: 0;
+  padding: 7px 10px;
+  max-height: 150px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.step-live-logs {
+  border-top: 1px dashed rgba(148, 163, 184, 0.22);
+  padding: 5px 10px;
+  max-height: 92px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: #94a3b8;
+  line-height: 1.4;
+}
+
+.code-cursor {
+  display: inline-block;
+  width: 6px;
+  height: 11px;
+  margin-left: 3px;
+  vertical-align: middle;
+  background: #6ee7b7;
+  animation: codeCursorBlink 1s steps(2, start) infinite;
+}
+
+@keyframes codeCursorBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
+}
+
+.ops-drawer {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.ops-drawer[hidden] {
+  display: none;
+}
+
+/* ===== 6. 顶栏进度微徽标 + Unified Bottom Dock + 双栏作战规划视图 (P0) ===== */
+.tab-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 5px;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 99px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  background: color-mix(in srgb, var(--ok) 14%, var(--bg-2));
+  color: var(--ok);
+  vertical-align: middle;
+}
+
+.tab-live-badge[hidden] {
+  display: none;
+}
+
+.tab-live-badge.is-running::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #34d399;
+  animation: toolChipPulse 1.5s ease-in-out infinite;
+}
+
+.bottom-dock {
+  position: relative;
+  height: 248px;
+  min-height: 150px;
+  max-height: 55vh;
+  border-top: 1px solid var(--border-strong);
+  background: var(--bg-1);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  z-index: 16;
+}
+
+.bottom-dock[hidden] {
+  display: none;
+}
+
+.dock-resizer {
+  position: absolute;
+  top: -3px;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: ns-resize;
+  z-index: 20;
+}
+
+.dock-resizer:hover,
+.dock-resizer.dragging {
+  background: color-mix(in srgb, var(--ok) 45%, transparent);
+}
+
+.dock-header {
+  height: 34px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.dock-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.dock-tab {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg-1);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.dock-tab:hover {
+  color: var(--fg-0);
+  background: color-mix(in srgb, var(--bg-1) 60%, transparent);
+}
+
+.dock-tab.active {
+  color: var(--fg-0);
+  background: var(--bg-1);
+  border-color: var(--border-strong);
+}
+
+.dock-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.dock-pane[hidden] {
+  display: none;
+}
+
+/* 执行规划 Master-Detail 双栏作战视图 */
+#pipelineList.plan-split-host {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.plan-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 320px 1fr;
+}
+
+.plan-master-col {
+  border-right: 1px solid var(--border);
+  background: var(--bg-1);
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plan-step-row {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.plan-step-row:hover {
+  border-color: var(--border-strong);
+}
+
+.plan-step-row.selected {
+  border-color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 9%, var(--bg-2));
+}
+
+.plan-step-row.st-running {
+  border-left: 2.5px solid #34d399;
+}
+
+.plan-detail-col {
+  overflow-y: auto;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plan-detail-col .step-live-code pre {
+  max-height: 300px;
+}
+
+.plan-detail-col .step-live-logs {
+  max-height: 180px;
+}
+
+.ops-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 250px 1fr;
+}
+
+.ops-mini-plan {
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ops-mini-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  font-size: 11.5px;
+  color: var(--fg-1);
+  cursor: pointer;
+}
+
+.ops-mini-step:hover {
+  background: var(--bg-2);
+}
+
+.ops-mini-step.st-running {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  background: color-mix(in srgb, var(--ok) 8%, var(--bg-2));
+  color: var(--fg-0);
+  font-weight: 600;
+}
+
+.ops-mini-step.st-completed {
+  color: var(--fg-2);
+}
+
+.ops-mini-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--border-strong);
+}
+
+.ops-mini-step.st-running .ops-mini-dot {
+  background: #34d399;
+  animation: toolChipPulse 1.6s ease-in-out infinite;
+}
+
+.ops-mini-step.st-completed .ops-mini-dot {
+  background: var(--ok);
+}
+
+.ops-mini-step.st-failed .ops-mini-dot {
+  background: #f87171;
+}
+
+.ops-trace-list {
+  overflow-y: auto;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ops-card {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-2);
+  padding: 6px 9px;
+  font-size: 11.5px;
+}
+
+.ops-card.st-running {
+  border-left: 2.5px solid light-dark(#0f766e, #6ee7b7);
+}
+
+.ops-card.st-done {
+  border-left: 2.5px solid var(--ok);
+}
+
+.ops-card.st-failed {
+  border-left: 2.5px solid #f87171;
+}
+
+.ops-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.artifact-flash {
+  animation: artifactFlash 1.2s ease-out;
+}
+
+@keyframes artifactFlash {
+  0% { box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.55); }
+  100% { box-shadow: 0 0 0 0 transparent; }
 }
 
 .readout-reticle {

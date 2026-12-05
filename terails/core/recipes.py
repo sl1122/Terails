@@ -248,6 +248,12 @@ def set_interactive_plan(
                     "output": s.get("output") or "",
                     "elapsed_s": s.get("elapsed_s", 0),
                     "note": s.get("note") or "",
+                    "tools": s.get("tools") if isinstance(s.get("tools"), list) else [],
+                    "code": str(s.get("code") or ""),
+                    "code_lang": str(s.get("code_lang") or "python"),
+                    "logs": s.get("logs") if isinstance(s.get("logs"), list) else [],
+                    "started_at": str(s.get("started_at") or ""),
+                    "finished_at": str(s.get("finished_at") or ""),
                 }
             )
         )
@@ -297,6 +303,116 @@ def set_interactive_plan(
         pass
 
     return normalized
+
+
+def update_pipeline_step(
+    step_id: str,
+    *,
+    status: str | None = None,
+    engine: str | None = None,
+    goal: str | None = None,
+    output: str | None = None,
+    qa_status: str | None = None,
+    elapsed_s: float | None = None,
+    code: str | None = None,
+    code_lang: str | None = None,
+    log_line: str | None = None,
+    tool_event: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """增量更新大局规划中的单个步骤（状态、工具调用链、实时运行代码、输出日志与产物）。"""
+    import os
+
+    plan = load_active_plan(limit=60)
+    steps: list[dict[str, Any]] = plan.get("steps") or []
+    meta: dict[str, Any] = plan.get("meta") or {}
+    if not steps:
+        return {"ok": False, "error": "当前无活跃规划"}
+
+    target = None
+    for s in steps:
+        if str(s.get("id") or "") == str(step_id):
+            target = s
+            break
+    if target is None:
+        # 兼容按 1-based 序号定位
+        try:
+            idx = int(step_id) - 1
+            if 0 <= idx < len(steps):
+                target = steps[idx]
+        except Exception:
+            pass
+    if target is None:
+        return {"ok": False, "error": f"未找到步骤: {step_id}"}
+
+    ts = datetime.now().isoformat(timespec="seconds")
+    if status:
+        target["status"] = status
+        if status == "running" and not target.get("started_at"):
+            target["started_at"] = ts
+        elif status in {"completed", "done", "failed"}:
+            target["finished_at"] = ts
+    if engine is not None:
+        target["engine"] = engine
+    if goal is not None:
+        target["goal"] = goal
+    if output is not None:
+        target["output"] = output
+    if qa_status is not None:
+        target["qa_status"] = str(qa_status).upper()
+    if elapsed_s is not None:
+        target["elapsed_s"] = round(float(elapsed_s), 2)
+    if code is not None:
+        target["code"] = str(code)[:6000]
+    if code_lang is not None:
+        target["code_lang"] = str(code_lang)
+    if log_line:
+        logs = list(target.get("logs") or [])
+        for ln in str(log_line).splitlines():
+            s_ln = ln.rstrip()
+            if s_ln:
+                logs.append(s_ln[:300])
+        target["logs"] = logs[-40:]
+    if tool_event and isinstance(tool_event, dict):
+        tools = list(target.get("tools") or [])
+        tid = str(tool_event.get("id") or "")
+        tname = str(tool_event.get("name") or tool_event.get("tool_name") or "tool")
+        trec = {
+            "id": tid or f"tl_{len(tools) + 1}",
+            "name": tname,
+            "engine": str(tool_event.get("engine") or target.get("engine") or "Python"),
+            "status": str(tool_event.get("status") or "running"),
+            "args": str(tool_event.get("args") or "")[:240],
+            "elapsed_s": tool_event.get("elapsed_s"),
+            "timestamp": ts,
+        }
+        updated = False
+        for i, existing in enumerate(tools):
+            if (tid and existing.get("id") == tid) or (
+                not tid and existing.get("name") == tname and existing.get("status") == "running"
+            ):
+                tools[i] = {**existing, **trec}
+                updated = True
+                break
+        if not updated:
+            tools.append(trec)
+        target["tools"] = tools[-20:]
+
+    target["timestamp"] = ts
+    enriched_steps = [_enrich_step(s) for s in steps]
+    enriched_target = next((s for s in enriched_steps if s.get("id") == target.get("id")), _enrich_step(target))
+    meta["updated_at"] = ts
+
+    pf = _pipeline_file()
+    tmp_pf = pf.with_suffix(".json.tmp")
+    tmp_pf.write_text(json.dumps(enriched_steps, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_pf, pf)
+
+    af = _active_plan_file()
+    tmp_af = af.with_suffix(".json.tmp")
+    tmp_af.write_text(json.dumps({"meta": meta, "steps": enriched_steps}, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_af, af)
+
+    return {"ok": True, "step": enriched_target, "meta": meta, "steps": enriched_steps}
 
 
 def recipe_buffer_coverage(

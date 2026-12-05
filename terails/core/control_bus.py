@@ -141,6 +141,7 @@ class ControlBus:
         self._pending_gates: dict[str, dict[str, Any]] = {}
         self._latest_decision: dict[str, Any] | None = None
         self._decision_history: list[dict[str, Any]] = []
+        self._ops_trace: list[dict[str, Any]] = []
         self._load_decision_history()
         self.ui_state: dict[str, Any] = {
             "connected_clients": 0,
@@ -422,6 +423,88 @@ class ControlBus:
             self.ui_state["checked_layer_count"] = len(patch["checked_layers"])
         self.ui_state["connected_clients"] = len(self._clients)
         self.ui_state["updated_at"] = datetime.now().isoformat(timespec="seconds")
+
+    async def emit_op(
+        self,
+        *,
+        kind: str = "tool",
+        title: str = "",
+        engine: str = "Terails",
+        tool_name: str = "",
+        status: str = "running",
+        step_id: str = "",
+        args_summary: str = "",
+        code: str = "",
+        code_lang: str = "python",
+        log: str = "",
+        output: str = "",
+        elapsed_ms: int | None = None,
+        op_id: str = "",
+    ) -> dict[str, Any]:
+        """发射 AG-UI 风格结构化实时操作事件（工具调用/代码执行/产物落盘）并广播给前端。"""
+        ts = datetime.now().isoformat(timespec="seconds")
+        oid = op_id or f"op_{uuid.uuid4().hex[:8]}"
+        entry: dict[str, Any] | None = None
+        if op_id:
+            for it in reversed(self._ops_trace):
+                if it.get("id") == op_id:
+                    entry = it
+                    break
+        if entry is None:
+            entry = {
+                "id": oid,
+                "kind": kind,
+                "step_id": step_id,
+                "engine": engine,
+                "tool_name": tool_name,
+                "title": title or tool_name or kind,
+                "status": status,
+                "args_summary": args_summary[:260],
+                "code": code[:5000],
+                "code_lang": code_lang,
+                "logs": [ln for ln in log.splitlines() if ln.strip()][-30:] if log else [],
+                "output": output,
+                "elapsed_ms": elapsed_ms,
+                "created_at": ts,
+                "updated_at": ts,
+            }
+            self._ops_trace.append(entry)
+            self._ops_trace = self._ops_trace[-60:]
+        else:
+            if title:
+                entry["title"] = title
+            if status:
+                entry["status"] = status
+            if step_id:
+                entry["step_id"] = step_id
+            if engine:
+                entry["engine"] = engine
+            if tool_name:
+                entry["tool_name"] = tool_name
+            if args_summary:
+                entry["args_summary"] = args_summary[:260]
+            if code:
+                entry["code"] = code[:5000]
+            if code_lang:
+                entry["code_lang"] = code_lang
+            if log:
+                lns = list(entry.get("logs") or [])
+                lns.extend([ln for ln in log.splitlines() if ln.strip()])
+                entry["logs"] = lns[-30:]
+            if output:
+                entry["output"] = output
+            if elapsed_ms is not None:
+                entry["elapsed_ms"] = int(elapsed_ms)
+            entry["updated_at"] = ts
+
+        await self.dispatch("ops_event", entry)
+        return entry
+
+    def get_ops_trace(self, limit: int = 40) -> list[dict[str, Any]]:
+        return list(self._ops_trace[-max(1, min(limit, 60)) :])
+
+    def clear_ops_trace(self) -> None:
+        self._ops_trace.clear()
 
     async def dispatch(self, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         msg = {"type": "action", "action": action, "payload": payload or {}}

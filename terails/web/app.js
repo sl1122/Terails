@@ -65,6 +65,12 @@ const state = {
   lastOnlineBasemap: "esri_dark_gray",
   chatEngine: "__agent_bridge__",
   currentPlanMeta: {},
+  planSteps: [],
+  opsTrace: [],
+  opsDrawerOpen: false,
+  bottomDockOpen: false,
+  bottomDockTab: "ops",
+  selectedPlanStepIdx: -1,
   tableData: { path: "", name: "", columns: [], rows: [], sortCol: "", sortAsc: true, filter: "" },
   currentQgisSchema: null,
   lastPubPdf: "",
@@ -339,15 +345,263 @@ function setPubRendering(on) {
   if (stage) stage.classList.toggle("is-rendering", Boolean(on));
 }
 
-function showLiveBanner(text, ttlMs = 4500) {
+function showLiveBanner(text, ttlMs = 5500) {
   showAgentTelemetry(text, ttlMs);
   const b = $("liveBanner");
-  b.textContent = text;
-  b.hidden = false;
-  clearTimeout(showLiveBanner._timer);
-  showLiveBanner._timer = setTimeout(() => {
-    b.hidden = true;
-  }, ttlMs);
+  if (b) b.hidden = true;
+}
+
+function setBottomDockState(open, tab = null) {
+  const dock = $("bottomDock");
+  if (!dock) return;
+  if (tab === "ops" || tab === "table") state.bottomDockTab = tab;
+  state.bottomDockOpen = Boolean(open);
+  state.opsDrawerOpen = state.bottomDockOpen && state.bottomDockTab === "ops";
+  dock.hidden = !state.bottomDockOpen;
+
+  const isOps = state.bottomDockTab === "ops";
+  if ($("opsDrawer")) $("opsDrawer").hidden = !isOps;
+  if ($("tableDrawer")) $("tableDrawer").hidden = isOps;
+  if ($("dockTabOps")) $("dockTabOps").classList.toggle("active", isOps);
+  if ($("dockTabTable")) $("dockTabTable").classList.toggle("active", !isOps);
+  if ($("dockOpsActions")) $("dockOpsActions").hidden = !isOps;
+  if ($("dockTableActions")) $("dockTableActions").hidden = isOps;
+
+  if ($("btnToggleOpsDrawer")) {
+    $("btnToggleOpsDrawer").textContent = state.bottomDockOpen && isOps ? "实况 ▼" : "实况 ▲";
+  }
+  if ($("btnToggleTableDrawer")) {
+    $("btnToggleTableDrawer").textContent = state.bottomDockOpen && !isOps ? "属性表 ▼" : "属性表 ▲";
+  }
+
+  if (state.bottomDockOpen) {
+    if (isOps) renderOpsDrawer();
+    else if (!state.tableData.path) {
+      refreshTableLayerOptions();
+      const first = $("tableLayerSelect")?.value;
+      if (first) openTable(first);
+    }
+  }
+  if (state.map) setTimeout(() => state.map.resize(), 60);
+}
+
+function toggleOpsDrawer(force = null) {
+  if (typeof force === "boolean") {
+    setBottomDockState(force, "ops");
+    return;
+  }
+  if (state.bottomDockOpen && state.bottomDockTab === "ops") {
+    setBottomDockState(false);
+  } else {
+    setBottomDockState(true, "ops");
+  }
+}
+
+function initBottomDockResizer() {
+  const dock = $("bottomDock");
+  const handle = $("bottomDockResizer");
+  if (!dock || !handle) return;
+  try {
+    const savedH = Number(localStorage.getItem("terails-dock-h") || 0);
+    if (savedH >= 150 && savedH <= 560) dock.style.height = `${savedH}px`;
+  } catch (_) {}
+
+  let startY = 0;
+  let startH = 248;
+  const onMove = (e) => {
+    const dy = startY - e.clientY;
+    const nextH = Math.max(150, Math.min(Math.round(window.innerHeight * 0.58), startH + dy));
+    dock.style.height = `${nextH}px`;
+  };
+  const onUp = () => {
+    handle.classList.remove("dragging");
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+    try {
+      localStorage.setItem("terails-dock-h", String(parseInt(dock.style.height, 10) || 248));
+    } catch (_) {}
+    if (state.map) state.map.resize();
+  };
+  handle.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    startY = e.clientY;
+    startH = dock.getBoundingClientRect().height;
+    handle.classList.add("dragging");
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+  handle.addEventListener("dblclick", () => {
+    dock.style.height = "248px";
+    try {
+      localStorage.removeItem("terails-dock-h");
+    } catch (_) {}
+    if (state.map) state.map.resize();
+  });
+}
+
+function updateGlobalPlanAnchor() {
+  const steps = state.planSteps || [];
+  const readout = $("agentReadout");
+  const txt = $("agentReadoutText");
+  const line = $("agentHairline");
+  const progBadge = $("opsDrawerProgress");
+
+  const doneCnt = steps.filter((s) => s.status === "completed" || s.status === "done").length;
+  const runIdx = steps.findIndex((s) => s.status === "running");
+  const runningStep = runIdx >= 0 ? steps[runIdx] : null;
+  const latestOp = state.opsTrace.length ? state.opsTrace[state.opsTrace.length - 1] : null;
+
+  if (progBadge) {
+    if (steps.length) {
+      progBadge.textContent = `${doneCnt}/${steps.length} · ${Math.round((doneCnt / steps.length) * 100)}%`;
+    } else if (latestOp) {
+      progBadge.textContent = `${state.opsTrace.length} 条记录`;
+    } else {
+      progBadge.textContent = "空闲";
+    }
+  }
+
+  const tabBadge = $("tabPipelineBadge");
+  if (tabBadge) {
+    if (steps.length) {
+      tabBadge.textContent = `${doneCnt}/${steps.length}`;
+      tabBadge.hidden = false;
+      tabBadge.classList.toggle("is-running", Boolean(runningStep));
+    } else {
+      tabBadge.hidden = true;
+      tabBadge.classList.remove("is-running");
+    }
+  }
+
+  if (runningStep) {
+    const activeTool = (runningStep.tools || []).slice().reverse().find((t) => t.status === "running") || (runningStep.tools || []).slice(-1)[0];
+    const toolTxt = activeTool ? `${activeTool.engine || runningStep.engine} · ${activeTool.name}` : (runningStep.title || "执行中");
+    const elapsed = runningStep.started_at
+      ? Math.max(0, Math.floor((Date.now() - new Date(runningStep.started_at).getTime()) / 1000))
+      : Number(runningStep.elapsed_s || 0);
+    const mm = String(Math.floor(elapsed / 60)).padStart(2, "0");
+    const ss = String(elapsed % 60).padStart(2, "0");
+    if (line) line.classList.add("is-active");
+    if (readout && txt) {
+      txt.textContent = `步骤 ${runIdx + 1}/${steps.length} · ${toolTxt} · ${mm}:${ss} ▴`;
+      readout.hidden = false;
+    }
+    return;
+  }
+
+  if (latestOp && latestOp.status === "running") {
+    if (line) line.classList.add("is-active");
+    if (readout && txt) {
+      txt.textContent = `${latestOp.engine || "Agent"} · ${latestOp.title || latestOp.tool_name} ⟳ ▴`;
+      readout.hidden = false;
+    }
+  } else if (steps.length > 0 && doneCnt === steps.length) {
+    if (line) line.classList.remove("is-active");
+    if (readout && txt) {
+      txt.textContent = `规划已完成 (${doneCnt}/${steps.length}) · 点击查看实况 ▴`;
+      readout.hidden = false;
+    }
+  }
+}
+
+function renderOpsDrawer() {
+  const miniBox = $("opsMiniPlan");
+  const traceBox = $("opsTraceList");
+  if (!miniBox || !traceBox) return;
+
+  const steps = state.planSteps || [];
+  if (!steps.length) {
+    miniBox.innerHTML = `<div class="empty-tip" style="padding:12px;">暂无大局规划。</div>`;
+  } else {
+    miniBox.innerHTML = steps
+      .map((s, idx) => {
+        const stKey = s.status === "done" ? "completed" : s.status || "pending";
+        return `
+        <div class="ops-mini-step st-${escapeHtml(stKey)}" data-idx="${idx}" title="${escapeHtml(s.title)}">
+          <span class="ops-mini-dot"></span>
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${idx + 1}. ${escapeHtml(s.title)}</span>
+        </div>`;
+      })
+      .join("");
+    miniBox.querySelectorAll(".ops-mini-step").forEach((el) => {
+      el.addEventListener("click", () => {
+        switchTopTab("pipeline");
+      });
+    });
+  }
+
+  const ops = (state.opsTrace || []).slice().reverse();
+  if (!ops.length) {
+    traceBox.innerHTML = `<div class="empty-tip" style="padding:12px;">等待 Agent 调用工具或运行代码...</div>`;
+    return;
+  }
+  const stTag = { running: "运行中 ⟳", done: "完成 ✓", failed: "失败 ✕" };
+  traceBox.innerHTML = ops
+    .map((op) => {
+      const st = op.status || "running";
+      const dur = op.elapsed_ms != null ? `${(Number(op.elapsed_ms) / 1000).toFixed(2)}s` : "";
+      const hasBody = Boolean(op.code || (op.logs && op.logs.length) || op.output);
+      const bodyHtml = hasBody
+        ? `
+        <details class="step-live-code" ${st === "running" ? "open" : ""}>
+          <summary>${op.code ? `实时代码 (${escapeHtml(op.code_lang || "python")})` : "执行输出 / 产物"}${op.args_summary ? ` · ${escapeHtml(op.args_summary)}` : ""}</summary>
+          ${op.code ? `<pre>${escapeHtml(op.code)}${st === "running" ? `<span class="code-cursor"></span>` : ""}</pre>` : ""}
+          ${(op.logs && op.logs.length) ? `<div class="step-live-logs">${op.logs.map((l) => escapeHtml(l)).join("<br/>")}</div>` : ""}
+          ${op.output ? `<div class="step-live-logs" style="color:#6ee7b7;">→ ${escapeHtml(op.output)}</div>` : ""}
+        </details>`
+        : op.args_summary
+        ? `<div class="mono-dim" style="font-size:10.5px;margin-top:3px;">${escapeHtml(op.args_summary)}</div>`
+        : "";
+      return `
+      <div class="ops-card st-${escapeHtml(st)}">
+        <div class="ops-card-head">
+          <div class="row-gap" style="min-width:0;">
+            <span class="tool-chip ${escapeHtml(st)}">${escapeHtml(op.engine || "Agent")}${op.tool_name ? ` · ${escapeHtml(op.tool_name)}` : ""}</span>
+            <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(op.title || op.tool_name || op.kind)}</strong>
+          </div>
+          <span class="mono-dim" style="flex-shrink:0;">${escapeHtml(stTag[st] || st)}${dur ? ` · ${dur}` : ""}</span>
+        </div>
+        ${bodyHtml}
+      </div>`;
+    })
+    .join("");
+}
+
+async function syncOpsTraceFromServer() {
+  try {
+    const res = await api("/api/control/ops?limit=40");
+    if (res && Array.isArray(res.ops)) {
+      state.opsTrace = res.ops;
+      updateGlobalPlanAnchor();
+      if (state.opsDrawerOpen) renderOpsDrawer();
+    }
+  } catch (_) {}
+}
+
+function handleOpsEvent(op) {
+  if (!op || !op.id) return;
+  const idx = state.opsTrace.findIndex((x) => x.id === op.id);
+  if (idx >= 0) state.opsTrace[idx] = op;
+  else state.opsTrace.push(op);
+  if (state.opsTrace.length > 60) state.opsTrace.shift();
+  updateGlobalPlanAnchor();
+  if (state.opsDrawerOpen) renderOpsDrawer();
+  if (op.status === "running") {
+    showAgentTelemetry(`${op.engine || "Agent"} · ${op.title || op.tool_name}`, 8000);
+  }
+}
+
+let _planTickTimer = null;
+function ensurePlanTicker() {
+  const hasRunning = (state.planSteps || []).some((s) => s.status === "running");
+  if (hasRunning && !_planTickTimer) {
+    _planTickTimer = setInterval(() => {
+      updateGlobalPlanAnchor();
+    }, 1000);
+  } else if (!hasRunning && _planTickTimer) {
+    clearInterval(_planTickTimer);
+    _planTickTimer = null;
+  }
 }
 
 function formatRichStepContext(step, planMeta = null) {
@@ -417,6 +671,19 @@ async function handleUiAction(action, payload = {}) {
     showLiveBanner("✓ Agent 已接收你的决策指令并开始执行");
   } else if (action === "refresh_pipeline") {
     refreshPipelineView();
+  } else if (action === "pipeline_step_delta") {
+    if (Array.isArray(p.steps)) state.planSteps = p.steps;
+    if (p.meta) state.currentPlanMeta = p.meta;
+    ensurePlanTicker();
+    updateGlobalPlanAnchor();
+    if (state.opsDrawerOpen) renderOpsDrawer();
+    if (state.activeTab === "pipeline") refreshPipelineView();
+  } else if (action === "ops_event") {
+    handleOpsEvent(p);
+  } else if (action === "ops_cleared") {
+    state.opsTrace = [];
+    updateGlobalPlanAnchor();
+    if (state.opsDrawerOpen) renderOpsDrawer();
   } else if (action === "open_folder" && p.folder) {
     $("folderInput").value = p.folder;
     await loadWorkspace(p.folder);
@@ -553,6 +820,8 @@ function connectControlBus() {
     ws.onopen = () => {
       state.wsRetryMs = 1000;
       reportUiState();
+      syncOpsTraceFromServer();
+      refreshPipelineView();
     };
     ws.onmessage = (ev) => {
       _wsActionChain = _wsActionChain.then(async () => {
@@ -657,7 +926,64 @@ function toggleInspector(forceCollapsed = null) {
   if (!grid) return;
   const next = forceCollapsed === null ? !grid.classList.contains("inspector-collapsed") : Boolean(forceCollapsed);
   grid.classList.toggle("inspector-collapsed", next);
+  // 窄屏（<1280px）展开左侧栏时自动互斥收起右侧 AI 助手，保护中央画布视野
+  if (!next && window.innerWidth < 1280 && !$("copilotPane")?.hidden) {
+    setCollabMode("manual");
+  }
   if (state.map) setTimeout(() => state.map.resize(), 60);
+}
+
+function initColumnResizers() {
+  const grid = $("shellGrid");
+  const leftHandle = $("inspectorResizer");
+  const rightHandle = $("copilotResizer");
+  if (!grid) return;
+
+  try {
+    const sw = Number(localStorage.getItem("terails-inspector-w") || 0);
+    if (sw >= 220 && sw <= 480) grid.style.setProperty("--inspector-w", `${sw}px`);
+    const cw = Number(localStorage.getItem("terails-copilot-w") || 0);
+    if (cw >= 280 && cw <= 560) grid.style.setProperty("--copilot-w", `${cw}px`);
+  } catch (_) {}
+
+  const bindDrag = (handle, cssVar, storageKey, minW, maxW, defaultW, dir) => {
+    if (!handle) return;
+    let startX = 0;
+    let startW = defaultW;
+    const onMove = (e) => {
+      const dx = (e.clientX - startX) * dir;
+      const nextW = Math.max(minW, Math.min(maxW, Math.round(startW + dx)));
+      grid.style.setProperty(cssVar, `${nextW}px`);
+    };
+    const onUp = () => {
+      handle.classList.remove("dragging");
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      const cur = parseInt(getComputedStyle(grid).getPropertyValue(cssVar), 10) || defaultW;
+      try {
+        localStorage.setItem(storageKey, String(cur));
+      } catch (_) {}
+      if (state.map) state.map.resize();
+    };
+    handle.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      startX = e.clientX;
+      startW = parseInt(getComputedStyle(grid).getPropertyValue(cssVar), 10) || defaultW;
+      handle.classList.add("dragging");
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    });
+    handle.addEventListener("dblclick", () => {
+      grid.style.setProperty(cssVar, `${defaultW}px`);
+      try {
+        localStorage.removeItem(storageKey);
+      } catch (_) {}
+      if (state.map) state.map.resize();
+    });
+  };
+
+  bindDrag(leftHandle, "--inspector-w", "terails-inspector-w", 220, 480, 296, 1);
+  bindDrag(rightHandle, "--copilot-w", "terails-copilot-w", 280, 560, 370, -1);
 }
 
 function togglePubDrawer(forceOpen = null) {
@@ -717,7 +1043,13 @@ function switchTopTab(name) {
     $(view).hidden = !on;
   });
   if (valid === "interactive" && state.map) setTimeout(() => state.map.resize(), 40);
-  if (valid === "publication") ensureMapCatalogLoaded();
+  if (valid === "publication") {
+    ensureMapCatalogLoaded();
+    const grid = $("shellGrid");
+    if (grid && !grid.classList.contains("inspector-collapsed")) {
+      switchRail("carto");
+    }
+  }
   if (valid === "pipeline") refreshPipelineView();
   reportUiState();
 }
@@ -727,6 +1059,10 @@ function setCollabMode(mode) {
   const open = mode !== "manual";
   $("copilotPane").hidden = !open;
   $("shellGrid").classList.toggle("copilot-collapsed", !open);
+  // 窄屏（<1280px）展开右侧 AI 助手时自动收起左侧栏
+  if (open && window.innerWidth < 1280 && !$("shellGrid").classList.contains("inspector-collapsed")) {
+    $("shellGrid").classList.add("inspector-collapsed");
+  }
   $("btnToggleCopilot").classList.toggle("active", open);
   $("chkAutoApprove").checked = mode === "auto";
   setStatus(open ? "已展开 AI 助手（外部 Agent 桥接 / 内置 API）" : "已收起 AI 助手（纯手工模式）");
@@ -772,6 +1108,10 @@ async function refreshPipelineView() {
     }
 
     const steps = res.steps || [];
+    state.planSteps = steps;
+    ensurePlanTicker();
+    updateGlobalPlanAnchor();
+    if (state.opsDrawerOpen) renderOpsDrawer();
 
     if (!steps.length && !meta.title) {
       box.innerHTML = `<div class="empty-tip">暂无执行规划。由外部 Agent 推送结构化规划或运行 QGIS 算法后自动生成（历史规划已按关键词 .md 归档在右上角下拉框）。</div>`;
@@ -779,6 +1119,7 @@ async function refreshPipelineView() {
     }
 
     const doneCnt = steps.filter((s) => s.status === "completed" || s.status === "done").length;
+    const pct = steps.length ? Math.round((doneCnt / steps.length) * 100) : 0;
     const findingsHtml = (meta.findings || []).length
       ? `<ul class="plan-findings">${meta.findings.map((f) => `<li>${escapeHtml(f)}</li>`).join("")}</ul>`
       : "";
@@ -788,9 +1129,10 @@ async function refreshPipelineView() {
       <div class="plan-brief">
         <div class="row-gap" style="justify-content:space-between;">
           <div class="plan-brief-title">${escapeHtml(meta.title)}</div>
-          <span class="tree-tag">${doneCnt}/${steps.length} 已完成</span>
+          <span class="tree-tag">${doneCnt}/${steps.length} 已完成 (${pct}%)</span>
         </div>
-        <div class="row-gap" style="flex-wrap:wrap;">
+        <div class="plan-progress-wrap"><div class="plan-progress-fill" style="width:${pct}%;"></div></div>
+        <div class="row-gap" style="flex-wrap:wrap;margin-top:6px;">
           ${meta.crs ? `<span class="tree-tag">CRS: ${escapeHtml(meta.crs)}</span>` : ""}
           ${meta.scope ? `<span class="tree-tag">${escapeHtml(meta.scope)}</span>` : ""}
         </div>
@@ -799,43 +1141,108 @@ async function refreshPipelineView() {
       </div>`
       : "";
 
-    const statusLabel = { completed: "已完成", done: "已完成", running: "执行中", pending: "待执行", failed: "失败" };
-    const stepsHtml = steps
+    const statusLabel = { completed: "已完成", done: "已完成", running: "执行中 ⟳", pending: "待执行", failed: "失败" };
+    const runIdx = steps.findIndex((s) => s.status === "running");
+    if (state.selectedPlanStepIdx < 0 || state.selectedPlanStepIdx >= steps.length) {
+      state.selectedPlanStepIdx = runIdx >= 0 ? runIdx : Math.max(0, steps.length - 1);
+    }
+
+    const renderStepDetail = (idx) => {
+      const s = steps[idx];
+      if (!s) return `<div class="empty-tip">请在左侧选择一个规划步骤查看实时详情。</div>`;
+      const stKey = s.status === "done" ? "completed" : s.status || "pending";
+      const actSpec = getStepActionSpec(s);
+      const paramTxt = s.params && Object.keys(s.params).length ? JSON.stringify(s.params) : "";
+      const qaBadge =
+        s.qa_status === "PASS"
+          ? `<span class="tree-tag qa-pass">QA 通过</span>`
+          : s.qa_status === "FAIL"
+          ? `<span class="tree-tag qa-fail">QA 未过</span>`
+          : "";
+      const toolsHtml = (s.tools || []).length
+        ? `<div class="step-tool-chain">${(s.tools || [])
+            .map((t) => {
+              const tst = t.status === "completed" ? "done" : t.status || "running";
+              const ic = tst === "done" ? "✓" : tst === "failed" ? "✕" : "⟳";
+              const dur = t.elapsed_s != null ? ` ${t.elapsed_s}s` : "";
+              return `<span class="tool-chip ${escapeHtml(tst)}" title="${escapeHtml(t.args || "")}">${escapeHtml(t.engine || s.engine)} · ${escapeHtml(t.name)} ${ic}${dur}</span>`;
+            })
+            .join("")}</div>`
+        : "";
+      const codeHtml =
+        s.code || (s.logs && s.logs.length)
+          ? `
+          <details class="step-live-code" open>
+            <summary>${s.code ? `运行代码 (${escapeHtml(s.code_lang || "python")})` : "终端输出日志"}${s.logs && s.logs.length ? ` · ${s.logs.length} 行日志` : ""}</summary>
+            ${s.code ? `<pre>${escapeHtml(s.code)}${stKey === "running" ? `<span class="code-cursor"></span>` : ""}</pre>` : ""}
+            ${s.logs && s.logs.length ? `<div class="step-live-logs">${s.logs.map((ln) => escapeHtml(ln)).join("<br/>")}</div>` : ""}
+          </details>`
+          : `<div class="empty-tip" style="padding:14px;text-align:left;">该步骤暂无附带代码片段或输出日志。</div>`;
+      return `
+      <div class="plan-step-card st-${escapeHtml(stKey)}" data-idx="${idx}">
+        <div class="row-gap" style="justify-content:space-between;">
+          <strong style="font-size:13.5px;">步骤 ${idx + 1} · ${escapeHtml(s.title)}</strong>
+          <div class="row-gap">
+            ${qaBadge}
+            <span class="tree-tag">${escapeHtml(statusLabel[stKey] || stKey)} · ${escapeHtml(s.engine)}${s.elapsed_s ? ` · ${s.elapsed_s}s` : ""}</span>
+          </div>
+        </div>
+        <div class="step-meta-grid">
+          ${s.goal ? `<span class="step-meta-k">阶段目标</span><span>${escapeHtml(s.goal)}</span>` : ""}
+          ${paramTxt ? `<span class="step-meta-k">关键参数</span><span class="mono-dim">${escapeHtml(paramTxt)}</span>` : ""}
+          ${s.output ? `<span class="step-meta-k">真实产物</span><span class="mono-dim">${escapeHtml(s.output)}${s.output_exists ? "" : " (尚未生成)"}</span>` : ""}
+        </div>
+        ${toolsHtml}
+        ${codeHtml}
+        ${s.verification ? `<div class="step-gate"><strong>验收门禁：</strong>${escapeHtml(s.verification)}</div>` : ""}
+        <div class="row-gap" style="margin-top:4px;">
+          ${actSpec ? `<button class="btn-primary-xs act-preview" data-idx="${idx}" data-act="${actSpec.act}">${actSpec.label}</button>` : ""}
+          <button class="btn-outline-xs act-copy" data-idx="${idx}">复制结构化上下文</button>
+          <button class="btn-outline-xs act-intervene" data-idx="${idx}">直发 Agent 干预</button>
+        </div>
+      </div>`;
+    };
+
+    const masterRowsHtml = steps
       .map((s, idx) => {
         const stKey = s.status === "done" ? "completed" : s.status || "pending";
-        const actSpec = getStepActionSpec(s);
-        const paramTxt = s.params && Object.keys(s.params).length ? JSON.stringify(s.params) : "";
-        const qaBadge =
-          s.qa_status === "PASS"
-            ? `<span class="tree-tag qa-pass">QA 通过</span>`
-            : s.qa_status === "FAIL"
-            ? `<span class="tree-tag qa-fail">QA 未过</span>`
-            : "";
+        const selCls = idx === state.selectedPlanStepIdx ? "selected" : "";
+        const tCount = (s.tools || []).length;
         return `
-        <div class="plan-step-card st-${escapeHtml(stKey)}" data-idx="${idx}">
+        <div class="plan-step-row st-${escapeHtml(stKey)} ${selCls}" data-step-idx="${idx}">
           <div class="row-gap" style="justify-content:space-between;">
-            <strong>${idx + 1}. ${escapeHtml(s.title)}</strong>
-            <div class="row-gap">
-              ${qaBadge}
-              <span class="tree-tag">${escapeHtml(statusLabel[stKey] || stKey)} · ${escapeHtml(s.engine)}${s.elapsed_s ? ` · ${s.elapsed_s}s` : ""}</span>
+            <div class="row-gap" style="min-width:0;">
+              <span class="ops-mini-dot"></span>
+              <strong style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${idx + 1}. ${escapeHtml(s.title)}</strong>
             </div>
+            <span class="mono-dim" style="font-size:10.5px;flex-shrink:0;">${escapeHtml(statusLabel[stKey] || stKey)}</span>
           </div>
-          <div class="step-meta-grid">
-            ${s.goal ? `<span class="step-meta-k">阶段目标</span><span>${escapeHtml(s.goal)}</span>` : ""}
-            ${paramTxt ? `<span class="step-meta-k">关键参数</span><span class="mono-dim">${escapeHtml(paramTxt)}</span>` : ""}
-            ${s.output ? `<span class="step-meta-k">真实产物</span><span class="mono-dim">${escapeHtml(s.output)}${s.output_exists ? "" : " (尚未生成)"}</span>` : ""}
-          </div>
-          ${s.verification ? `<div class="step-gate"><strong>验收门禁：</strong>${escapeHtml(s.verification)}</div>` : ""}
-          <div class="row-gap" style="margin-top:2px;">
-            ${actSpec ? `<button class="btn-primary-xs act-preview" data-idx="${idx}" data-act="${actSpec.act}">${actSpec.label}</button>` : ""}
-            <button class="btn-outline-xs act-copy" data-idx="${idx}">复制结构化上下文</button>
-            <button class="btn-outline-xs act-intervene" data-idx="${idx}">直发 Agent 干预</button>
+          <div class="row-gap" style="justify-content:space-between;font-size:10.5px;">
+            <span class="mono-dim">${escapeHtml(s.engine)}${tCount ? ` · ${tCount} 工具` : ""}</span>
+            <span class="mono-dim">${s.elapsed_s ? `${s.elapsed_s}s` : ""}</span>
           </div>
         </div>`;
       })
       .join("");
 
-    box.innerHTML = briefHtml + stepsHtml;
+    box.classList.add("plan-split-host");
+    box.innerHTML = `
+      <div class="plan-split">
+        <div class="plan-master-col">
+          ${briefHtml}
+          ${masterRowsHtml}
+        </div>
+        <div id="planDetailCol" class="plan-detail-col">
+          ${renderStepDetail(state.selectedPlanStepIdx)}
+        </div>
+      </div>`;
+
+    box.querySelectorAll(".plan-step-row").forEach((row) => {
+      row.addEventListener("click", () => {
+        state.selectedPlanStepIdx = Number(row.getAttribute("data-step-idx"));
+        refreshPipelineView();
+      });
+    });
 
     box.querySelectorAll(".act-preview").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -1790,16 +2197,14 @@ function refreshTableLayerOptions() {
 }
 
 function toggleTableDrawer(forceOpen = null) {
-  const drawer = $("tableDrawer");
-  if (!drawer) return;
-  const nextOpen = forceOpen === null ? drawer.hidden : Boolean(forceOpen);
-  drawer.hidden = !nextOpen;
-  $("btnToggleTableDrawer").textContent = nextOpen ? "属性表 ▼" : "属性表 ▲";
-  if (state.map) setTimeout(() => state.map.resize(), 50);
-  if (nextOpen && !state.tableData.path) {
-    refreshTableLayerOptions();
-    const first = $("tableLayerSelect").value;
-    if (first) openTable(first);
+  if (typeof forceOpen === "boolean") {
+    setBottomDockState(forceOpen, "table");
+    return;
+  }
+  if (state.bottomDockOpen && state.bottomDockTab === "table") {
+    setBottomDockState(false);
+  } else {
+    setBottomDockState(true, "table");
   }
 }
 
@@ -2116,21 +2521,73 @@ function showPubGalleryAt(idx) {
   renderPubGallery();
 }
 
+function resetPubStageEmpty() {
+  state.activePubIdx = -1;
+  const img = $("pubMapImg");
+  if (img) {
+    img.hidden = true;
+    img.removeAttribute("src");
+  }
+  if ($("pubEmpty")) $("pubEmpty").hidden = false;
+  if ($("pubBarTitle")) $("pubBarTitle").textContent = "点击图幅全屏放大";
+  ["btnZoomPub", "btnOpenPubPng", "btnOpenPubPdf", "btnOpenPubDirTop"].forEach((id) => {
+    if ($(id)) $(id).hidden = true;
+  });
+}
+
 function pushPubGalleryItem(item) {
-  state.pubGallery.push(item);
-  if (state.pubGallery.length > 12) state.pubGallery.shift();
-  showPubGalleryAt(state.pubGallery.length - 1);
+  const keyTitle = String(item?.title || "").trim();
+  const keyMode = String(item?.layoutMode || "1x1").trim();
+  const existIdx = keyTitle
+    ? state.pubGallery.findIndex(
+        (x) => String(x?.title || "").trim() === keyTitle && String(x?.layoutMode || "1x1").trim() === keyMode
+      )
+    : -1;
+  if (existIdx >= 0) {
+    state.pubGallery[existIdx] = { ...state.pubGallery[existIdx], ...item };
+    showPubGalleryAt(existIdx);
+  } else {
+    state.pubGallery.push(item);
+    if (state.pubGallery.length > 12) state.pubGallery.shift();
+    showPubGalleryAt(state.pubGallery.length - 1);
+  }
+  scheduleSaveSession();
+}
+
+function removePubGalleryAt(idx) {
+  if (idx < 0 || idx >= state.pubGallery.length) return;
+  state.pubGallery.splice(idx, 1);
+  if (!state.pubGallery.length) {
+    resetPubStageEmpty();
+    renderPubGallery();
+  } else {
+    const nextIdx = Math.min(idx, state.pubGallery.length - 1);
+    showPubGalleryAt(nextIdx);
+  }
+  scheduleSaveSession();
+}
+
+function clearPubGallery() {
+  state.pubGallery = [];
+  resetPubStageEmpty();
+  renderPubGallery();
   scheduleSaveSession();
 }
 
 function renderPubGallery() {
+  const wrap = $("pubGalleryWrap");
   const box = $("pubGallery");
+  const cnt = $("pubGalleryCount");
   if (!box) return;
   if (!state.pubGallery.length) {
+    if (wrap) wrap.hidden = true;
     box.hidden = true;
+    box.innerHTML = "";
     return;
   }
+  if (wrap) wrap.hidden = false;
   box.hidden = false;
+  if (cnt) cnt.textContent = `出图记录 · ${state.pubGallery.length}`;
   box.innerHTML = state.pubGallery
     .map(
       (it, idx) => `
@@ -2140,11 +2597,18 @@ function renderPubGallery() {
           <span>图${idx + 1} · ${escapeHtml(it.layoutMode || "1x1")}</span>
           <span class="mono-dim">${escapeHtml(it.title)}</span>
         </div>
+        <button class="pub-thumb-close" type="button" data-close-idx="${idx}" title="移除此图记录">×</button>
       </div>`
     )
     .join("");
   box.querySelectorAll(".pub-thumb").forEach((el) => {
     el.addEventListener("click", () => showPubGalleryAt(Number(el.getAttribute("data-idx"))));
+  });
+  box.querySelectorAll(".pub-thumb-close").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      removePubGalleryAt(Number(btn.getAttribute("data-close-idx")));
+    });
   });
 }
 
@@ -2590,8 +3054,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  $("btnToggleTableDrawer").addEventListener("click", () => toggleTableDrawer());
-  $("btnCloseTableDrawer").addEventListener("click", () => toggleTableDrawer(false));
+  $("btnToggleTableDrawer")?.addEventListener("click", () => toggleTableDrawer());
   $("tableLayerSelect").addEventListener("change", (e) => {
     if (e.target.value) openTable(e.target.value);
   });
@@ -2895,6 +3358,43 @@ document.addEventListener("DOMContentLoaded", () => {
       loadConfigUI();
     } catch (err) {
       $("cfgStatus").textContent = `✕ 导入失败: ${err.message}`;
+    }
+  });
+
+  $("btnTogglePubGallery")?.addEventListener("click", () => {
+    const wrap = $("pubGalleryWrap");
+    if (!wrap) return;
+    const collapsed = wrap.classList.toggle("collapsed");
+    const btn = $("btnTogglePubGallery");
+    if (btn) btn.textContent = collapsed ? "展开 ▴" : "收起 ▾";
+  });
+  $("btnClearPubGallery")?.addEventListener("click", () => {
+    clearPubGallery();
+  });
+
+  $("btnToggleOpsDrawer")?.addEventListener("click", () => toggleOpsDrawer());
+  $("agentReadout")?.addEventListener("click", () => toggleOpsDrawer());
+  $("btnCloseBottomDock")?.addEventListener("click", () => setBottomDockState(false));
+  $("dockTabOps")?.addEventListener("click", () => setBottomDockState(true, "ops"));
+  $("dockTabTable")?.addEventListener("click", () => setBottomDockState(true, "table"));
+  $("btnOpsOpenPlan")?.addEventListener("click", () => {
+    setBottomDockState(false);
+    switchTopTab("pipeline");
+  });
+  $("btnClearOpsTrace")?.addEventListener("click", async () => {
+    try {
+      await api("/api/control/ops/clear", { method: "POST" });
+    } catch (_) {}
+    state.opsTrace = [];
+    updateGlobalPlanAnchor();
+    renderOpsDrawer();
+  });
+  initBottomDockResizer();
+  initColumnResizers();
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "j") {
+      e.preventDefault();
+      setBottomDockState(!state.bottomDockOpen, state.bottomDockTab);
     }
   });
 

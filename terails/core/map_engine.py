@@ -114,6 +114,9 @@ class MapLayerSpec:
     alpha: float = 0.85
     visible: bool = True
     label_field: str = ""
+    value_field: str = ""
+    discrete_labels: list[str] = field(default_factory=list)
+    discrete_colors: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -436,12 +439,18 @@ def _read_raster_for_map(tif_path: Path, bins: dict[str, Any]) -> tuple[Any, lis
         return None
 
 
-def _build_lonlat_transformer(layer_paths: list[str]) -> Any:
-    """从首个有效图层的 .prj 或栅格 CRS 构建到 WGS84 经纬度的坐标转换器（毫秒级精准反算）。"""
+def _build_lonlat_transformer(layer_paths: list[str], bins: dict[str, Any] | None = None) -> Any:
+    """从首个有效图层的 .prj 或栅格 CRS（rasterio 优先，gdalinfo 兜底）构建到 WGS84 经纬度的坐标转换器。"""
     try:
         from pyproj import CRS, Transformer
     except Exception:
         return None
+    gdalinfo_bin = (bins or {}).get("gdalinfo")
+    if not gdalinfo_bin:
+        try:
+            gdalinfo_bin = detect_binaries().get("gdalinfo")
+        except Exception:
+            gdalinfo_bin = None
     for raw in layer_paths:
         src_path, _ = split_layer_spec(raw)
         if not src_path.exists():
@@ -465,7 +474,20 @@ def _build_lonlat_transformer(layer_paths: list[str]) -> Any:
                     if ds.crs and ds.crs.is_geographic:
                         return "GEOGRAPHIC"
             except Exception:
-                continue
+                pass
+            if gdalinfo_bin:
+                try:
+                    info_res = run_silent([gdalinfo_bin, "-json", str(src_path)], timeout=12)
+                    if info_res.returncode == 0:
+                        info = json.loads(info_res.stdout)
+                        wkt = (info.get("coordinateSystem") or {}).get("wkt") or ""
+                        if wkt.strip():
+                            crs = CRS.from_wkt(wkt)
+                            if not crs.is_geographic:
+                                return Transformer.from_crs(crs, CRS.from_epsg(4326), always_xy=True)
+                            return "GEOGRAPHIC"
+                except Exception:
+                    continue
     return None
 
 
@@ -538,6 +560,102 @@ def _draw_north_arrow(
         ax.add_patch(MplPoly([top, left, bot], closed=True, facecolor=ink, edgecolor=ink, lw=0.7, transform=tr, zorder=24))
         ax.add_patch(MplPoly([top, right, bot], closed=True, facecolor="#FFFFFF", edgecolor=ink, lw=0.7, transform=tr, zorder=24))
         ax.text(cx, cy + s * 1.55, "N", transform=tr, ha="center", va="center", fontsize=label_pt + 1.0, fontweight="bold", color=ink, zorder=25)
+
+
+def _draw_north_arrow_outside_header(ax: Any, style: str, label_pt: float, ink: str) -> None:
+    """在子图图框上方右端（与 (a) 标题同行）绘制紧凑指北针，100% 避免压盖满幅栅格数据。"""
+    from matplotlib.patches import Polygon as MplPoly
+
+    tr = ax.transAxes
+    cx, cy = 0.965, 1.045
+    s = 0.028
+    if style == "minimal_arrow":
+        ax.annotate(
+            "",
+            xy=(cx, cy + s * 1.35),
+            xytext=(cx, cy - s * 0.7),
+            xycoords="axes fraction",
+            arrowprops=dict(arrowstyle="-|>", color=ink, lw=0.95, mutation_scale=8.5),
+            annotation_clip=False,
+            zorder=24,
+        )
+        ax.text(cx - 0.028, cy + s * 0.3, "N", transform=tr, ha="right", va="center", fontsize=max(5.5, label_pt - 0.3), fontweight="bold", color=ink, clip_on=False, zorder=25)
+    else:
+        top = (cx, cy + s * 1.35)
+        bot = (cx, cy - s * 0.35)
+        left = (cx - s * 0.55, cy - s * 0.85)
+        right = (cx + s * 0.55, cy - s * 0.85)
+        ax.add_patch(MplPoly([top, left, bot], closed=True, facecolor=ink, edgecolor=ink, lw=0.6, transform=tr, clip_on=False, zorder=24))
+        ax.add_patch(MplPoly([top, right, bot], closed=True, facecolor="#FFFFFF", edgecolor=ink, lw=0.6, transform=tr, clip_on=False, zorder=24))
+        ax.text(cx - 0.026, cy + s * 0.25, "N", transform=tr, ha="right", va="center", fontsize=max(5.5, label_pt - 0.3), fontweight="bold", color=ink, clip_on=False, zorder=25)
+
+
+def _resolve_discrete_raster(
+    valid_vals: np.ndarray,
+    lyr: MapLayerSpec,
+    raw_name: str,
+    file_name: str,
+) -> tuple[bool, Any, Any, list[tuple[str, str]]]:
+    """统一判断并构造离散分类栅格的 (is_discrete, cmap_obj, norm, [(hex, label), ...])。
+    支持：
+    1) 显式传入 discrete_labels / discrete_colors 的任意 N 类专题栅格；
+    2) 经典 1–5 级双评价/环境容量栅格；
+    3) 唯一整数值在 2–12 个之间的分类栅格（自动启用 Okabe-Ito 科研离散色块，不退化为连续数字色条）。
+    """
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+    from .symbology import (
+        DISCRETE_PALETTES,
+        OKABE_ITO_COLORS,
+        get_discrete_legend_entries,
+        get_matplotlib_cmap,
+        is_discrete_five_level,
+    )
+
+    low_n = (raw_name + " " + file_name).lower()
+    finite = valid_vals[np.isfinite(valid_vals)]
+    if finite.size == 0:
+        return False, None, None, []
+
+    is_int_like = bool(np.all(np.abs(finite - np.round(finite)) < 1e-3))
+    uniq_ints = sorted({int(round(x)) for x in np.unique(finite)}) if is_int_like else []
+
+    # 1) 显式自定义离散标签或颜色（支持任意 N 类，如 6 类植被、5 类土地利用）
+    if (lyr.discrete_labels or lyr.discrete_colors) and uniq_ints and len(uniq_ints) <= 16:
+        base_cols = list(lyr.discrete_colors) if lyr.discrete_colors else list(OKABE_ITO_COLORS) + ["#94a3b8", "#14b8a6", "#f43f5e", "#6366f1", "#a3e635", "#fb923c"]
+        colors = [base_cols[i % len(base_cols)] for i in range(len(uniq_ints))]
+        labels = [
+            lyr.discrete_labels[i] if i < len(lyr.discrete_labels) else f"类别 {v}"
+            for i, v in enumerate(uniq_ints)
+        ]
+        bounds = [uniq_ints[0] - 0.5] + [(uniq_ints[i] + uniq_ints[i + 1]) / 2.0 for i in range(len(uniq_ints) - 1)] + [uniq_ints[-1] + 0.5]
+        cm_obj = ListedColormap(colors)
+        cm_obj.set_bad(alpha=0.0)
+        norm = BoundaryNorm(bounds, cm_obj.N)
+        return True, cm_obj, norm, list(zip(colors, labels))
+
+    # 2) 经典 1–5 级双评价 / 环境容量栅格
+    if is_discrete_five_level(finite) or (lyr.cmap.strip() in DISCRETE_PALETTES and uniq_ints and max(uniq_ints) <= 5 and min(uniq_ints) >= 1):
+        def_cm = "water_cap_lv" if ("水" in low_n or "water" in low_n) else "dual_eval_lv"
+        cm_name = lyr.cmap.strip() if lyr.cmap.strip() in DISCRETE_PALETTES else def_cm
+        cm_obj = get_matplotlib_cmap(cm_name).copy()
+        cm_obj.set_bad(alpha=0.0)
+        norm = BoundaryNorm([0.5, 1.5, 2.5, 3.5, 4.5, 5.5], cm_obj.N)
+        present = {v for v in uniq_ints if 1 <= v <= 5}
+        entries = get_discrete_legend_entries(cm_name, present or None)
+        return True, cm_obj, norm, entries
+
+    # 3) 通用 N 类（2–12 类）整型分类栅格，避免画成无意义的连续 1.0–6.0 色条
+    if is_int_like and 2 <= len(uniq_ints) <= 12 and (uniq_ints[-1] - uniq_ints[0] <= 20):
+        palette_ext = list(OKABE_ITO_COLORS) + ["#14b8a6", "#f43f5e", "#6366f1", "#84cc16", "#94a3b8"]
+        colors = [palette_ext[i % len(palette_ext)] for i in range(len(uniq_ints))]
+        labels = [f"类别 {v}" for v in uniq_ints]
+        bounds = [uniq_ints[0] - 0.5] + [(uniq_ints[i] + uniq_ints[i + 1]) / 2.0 for i in range(len(uniq_ints) - 1)] + [uniq_ints[-1] + 0.5]
+        cm_obj = ListedColormap(colors)
+        cm_obj.set_bad(alpha=0.0)
+        norm = BoundaryNorm(bounds, cm_obj.N)
+        return True, cm_obj, norm, list(zip(colors, labels))
+
+    return False, None, None, []
 
 
 def _draw_scalebar(
@@ -819,19 +937,38 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
 
         if len(panel_items) >= 2:
             plt.close(fig)
-            from matplotlib.colors import BoundaryNorm
-            from .symbology import DISCRETE_PALETTES, get_discrete_legend_entries, get_matplotlib_cmap, is_discrete_five_level
+            from .symbology import get_matplotlib_cmap
 
-            fig_w = max(w_in, 8.8 if spec.layout_mode == "1x2" else 9.2)
-            fig_h = max(h_in, 5.2 if spec.layout_mode == "1x2" else 7.8)
+            # 预估首个子图真实数据长宽比，动态反算画布总高以彻底消除标题下方大面积死白
+            data_aspect = 1.25
+            try:
+                _, _, k0, d0 = panel_items[0][0]
+                if k0 == "Raster":
+                    ext0 = d0[1]
+                    data_aspect = max(0.55, min(2.2, (ext0[1] - ext0[0]) / max(ext0[3] - ext0[2], 1e-6)))
+            except Exception:
+                pass
+
+            fig_w = max(w_in, 9.0 if spec.layout_mode == "1x2" else 9.4)
+            col_w = (fig_w * 0.84) / n_cols
+            row_h = max(2.4, min(4.2, col_w / max(data_aspect, 0.65)))
+            header_h = 1.05 if spec.subtitle else 0.72
+            footer_h = 0.82 if spec.show_legend else 0.42
+            fig_h = max(3.9, header_h + row_h * n_rows + footer_h)
+
             mfig, axes = plt.subplots(n_rows, n_cols, figsize=(fig_w, fig_h), dpi=200 if spec.fast_preview else 240, facecolor="#FFFFFF")
             axes_flat = list(np.ravel(axes))
             panel_tags = ["(a)", "(b)", "(c)", "(d)"]
-            transformer_m = _build_lonlat_transformer([l.path for l in visible_layers])
+            transformer_m = _build_lonlat_transformer([l.path for l in visible_layers], bins=bins)
+
+            shared_discrete_entries: list[tuple[str, str]] = []
+            all_panels_same_discrete = True
+            per_panel_handles: list[list[Any]] = []
 
             for p_idx, ax_p in enumerate(axes_flat):
                 if p_idx >= len(panel_items):
                     ax_p.axis("off")
+                    per_panel_handles.append([])
                     continue
                 main_item, shared_list = panel_items[p_idx]
                 _, m_lyr, m_kind, m_data = main_item
@@ -845,25 +982,30 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                     arr_m, ext_m, vmin, vmax = m_data
                     low_n = (p_name + " " + p_obj.name).lower()
                     valid_v = arr_m.compressed()
-                    is_disc = is_discrete_five_level(valid_v) or (m_lyr.cmap.strip() in DISCRETE_PALETTES)
-                    def_cm = ("water_cap_lv" if ("水" in low_n or "water" in low_n) else "dual_eval_lv") if is_disc else (
-                        "terrain" if ("dem" in low_n or "高程" in low_n) else "viridis"
-                    )
-                    cm_name = m_lyr.cmap.strip() or def_cm
-                    if is_disc and cm_name not in DISCRETE_PALETTES:
-                        cm_name = def_cm
-                    cm_obj = get_matplotlib_cmap(cm_name).copy()
-                    cm_obj.set_bad(alpha=0.0)
-                    if is_disc:
-                        norm = BoundaryNorm([0.5, 1.5, 2.5, 3.5, 4.5, 5.5], cm_obj.N)
+                    is_disc, cm_obj, norm, disc_entries = _resolve_discrete_raster(valid_v, m_lyr, p_name, p_obj.name)
+                    if is_disc and cm_obj is not None:
                         ax_p.imshow(arr_m, extent=ext_m, cmap=cm_obj, norm=norm, alpha=min(max(m_lyr.alpha, 0.1), 1.0), origin="upper", interpolation="nearest", zorder=1)
-                        present = {int(round(x)) for x in np.unique(valid_v) if 1 <= int(round(x)) <= 5}
-                        for col_hex, lvl_lbl in get_discrete_legend_entries(cm_name, present or None):
+                        for col_hex, lvl_lbl in disc_entries:
                             p_handles.append(Patch(facecolor=col_hex, edgecolor="#334155", linewidth=0.45, label=lvl_lbl))
+                        if not shared_discrete_entries:
+                            shared_discrete_entries = list(disc_entries)
+                        elif [lbl for _, lbl in disc_entries] != [lbl for _, lbl in shared_discrete_entries]:
+                            # 合并同源色板中各自出现的类别
+                            seen_lbls = {lbl for _, lbl in shared_discrete_entries}
+                            for col_hex, lvl_lbl in disc_entries:
+                                if lvl_lbl not in seen_lbls:
+                                    shared_discrete_entries.append((col_hex, lvl_lbl))
+                                    seen_lbls.add(lvl_lbl)
                     else:
-                        im = ax_p.imshow(arr_m, extent=ext_m, cmap=cm_obj, vmin=vmin, vmax=vmax, alpha=min(max(m_lyr.alpha, 0.1), 1.0), origin="upper", interpolation="nearest", zorder=1)
+                        all_panels_same_discrete = False
+                        def_cm = "terrain" if ("dem" in low_n or "高程" in low_n) else "viridis"
+                        cm_obj_c = get_matplotlib_cmap(m_lyr.cmap.strip() or def_cm).copy()
+                        cm_obj_c.set_bad(alpha=0.0)
+                        im = ax_p.imshow(arr_m, extent=ext_m, cmap=cm_obj_c, vmin=vmin, vmax=vmax, alpha=min(max(m_lyr.alpha, 0.1), 1.0), origin="upper", interpolation="nearest", zorder=1)
                         mfig.colorbar(im, ax=ax_p, fraction=0.036, pad=0.03)
-                elif m_kind == "Polygon":
+                else:
+                    all_panels_same_discrete = False
+                if m_kind == "Polygon":
                     ps = []
                     for feat in m_data:
                         g = feat.get("geometry")
@@ -918,9 +1060,10 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                 px0, px1 = ax_p.get_xlim()
                 py0, py1 = ax_p.get_ylim()
                 psx, psy = max(px1 - px0, 1e-6), max(py1 - py0, 1e-6)
-                # 子图同样预留图例与比例尺呼吸留白，防压盖
-                ax_p.set_xlim(px0 - psx * 0.08, px1 + psx * (0.20 if (spec.show_legend and p_handles) else 0.08))
-                ax_p.set_ylim(py0 - psy * 0.14, py1 + psy * 0.10)
+                # 末图底部预留充足纯白安全槽给比例尺，彻底杜绝压盖满幅矩形栅格左下角
+                pad_b_p = 0.22 if (spec.show_scalebar and p_idx == len(panel_items) - 1) else 0.08
+                ax_p.set_xlim(px0 - psx * 0.06, px1 + psx * 0.06)
+                ax_p.set_ylim(py0 - psy * pad_b_p, py1 + psy * 0.07)
                 ax_p.set_aspect("equal", adjustable="box")
 
                 is_deg_p = abs(px1 - px0) < 10.0 and abs(py1 - py0) < 10.0
@@ -934,42 +1077,73 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                     pad=7 if theme.get("double_frame") else 5,
                 )
                 if spec.show_north_arrow and p_idx == 0:
-                    _draw_north_arrow(ax_p, spec.north_style, "tr", max(5.6, preset["label_pt"] - 0.6), theme["ink"])
+                    # 指北针置于 (a) 图框上方右端安全位，100% 不压盖子图内部数据
+                    _draw_north_arrow_outside_header(ax_p, spec.north_style, preset["label_pt"], theme["ink"])
                 if spec.show_scalebar and not is_deg_p and p_idx == len(panel_items) - 1:
                     cx0, cx1 = ax_p.get_xlim()
                     cy0, cy1 = ax_p.get_ylim()
                     _draw_scalebar(ax_p, cx0, cx1, cy0, cy1, spec.scale_style, "bl", max(5.4, preset["label_pt"] - 0.6), theme["legend_bg"], theme["ink"])
-                if spec.show_legend and p_handles:
-                    leg_p = ax_p.legend(
-                        handles=p_handles,
-                        loc="lower right",
-                        frameon=True,
-                        facecolor=theme["legend_bg"],
-                        edgecolor=theme["legend_edge"],
-                        framealpha=0.92,
-                        fontsize=max(5.4, preset["label_pt"] - 1.0),
-                        handlelength=1.1,
-                        labelspacing=0.36,
-                    )
-                    leg_p.get_frame().set_linewidth(0.55)
+                per_panel_handles.append(p_handles)
 
+            # 同源离散专题栅格：合并为 1 条底部居中横向共享图例（彻底消除重复色条与内部遮挡）
+            use_shared_bottom_legend = bool(spec.show_legend and all_panels_same_discrete and shared_discrete_entries)
+            if use_shared_bottom_legend:
+                shared_handles = [
+                    Patch(facecolor=col_hex, edgecolor="#334155", linewidth=0.45, label=lvl_lbl)
+                    for col_hex, lvl_lbl in shared_discrete_entries
+                ]
+                leg_shared = mfig.legend(
+                    handles=shared_handles,
+                    loc="lower center",
+                    bbox_to_anchor=(0.5, 0.045 if (spec.author_info and spec.author_info.strip()) else 0.018),
+                    ncol=min(len(shared_handles), 6),
+                    frameon=True,
+                    facecolor=theme["legend_bg"],
+                    edgecolor=theme["legend_edge"],
+                    framealpha=0.95,
+                    fontsize=max(6.2, preset["label_pt"] - 0.4),
+                    handlelength=1.25,
+                    columnspacing=1.2,
+                )
+                leg_shared.get_frame().set_linewidth(0.55)
+            elif spec.show_legend:
+                for p_idx, p_handles in enumerate(per_panel_handles):
+                    if p_handles and p_idx < len(axes_flat):
+                        leg_p = axes_flat[p_idx].legend(
+                            handles=p_handles,
+                            loc="upper center",
+                            bbox_to_anchor=(0.5, -0.14),
+                            ncol=min(len(p_handles), 4),
+                            frameon=True,
+                            facecolor=theme["legend_bg"],
+                            edgecolor=theme["legend_edge"],
+                            framealpha=0.92,
+                            fontsize=max(5.4, preset["label_pt"] - 1.0),
+                            handlelength=1.1,
+                            labelspacing=0.36,
+                        )
+                        leg_p.get_frame().set_linewidth(0.55)
+
+            top_margin = max(0.76, 1.0 - (header_h / fig_h))
+            bot_margin = min(0.24, (footer_h / fig_h) + (0.04 if (spec.author_info and spec.author_info.strip()) else 0.0))
+            mfig.subplots_adjust(left=0.08, right=0.97, bottom=bot_margin, top=top_margin, wspace=0.22, hspace=0.28)
+            title_y = min(0.965, top_margin + (0.105 if spec.subtitle else 0.075))
             mfig.suptitle(
                 spec.title,
                 fontsize=preset["title_pt"] + 0.5,
                 fontweight="normal" if theme.get("double_frame") else "bold",
                 color=theme["ink"],
-                y=0.975,
+                y=title_y,
             )
             if spec.subtitle:
-                mfig.text(0.5, 0.928, spec.subtitle, ha="center", fontsize=preset["label_pt"], color=theme["muted"])
+                mfig.text(0.5, title_y - 0.048, spec.subtitle, ha="center", fontsize=preset["label_pt"], color=theme["muted"])
             if spec.author_info and spec.author_info.strip():
                 mfig.text(
-                    0.97, 0.015, spec.author_info.strip(),
+                    0.97, 0.008, spec.author_info.strip(),
                     ha="right", va="bottom",
                     fontsize=max(6.2, preset["label_pt"] - 0.6),
                     color=theme["muted"], linespacing=1.3,
                 )
-            mfig.subplots_adjust(left=0.07, right=0.96, bottom=0.09 if spec.author_info.strip() else 0.07, top=0.86, wspace=0.26, hspace=0.30)
 
             from .recipes import sanitize_output_stem, unique_output_path
 
@@ -1018,42 +1192,35 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         rendered_names.append(raw_name)
 
         if kind == "Raster":
-            from matplotlib.colors import BoundaryNorm
-            from .symbology import DISCRETE_PALETTES, get_discrete_legend_entries, get_matplotlib_cmap, is_discrete_five_level
+            from .symbology import get_matplotlib_cmap
 
             arr_masked, extent, vmin, vmax = data
             low_n = (raw_name + " " + p_obj.name).lower()
             valid_vals = arr_masked.compressed()
-            discrete_five = is_discrete_five_level(valid_vals) or (lyr.cmap.strip() in DISCRETE_PALETTES)
-            if discrete_five:
-                default_cmap = "water_cap_lv" if ("水" in low_n or "water" in low_n) else "dual_eval_lv"
-            else:
-                default_cmap = "terrain" if ("dem" in low_n or "高程" in low_n) else ("YlOrRd" if ("slope" in low_n or "坡度" in low_n) else "viridis")
-            cmap_name = lyr.cmap.strip() or default_cmap
-            if discrete_five and cmap_name not in DISCRETE_PALETTES:
-                cmap_name = default_cmap
-            cmap_obj = get_matplotlib_cmap(cmap_name).copy()
-            cmap_obj.set_bad(alpha=0.0)
+            is_disc, cmap_disc, norm_disc, disc_entries = _resolve_discrete_raster(valid_vals, lyr, raw_name, p_obj.name)
 
-            if discrete_five:
-                norm = BoundaryNorm([0.5, 1.5, 2.5, 3.5, 4.5, 5.5], cmap_obj.N)
+            if is_disc and cmap_disc is not None:
                 ax.imshow(
                     arr_masked,
                     extent=extent,
-                    cmap=cmap_obj,
-                    norm=norm,
+                    cmap=cmap_disc,
+                    norm=norm_disc,
                     alpha=min(max(lyr.alpha, 0.1), 1.0),
                     origin="upper",
                     interpolation="nearest",
                     zorder=z_idx,
                 )
                 if spec.show_legend:
-                    present = {int(round(x)) for x in np.unique(valid_vals) if 1 <= int(round(x)) <= 5}
-                    for col_hex, lvl_lbl in get_discrete_legend_entries(cmap_name, present or None):
+                    for col_hex, lvl_lbl in disc_entries:
+                        lbl_txt = lvl_lbl if lyr.discrete_labels else f"{short_label} · {lvl_lbl}"
                         legend_handles.append(
-                            Patch(facecolor=col_hex, edgecolor="#334155", linewidth=0.45, label=f"{short_label} · {lvl_lbl}")
+                            Patch(facecolor=col_hex, edgecolor="#334155", linewidth=0.45, label=lbl_txt)
                         )
             else:
+                default_cmap = "terrain" if ("dem" in low_n or "高程" in low_n) else ("YlOrRd" if ("slope" in low_n or "坡度" in low_n) else "viridis")
+                cmap_name = lyr.cmap.strip() or default_cmap
+                cmap_obj = get_matplotlib_cmap(cmap_name).copy()
+                cmap_obj.set_bad(alpha=0.0)
                 im = ax.imshow(
                     arr_masked,
                     extent=extent,
@@ -1111,13 +1278,15 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
                 choro_field = None
                 choro_vals = None
                 if len(data) >= 5 and len(patches) == len(data):
-                    cands = ["N_score", "score", "Score", "density", "Density", "value", "VALUE", "index", "GDP", "pop", "指数", "密度", "容量", "得分"]
+                    cands = ([lyr.value_field.strip()] if lyr.value_field.strip() else []) + [
+                        "N_score", "score", "Score", "density", "Density", "value", "VALUE", "index", "GDP", "pop", "指数", "密度", "容量", "得分"
+                    ]
                     p0 = (data[0].get("properties") or {})
                     for cf in cands:
                         if cf in p0:
                             try:
                                 vs = np.array([float((f.get("properties") or {}).get(cf)) for f in data], dtype=float)
-                                if np.all(np.isfinite(vs)) and len(np.unique(np.round(vs, 4))) >= 5:
+                                if np.all(np.isfinite(vs)) and len(np.unique(np.round(vs, 4))) >= 3:
                                     choro_field, choro_vals = cf, vs
                                     break
                             except (TypeError, ValueError):
@@ -1152,7 +1321,10 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             w_field = None
             if len(data) >= 5:
                 p0 = data[0].get("properties") or {}
-                for cf in ("flow", "weight", "grade", "level", "rank", "CLASS", "WIDTH", "流量", "等级", "权重"):
+                line_cands = ([lyr.value_field.strip()] if lyr.value_field.strip() else []) + [
+                    "grid_code", "GRID_CODE", "flow", "weight", "grade", "level", "rank", "CLASS", "WIDTH", "流量", "等级", "权重"
+                ]
+                for cf in line_cands:
                     if cf in p0:
                         try:
                             ws = [float((f.get("properties") or {}).get(cf)) for f in data]
@@ -1336,9 +1508,33 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
             elif nx_v > 0.65:
                 pad_r = max(pad_r, 0.11)
             if ny_v > 0.65:
-                pad_t = max(pad_t, 0.11)
+                pad_t = max(pad_t, 0.13)
             elif ny_v < 0.35:
-                pad_b = max(pad_b, 0.11)
+                pad_b = max(pad_b, 0.13)
+        else:
+            nloc = spec.north_loc or "tr"
+            if nloc in {"tr", "br"}:
+                pad_r = max(pad_r, 0.12)
+            else:
+                pad_l = max(pad_l, 0.12)
+            if nloc in {"tr", "tl"}:
+                pad_t = max(pad_t, 0.15)
+            else:
+                pad_b = max(pad_b, 0.15)
+
+    # 若包含满幅矩形栅格，额外保障底部比例尺与顶部指北针的零压盖安全区
+    has_dense_raster = False
+    for _, _, k_r, d_r in parsed_layers:
+        if k_r == "Raster":
+            arr_chk = d_r[0]
+            if arr_chk.size > 0 and (arr_chk.count() / float(arr_chk.size)) > 0.78:
+                has_dense_raster = True
+                break
+    if has_dense_raster:
+        if spec.show_scalebar:
+            pad_b = max(pad_b, 0.20)
+        if spec.show_north_arrow:
+            pad_t = max(pad_t, 0.18)
 
     ax.set_xlim(xmin - span_x * pad_l, xmax + span_x * pad_r)
     ax.set_ylim(ymin - span_y * pad_b, ymax + span_y * pad_t)
@@ -1346,7 +1542,7 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
 
     # 期刊图框 + 经纬网/投影网格实时密度与模式
     is_deg = abs(xmax - xmin) < 10.0 and abs(ymax - ymin) < 10.0
-    transformer = _build_lonlat_transformer([l.path for l in visible_layers])
+    transformer = _build_lonlat_transformer([l.path for l in visible_layers], bins=bins)
     _apply_journal_frame_and_graticule(ax, spec, preset, theme, transformer, is_deg)
 
     if spec.show_north_arrow:

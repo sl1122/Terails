@@ -543,6 +543,83 @@ def test_declarative_custom_journal_style_hot_reload() -> None:
     assert any(s["id"] == "acta_ecologica" for s in cat["journal_styles"])
 
 
+def test_discrete_raster_resolver_and_pub_gallery_controls() -> None:
+    """验证任意 N 类离散栅格语义解析、LayerPayload 新字段与出版底部画廊关闭/清空控件。"""
+    import numpy as np
+    from terails.core.map_engine import MapLayerSpec, _resolve_discrete_raster
+    from terails.server import LayerPayload
+
+    lp = LayerPayload(
+        path="demo.tif",
+        value_field="ANN_CHG_HA",
+        discrete_labels=["水体", "林草地", "耕地", "建设用地", "未利用地", "背景区"],
+        discrete_colors=["#2563eb", "#16a34a", "#eab308", "#dc2626", "#a8a29e", "#e2e8f0"],
+    )
+    spec = MapLayerSpec(**lp.model_dump())
+    vals = np.array([1, 2, 3, 4, 5, 6], dtype=np.uint8)
+    is_disc, cm_obj, norm, entries = _resolve_discrete_raster(vals, spec, "土地利用", "lulc.tif")
+    assert is_disc is True
+    assert cm_obj is not None and norm is not None
+    assert [lbl for _, lbl in entries] == ["水体", "林草地", "耕地", "建设用地", "未利用地", "背景区"]
+
+    # 无自定义标签的 6 类整型分类栅格同样不退化为连续色条
+    spec_auto = MapLayerSpec(path="auto.tif")
+    is_disc2, _, _, entries2 = _resolve_discrete_raster(vals, spec_auto, "分类", "auto.tif")
+    assert is_disc2 is True and len(entries2) == 6
+
+    # 前端底部画廊控制条与单图关闭按钮存在性
+    html = (Path(__file__).resolve().parents[1] / "terails" / "web" / "index.html").read_text(encoding="utf-8")
+    js = (Path(__file__).resolve().parents[1] / "terails" / "web" / "app.js").read_text(encoding="utf-8")
+    assert "pubGalleryWrap" in html and "btnClearPubGallery" in html and "btnTogglePubGallery" in html
+    assert "removePubGalleryAt" in js and "clearPubGallery" in js and "pub-thumb-close" in js
+
+
+def test_live_pipeline_step_delta_and_ops_trace() -> None:
+    """验证大局规划单步增量更新（含工具链/实时代码/日志）与 AG-UI 风格实况轨迹 API。"""
+    c = TestClient(app)
+    r_plan = c.post(
+        "/api/pipeline/plan",
+        json={
+            "meta": {"title": "实况协同测试规划", "crs": "EPSG:32649"},
+            "steps": [
+                {"id": "s1", "title": "影像几何校正", "engine": "GDAL", "status": "pending"},
+                {"id": "s2", "title": "水文流域提取", "engine": "ArcPy", "status": "pending"},
+            ],
+        },
+    )
+    assert r_plan.status_code == 200 and r_plan.json()["ok"] is True
+
+    r_upd = c.post(
+        "/api/pipeline/step/update",
+        json={
+            "step_id": "s1",
+            "status": "running",
+            "code": "gdal.Warp('jztm02.tif', 'tm02.vrt', dstSRS='EPSG:32649')",
+            "code_lang": "python",
+            "log_line": "[GCP] 31 inliers, RMS=0.0956 px",
+            "tool_event": {"id": "t1", "name": "gdal.Warp", "engine": "GDAL", "status": "running", "args": "EPSG:32649"},
+        },
+    )
+    assert r_upd.status_code == 200
+    st = r_upd.json()["step"]
+    assert st["status"] == "running"
+    assert "gdal.Warp" in st["code"]
+    assert len(st["tools"]) == 1 and st["tools"][0]["name"] == "gdal.Warp"
+    assert any("0.0956" in ln for ln in st["logs"])
+
+    # 验证自动同步进了 ops_trace 且可查询/清空
+    r_ops = c.get("/api/control/ops")
+    assert r_ops.status_code == 200 and len(r_ops.json()["ops"]) >= 1
+    assert c.post("/api/control/ops/clear").status_code == 200
+    assert c.get("/api/control/ops").json()["ops"] == []
+
+    # 验证前端实况抽屉元素与处理器存在
+    html = (Path(__file__).resolve().parents[1] / "terails" / "web" / "index.html").read_text(encoding="utf-8")
+    js = (Path(__file__).resolve().parents[1] / "terails" / "web" / "app.js").read_text(encoding="utf-8")
+    assert "opsDrawer" in html and "opsMiniPlan" in html and "opsTraceList" in html and "btnToggleOpsDrawer" in html
+    assert "pipeline_step_delta" in js and "ops_event" in js and "renderOpsDrawer" in js
+
+
 
 
 
