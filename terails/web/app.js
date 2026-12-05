@@ -1095,6 +1095,95 @@ function collabMsgTime(iso) {
   }
 }
 
+/* ===== P1：多 Agent 在线与执行状态常驻条 ===== */
+
+/** 该 Agent 正在跑的任务（优先显示 task_id）。 */
+function collabRunningTaskOf(agent) {
+  const keys = new Set([agent.agent_id, agent.name].filter(Boolean).map(String));
+  return (
+    (state.collab?.tasks || []).find(
+      (t) => t.status === "running" && keys.has(String(t.claimed_by || ""))
+    ) || null
+  );
+}
+
+/** 该 Agent 持有的写租约（其次显示文件名）。 */
+function collabLeaseOf(agent) {
+  const keys = new Set([agent.agent_id, agent.name].filter(Boolean).map(String));
+  return (state.collab?.leases || []).find((l) => keys.has(String(l.owner || ""))) || null;
+}
+
+/** 执行态文案：task_id → 租约文件名 → 空闲 / 离线。 */
+function agentChipState(agent) {
+  const task = collabRunningTaskOf(agent);
+  if (task) return { text: task.task_id || "执行中", task, lease: null };
+  const lease = collabLeaseOf(agent);
+  if (lease) return { text: collabBaseName(lease.resource), task: null, lease };
+  const presence = collabPresenceClass(agent);
+  return { text: presence === "offline" ? "离线" : presence === "stale" ? "挂起" : "空闲", task: null, lease: null };
+}
+
+function agentChipTitle(agent, info) {
+  const lines = [`${agent.name || agent.agent_id}｜${agent.role || "执行 Agent"}`];
+  if (info.task) lines.push(`任务 ${info.task.task_id}：${info.task.goal || info.task.title || "进行中"}`);
+  else if (info.lease) lines.push(`写租约 ${info.lease.resource}（剩余 ${fmtCollabSeconds(info.lease.remaining_s)}）`);
+  else if (collabPresenceClass(agent) === "offline") lines.push(`离线：${agent.offline_reason || "心跳超时"}`);
+  else lines.push("当前无任务与写租约");
+  if (agent.seconds_since_seen != null) lines.push(`最近心跳 ${collabAgoText(agent.seconds_since_seen)}`);
+  lines.push("点击设为群聊发送目标");
+  return lines.join("\n");
+}
+
+function renderAgentStatusBar() {
+  const bar = $("agentStatusBar");
+  if (!bar) return;
+  const agents = state.collab?.agents || [];
+  const target = $("collabChatTarget")?.value || "all";
+  /* 6s 轮询会反复进来，签名没变就不重建 DOM */
+  const sig = [
+    target,
+    agents
+      .map((a) =>
+        [
+          a.agent_id,
+          collabPresenceClass(a),
+          collabRunningTaskOf(a)?.task_id || "",
+          collabLeaseOf(a)?.resource || "",
+        ].join(":")
+      )
+      .join(","),
+  ].join("|");
+  if (renderAgentStatusBar._sig === sig) return;
+  renderAgentStatusBar._sig = sig;
+
+  if (!agents.length) {
+    bar.innerHTML = `<span class="agent-status-empty">暂无 Agent 在册</span>`;
+    bar.classList.remove("is-scrollable");
+    return;
+  }
+
+  bar.innerHTML = agents
+    .map((a) => {
+      const presence = collabPresenceClass(a);
+      const info = agentChipState(a);
+      const pulse = presence === "online" && Boolean(info.task || info.lease);
+      const cls = [
+        "agent-chip",
+        presence === "offline" ? "is-offline" : "",
+        a.agent_id === target ? "active" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      return `<button class="${cls}" type="button" data-agent="${escapeHtml(a.agent_id || "")}" data-name="${escapeHtml(a.name || a.agent_id || "")}" title="${escapeHtml(agentChipTitle(a, info))}">
+        <span class="presence-dot ${presence}${pulse ? " pulse" : ""}"></span>
+        <span class="agent-chip-name">${escapeHtml(a.name || a.agent_id || "Agent")}</span>
+        <span class="agent-chip-state">· ${escapeHtml(info.text)}</span>
+      </button>`;
+    })
+    .join("");
+  bar.classList.toggle("is-scrollable", bar.scrollWidth > bar.clientWidth + 1);
+}
+
 function renderCollabPane() {
   const c = state.collab || {};
   const stats = c.stats || {};
@@ -1427,6 +1516,7 @@ async function refreshCollabState() {
     renderCollabTasks();
     renderCollabDecisions();
     updateCollabSummary();
+    renderAgentStatusBar();
   } catch (_) {}
 }
 
@@ -2645,6 +2735,8 @@ function renderLayerTree() {
       scheduleSaveSession();
     });
   });
+  /* 只有一处监听：矢量/栅格行点一次只做加入或移出工作图层，表格行才开属性表。
+     历史 bug：这里原本叠了两段 .tree-row 监听，点矢量行会先加入图层再弹属性表。 */
   box.querySelectorAll(".tree-row").forEach((row) => {
     row.addEventListener("click", () => {
       const p = row.getAttribute("data-path");
@@ -2662,14 +2754,6 @@ function renderLayerTree() {
       } else if (kind === "table") {
         openTable(p);
       }
-    });
-  });
-  box.querySelectorAll(".tree-row").forEach((row) => {
-    row.addEventListener("click", (ev) => {
-      if (ev.target.classList.contains("cat-add-btn")) return;
-      const p = row.getAttribute("data-path");
-      const k = row.getAttribute("data-kind");
-      if (k === "vector" || k === "table") openTable(p);
     });
   });
 }
@@ -4043,6 +4127,24 @@ document.addEventListener("DOMContentLoaded", () => {
   $("copilotTabGroupBtn")?.addEventListener("click", () => setCopilotTab("group"));
   $("copilotTabDecisionBtn")?.addEventListener("click", () => setCopilotTab("decision"));
   $("collabSummaryBtn")?.addEventListener("click", toggleCollabDrawer);
+  /* 状态胶囊条：点谁就把群聊发送目标切给谁 */
+  $("agentStatusBar")?.addEventListener("click", (ev) => {
+    const chip = ev.target.closest(".agent-chip");
+    const id = chip?.dataset.agent;
+    if (!id) return;
+    const sel = $("collabChatTarget");
+    if (!sel || ![...sel.options].some((o) => o.value === id)) return;
+    sel.value = id;
+    setCopilotTab("group");
+    renderAgentStatusBar._sig = "";
+    renderAgentStatusBar();
+    $("collabChatInput")?.focus();
+    setStatus(`群聊发送目标：${chip.dataset.name || id}`);
+  });
+  $("collabChatTarget")?.addEventListener("change", () => {
+    renderAgentStatusBar._sig = "";
+    renderAgentStatusBar();
+  });
   $("btnCloseCollabDrawer")?.addEventListener("click", () => setCollabDrawer(false));
   $("btnShowOffline")?.addEventListener("click", () => {
     state.collabShowOffline = !state.collabShowOffline;

@@ -3035,6 +3035,95 @@ table.attr-table th {
 .presence-dot.stale { background: var(--warn); }
 .presence-dot.offline { background: var(--fg-2); }
 
+/* ===== P1：多 Agent 在线与执行状态常驻条（夹在标题栏与三 Tab 之间，30px，横向可滚） ===== */
+.agent-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-1);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+/* 只有在真的溢出时才给右缘淡出，暗示还能横向滚动（否则最后一个胶囊会被硬切一刀） */
+.agent-status-bar.is-scrollable {
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+}
+
+.agent-status-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.agent-status-empty {
+  color: var(--fg-2);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-2);
+  color: var(--fg-1);
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.agent-chip:hover {
+  border-color: var(--border-strong);
+  color: var(--fg-0);
+}
+
+/* 当前群聊发送目标 */
+.agent-chip.active {
+  border-color: color-mix(in srgb, var(--ok) 55%, var(--border));
+  background: color-mix(in srgb, var(--ok) 12%, var(--bg-2));
+  color: var(--fg-0);
+}
+
+.agent-chip.is-offline {
+  opacity: 0.6;
+}
+
+.agent-chip-name {
+  font-weight: 600;
+}
+
+.agent-chip-state {
+  color: var(--fg-2);
+  font-size: 11px;
+}
+
+/* 有 running 任务 / 写租约的在线点做柔和脉冲，离线态不动 */
+.presence-dot.pulse {
+  animation: agent-dot-pulse 1.8s ease-out infinite;
+}
+
+@keyframes agent-dot-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 70%, transparent); }
+  70% { box-shadow: 0 0 0 4px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .presence-dot.pulse {
+    animation: none;
+  }
+}
+
 .tab-count {
   min-width: 16px;
   height: 16px;
