@@ -1264,6 +1264,13 @@ function renderCollabChat() {
             const expanded = state.collabExpanded.has(m.id);
             const foldable = Boolean(primary) && (parts.json.length > 0 || primary.length + secondary.length > COLLAB_FOLD_CHARS);
             const clamped = foldable && !expanded;
+            /* 折叠态把篇幅写在入口上（spec：展开全文（N 字）），展开态只留「收起」 */
+            const foldChars = (primary || "").length + (secondary || "").length;
+            const foldLabel = clamped
+              ? foldChars > 0
+                ? `展开全文（${foldChars} 字）`
+                : "展开全文"
+              : "收起";
             const extra = clamped
               ? ""
               : [
@@ -1287,7 +1294,7 @@ function renderCollabChat() {
           ${primary ? `<div class="collab-msg-text">${escapeHtml(primary)}</div>` : ""}
           ${extra}
         </div>
-        ${foldable ? `<button class="msg-expand" type="button">${expanded ? "收起" : "展开全文"}</button>` : ""}
+        ${foldable ? `<button class="msg-expand" type="button">${foldLabel}</button>` : ""}
       </div>`;
           })
           .join("")
