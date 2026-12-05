@@ -299,11 +299,64 @@ def export_jsonl(parsed: dict[str, Any], path: Path) -> int:
     return len(lines)
 
 
+def split_ledger(text: str) -> dict[str, Any]:
+    """方案 B：把单文件台账按 `### A-xx` 切成「每 Agent 一文件」。
+
+    返回 {
+      "head": 第 1~8 节（契约、方案对比、名册…，保持原文）,
+      "partitions": [{"id","agent","body"}...],
+      "tail": 模板段与变更记录（不属于任何分区）,
+    }
+    不写盘；落盘与否由调用方决定，便于先 dry-run 再切换。
+    """
+    chunks = re.split(r"(?m)^(?=###\s+A-\d{2}\s)", text)
+    head = chunks[0]
+    items = chunks[1:]
+
+    tail = ""
+    if items:
+        m = re.search(r"(?m)^---[ \t]*\n+(?=###\s+模板)", items[-1])
+        if m:
+            tail = items[-1][m.start():]
+            items[-1] = items[-1][: m.start()]
+
+    partitions = []
+    for chunk in items:
+        first = chunk.splitlines()[0] if chunk.strip() else ""
+        m = re.match(r"^#{2,4}\s+(A-\d{2})\s+(.+?)\s*$", first)
+        if not m:
+            continue
+        partitions.append({"id": m.group(1), "agent": m.group(2).strip(), "body": chunk})
+    return {"head": head, "partitions": partitions, "tail": tail}
+
+
+def build_overview(split: dict[str, Any]) -> str:
+    """由分区文件生成总览：头部契约原文 + 分区索引表 + 尾部模板。"""
+    rows = ["| 分区 | Agent | 文件 | 轮次 |", "| :--- | :--- | :--- | :--- |"]
+    for p in split["partitions"]:
+        rounds = len(re.findall(r"(?m)^#{3,5}\s+R\d+", p["body"]))
+        rows.append(f"| {p['id']} | {p['agent']} | [`docs/agents/{p['id']}.md`](agents/{p['id']}.md) | {rounds} |")
+    index = (
+        "> 本文件由 `tools/ledger_sync.py --split` 生成，**请勿手改**；"
+        "各分区的正文在 `docs/agents/A-0x.md`，各自独立提交，不再共用一个文件。\n\n"
+        "## 分区索引\n\n" + "\n".join(rows) + "\n"
+    )
+    head = split["head"].rstrip()
+    head = re.sub(
+        r"(?m)^> 形态：.*$",
+        "> 形态：每 Agent 一文件（`docs/agents/A-0x.md`），本总览由脚本生成",
+        head,
+    )
+    return f"{head}\n\n{index}\n{split['tail']}".rstrip() + "\n"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="台账导出与校验")
     ap.add_argument("--check", action="store_true", help="只校验，不写 JSONL")
     ap.add_argument("--json", action="store_true", help="以 JSON 输出校验结果")
     ap.add_argument("--root", default="", help="仓库根目录，默认按脚本位置推断")
+    ap.add_argument("--split", action="store_true", help="方案 B：切分为 docs/agents/A-0x.md（默认只预演）")
+    ap.add_argument("--write", action="store_true", help="与 --split 连用才真正落盘")
     args = ap.parse_args(argv)
 
     # 任何模式下一旦出现 error 即非零退出，便于接入 CI 与 pre-commit
@@ -314,7 +367,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[ERR] 找不到台账：{ledger_path}", file=sys.stderr)
         return 2
 
-    parsed = parse_ledger(ledger_path.read_text(encoding="utf-8"))
+    text = ledger_path.read_text(encoding="utf-8")
+
+    if args.split:
+        split = split_ledger(text)
+        targets = root / "docs" / "agents"
+        print(f"分区：{len(split['partitions'])}")
+        for p in split["partitions"]:
+            body = p["body"]
+            rounds = len(re.findall(r"(?m)^#{3,5}\s+R\d+", body))
+            print(f"  {p['id']} <- {p['agent']}  {len(body.splitlines())} 行 / {rounds} 轮  -> docs/agents/{p['id']}.md")
+        print(f"head {len(split['head'].splitlines())} 行 / tail {len(split['tail'].splitlines())} 行")
+        if not args.write:
+            print("（预演，未落盘；确认后加 --write）")
+            return 0
+        targets.mkdir(parents=True, exist_ok=True)
+        for p in split["partitions"]:
+            (targets / f"{p['id']}.md").write_text(p["body"].rstrip() + "\n", encoding="utf-8", newline="\n")
+        overview = build_overview(split)
+        (root / LEDGER_REL).write_text(overview, encoding="utf-8", newline="\n")
+        print(f"已写入 docs/agents/（{len(split['partitions'])} 个分区）与总览 {LEDGER_REL}")
+        return 0
+
+    parsed = parse_ledger(text)
     trailers = read_trailers(root)
     result = validate(parsed, trailers)
 

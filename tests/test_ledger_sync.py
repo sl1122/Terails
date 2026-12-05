@@ -133,3 +133,67 @@ def test_real_ledger_is_parseable():
     parsed = ls.parse_ledger(ledger.read_text(encoding="utf-8"))
     assert parsed["partitions"], "台账未解析出任何 A-xx 分区"
     assert any(p["rounds"] for p in parsed["partitions"]), "台账未解析出任何 R 轮次"
+
+
+def test_split_ledger_covers_every_partition_and_round():
+    """方案 B 切分：每个分区各自成篇，轮次总数不得丢失。"""
+    ledger = ROOT / ls.LEDGER_REL
+    if not ledger.exists():
+        return
+    text = ledger.read_text(encoding="utf-8")
+    split = ls.split_ledger(text)
+
+    parsed = ls.parse_ledger(text)
+    expect = {p["partition"]: len(p["rounds"]) for p in parsed["partitions"]}
+    got = {}
+    for p in split["partitions"]:
+        own = ls.parse_ledger(p["body"])
+        assert own["partitions"], f"{p['id']} 切开后无法独立解析"
+        assert own["partitions"][0]["partition"] == p["id"], f"{p['id']} 分区名与标题不符"
+        got[p["id"]] = len(own["partitions"][0]["rounds"])
+    assert got == expect, f"切分前后轮次不一致：{got} vs {expect}"
+
+
+def test_build_overview_indexes_all_partitions():
+    """总览必须带索引表且链接到分区文件，避免生成后各分区找不到入口。"""
+    ledger = ROOT / ls.LEDGER_REL
+    if not ledger.exists():
+        return
+    split = ls.split_ledger(ledger.read_text(encoding="utf-8"))
+    overview = ls.build_overview(split)
+    assert "## 分区索引" in overview
+    for p in split["partitions"]:
+        assert f"agents/{p['id']}.md" in overview, f"{p['id']} 未出现在索引表"
+    assert "请勿手改" in overview
+
+
+def test_split_ledger_covers_every_partition_and_round():
+    """方案 B 切分：每个分区各自成篇，轮次总数不得丢失。"""
+    ledger = ROOT / ls.LEDGER_REL
+    if not ledger.exists():
+        return
+    text = ledger.read_text(encoding="utf-8")
+    split = ls.split_ledger(text)
+
+    parsed = ls.parse_ledger(text)
+    expect = {p["partition"]: len(p["rounds"]) for p in parsed["partitions"]}
+    got = {}
+    for p in split["partitions"]:
+        own = ls.parse_ledger(p["body"])
+        assert own["partitions"], f"{p['id']} 切开后无法独立解析"
+        assert own["partitions"][0]["partition"] == p["id"], f"{p['id']} 分区名与标题不符"
+        got[p["id"]] = len(own["partitions"][0]["rounds"])
+    assert got == expect, f"切分前后轮次不一致：{got} vs {expect}"
+
+
+def test_build_overview_indexes_all_partitions():
+    """总览必须带索引表且链接到分区文件，避免生成后各分区找不到入口。"""
+    ledger = ROOT / ls.LEDGER_REL
+    if not ledger.exists():
+        return
+    split = ls.split_ledger(ledger.read_text(encoding="utf-8"))
+    overview = ls.build_overview(split)
+    assert "## 分区索引" in overview
+    for p in split["partitions"]:
+        assert f"agents/{p['id']}.md" in overview, f"{p['id']} 未出现在索引表"
+    assert "请勿手改" in overview
