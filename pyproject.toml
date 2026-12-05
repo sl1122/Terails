@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "terails-gis"
-version = "1.0.0"
+dynamic = ["version"]
 description = "Desktop GIS studio for spatial analysis, scientific cartography, and AI-assisted workflows."
 authors = [{ name = "佘磊", email = "she1122lei@gmail.com" }]
 license = { text = "Proprietary - All Rights Reserved (see LICENSE)" }
@@ -33,6 +33,9 @@ terails = "terails.desktop:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["terails*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "terails.__version__" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

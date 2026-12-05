@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel, Field
 
+from . import __version__ as APP_VERSION
 from .config import (
     STATE_DIR,
     import_providers_from_env,
@@ -69,7 +70,7 @@ if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
 else:
     WEB_DIR = Path(__file__).resolve().parent / "web"
 
-app = FastAPI(title="Terails", version="2.0.0")
+app = FastAPI(title="Terails", version=APP_VERSION)
 
 
 class ScanRequest(BaseModel):
@@ -287,7 +288,7 @@ async def api_health() -> dict[str, Any]:
     # 构建戳：标明这只 exe 由哪个 commit 打出来（tools/stamp_build.py 写入，缺失则为 dev）
     from .build_info import health_fields
 
-    return {"ok": True, "app": "Terails", "version": "2.0.0", **health_fields()}
+    return {"ok": True, "app": "Terails", "version": APP_VERSION, **health_fields()}
 
 
 @app.get("/api/toolchain")
@@ -478,7 +479,7 @@ async def api_capabilities() -> dict[str, Any]:
     return {
         "ok": True,
         "app": "Terails",
-        "version": "2.0.0",
+        "version": APP_VERSION,
         "cartography": get_map_catalog(),
         "engines": tc.get("engines", {}),
         "ui_actions": [
