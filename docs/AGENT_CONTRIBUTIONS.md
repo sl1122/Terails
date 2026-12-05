@@ -469,6 +469,32 @@ Ledger: A-02/R2
 
 **证据**：截图（20:30 界面：在线 2 / 租约 3 / 任务 0 / 产物 0 / tokens 1820，WorkBuddy 标心跳超时而实际持 3 条租约）；`/api/health` 返回 `commit=7f04b70 dirty=true`；提交 `6da508e`（2 files, 180 insertions）
 
+#### R9 2026-12-05 项目归属声明与专有许可
+
+**本轮改动**：给公开仓库补齐权属文件。用户选定署名口径「佘磊（sl1122）」、许可「保留所有权利」、公开邮箱。新增 `LICENSE`、`NOTICE`、`AUTHORS`，`README.md` 与 `pyproject.toml` 同步补字段。
+
+**修改位置**
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `LICENSE` | 专有许可：权利归属、四条禁止、三种无需许可情形（浏览/fork 学习、引用注明出处、授权合作者）、免责、争议管辖 |
+| `NOTICE` | 第三方组件许可表（运行时/前端/打包）、QGIS GPL 子进程边界、ArcGIS 不分发、Esri 与高德底图条款、attribution 不得裁切 |
+| `AUTHORS` | 著作权人与角色；AI 工具不作为作者、trailer 仅作追溯；协作工具与模型清单 |
+| `README.md` | 末尾「归属与许可」段，链到三份文件 |
+| `pyproject.toml` | 补 `authors`（含邮箱）与 `license`（Proprietary） |
+
+**影响面与回归**：纯声明文件与元数据，未改代码逻辑；`tomllib` 解析通过，`authors` 与 `license` 字段读取正常；不影响构建（`*.spec` 与打包流程未变）。
+
+**后续安排**：① 新增依赖或更换底图来源时必须同步改 `NOTICE`；② 若日后申请软件著作权，登记材料与本声明的署名口径需一致（真名 + 身份证，身份证不进仓库）；③ 若决定开源，只需替换 `LICENSE` 并同步 `pyproject` 的 `license` 字段，其他文件不动。
+
+**未完成与风险**
+
+1. **`LICENSE` 非标准模板**：为"保留所有权利"自拟文本，未经律师审阅；若涉及对外授权或商业合作，建议按届时需求换成正式协议。
+2. **底图条款仍是最大合规敞口**：Esri 学术底图与高德瓦片仅限本地预览，瓦片缓存不得再分发；`NOTICE` 已写明，但界面上 attribution 被裁切的问题尚未修（见 R8 第 G 条）。
+3. **`pyproject.toml` 的 `license` 用表形式**：setuptools 新版本倾向 SPDX 字符串，未来升级可能给弃用警告，不影响当前构建。
+
+**证据**：`py -3.12 -c "import tomllib..."` → `authors=[{'name': '佘磊', 'email': 'she1122lei@gmail.com'}]`、`license={'text': 'Proprietary - All Rights Reserved (see LICENSE)'}`；提交 `2600063`（5 files, 145 insertions）
+
 ---
 
 ### A-04 WorkBuddy（桌面 AI 工作台 Agent）
