@@ -2291,3 +2291,194 @@ table.attr-table th {
   from { opacity: 0.62; transform: scale(0.995); }
   to { opacity: 1; transform: scale(1); }
 }
+
+/* ===== 多 Agent 编队：成员、租约、黑板、群聊与成本 ===== */
+.collab-stat-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.collab-pill {
+  border: 1px solid var(--border);
+  background: var(--bg-2);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  color: var(--fg-1);
+}
+
+.collab-pill strong {
+  color: var(--fg-0);
+  font-variant-numeric: tabular-nums;
+}
+
+.collab-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.collab-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-1);
+}
+
+.collab-row-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.collab-row-title {
+  font-size: 12.5px;
+  color: var(--fg-0);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.collab-row-sub {
+  font-size: 11px;
+  color: var(--fg-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.collab-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fg-2);
+  flex-shrink: 0;
+}
+
+.collab-dot.ok {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 18%, transparent);
+}
+
+.collab-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  color: var(--fg-1);
+  white-space: nowrap;
+}
+
+.collab-status {
+  font-size: 11px;
+  color: var(--fg-2);
+  flex-shrink: 0;
+}
+
+.collab-esc-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.collab-esc-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+#collabSummary.ok {
+  color: var(--ok);
+}
+
+.collab-chat-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.collab-msg {
+  max-width: 78%;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-2);
+  align-self: flex-start;
+}
+
+.collab-msg.me {
+  align-self: flex-end;
+  background: color-mix(in srgb, var(--ok) 12%, var(--bg-2));
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--border));
+}
+
+.collab-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-2);
+  margin-bottom: 3px;
+}
+
+.collab-msg-body {
+  font-size: 12.5px;
+  color: var(--fg-0);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.collab-chat-compose {
+  display: flex;
+  gap: 8px;
+  padding: 9px 10px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.collab-chat-compose input {
+  flex: 1;
+  min-width: 0;
+}
+
+.collab-cost {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+}
+
+.collab-cost-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.collab-cost-table th,
+.collab-cost-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.collab-cost-table th {
+  color: var(--fg-2);
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.collab-cost-table .mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.collab-cost-table tfoot td {
+  color: var(--fg-1);
+  font-weight: 600;
+}

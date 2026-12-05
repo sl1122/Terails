@@ -20,6 +20,7 @@ from .config import (
     upsert_provider,
 )
 from .core.capabilities import detect_toolchain
+from .core.collab import collab_store
 from .core.control_bus import control_bus
 from .core.copilot import (
     _run_python_sandbox,
@@ -877,6 +878,62 @@ class OpsEventRequest(BaseModel):
     elapsed_ms: int | None = None
 
 
+class CollabHeartbeatRequest(BaseModel):
+    workspace: str = ""
+    agent_id: str = ""
+    name: str = ""
+    role: str = ""
+    status: str = "idle"
+    task: str = ""
+    tokens: int = Field(default=0, ge=0)
+
+
+class CollabLeaseAcquireRequest(BaseModel):
+    workspace: str = ""
+    resource: str = Field(..., min_length=1)
+    owner: str = Field(..., min_length=1)
+    ttl_s: int = Field(default=900, ge=30, le=86400)
+    reason: str = ""
+
+
+class CollabLeaseActionRequest(BaseModel):
+    workspace: str = ""
+    resource: str = Field(..., min_length=1)
+    owner: str = Field(..., min_length=1)
+
+
+class CollabArtifactRequest(BaseModel):
+    workspace: str = ""
+    path: str = Field(..., min_length=1)
+    kind: str = ""
+    crs: str = ""
+    feature_count: int | None = None
+    sha256: str = ""
+    produced_by: str = ""
+    qa_status: str = "PENDING"
+    depends_on: list[str] = Field(default_factory=list)
+    version: int = 0
+
+
+class CollabMessageRequest(BaseModel):
+    workspace: str = ""
+    content: str = Field(..., min_length=1)
+    role: str = "user"
+    agent_name: str = "我"
+    kind: str = "note"
+
+
+class CollabEscalationRequest(BaseModel):
+    workspace: str = ""
+    raised_by: str = "领航鸟"
+    topic: str = Field(..., min_length=1)
+    options: list[dict[str, Any]] = Field(default_factory=list)
+    recommend: str = ""
+    deadline: str = ""
+    on_timeout: str = "保持 pending，只读任务可继续"
+    wait: bool = False
+
+
 @app.post("/api/pipeline/plan")
 async def api_pipeline_set_plan(req: PlanStepsRequest) -> dict[str, Any]:
     steps = await asyncio.to_thread(set_interactive_plan, req.steps, req.meta)
@@ -1034,6 +1091,79 @@ async def api_agent_bridge_reply(req: AgentBridgeReplyRequest) -> dict[str, Any]
         tools=req.tools,
         reply_to=req.reply_to,
     )
+
+
+def _collab_workspace(value: str = "") -> str:
+    return str(value or control_bus.ui_state.get("workspace") or "").strip()
+
+
+@app.get("/api/collab/state")
+async def api_collab_state(workspace: str = "", limit: int = 60) -> dict[str, Any]:
+    ws = _collab_workspace(workspace)
+    return await asyncio.to_thread(collab_store.snapshot, ws, max(10, min(int(limit), 200)))
+
+
+@app.post("/api/collab/heartbeat")
+async def api_collab_heartbeat(req: CollabHeartbeatRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    agent = await asyncio.to_thread(collab_store.heartbeat, ws, req.model_dump(exclude={"workspace"}))
+    return {"ok": True, "agent": agent}
+
+
+@app.post("/api/collab/lease/acquire")
+async def api_collab_lease_acquire(req: CollabLeaseAcquireRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await asyncio.to_thread(
+        collab_store.acquire_lease, ws, req.resource, req.owner, req.ttl_s, req.reason
+    )
+
+
+@app.post("/api/collab/lease/renew")
+async def api_collab_lease_renew(req: CollabLeaseActionRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await asyncio.to_thread(collab_store.renew_lease, ws, req.resource, req.owner)
+
+
+@app.post("/api/collab/lease/release")
+async def api_collab_lease_release(req: CollabLeaseActionRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await asyncio.to_thread(collab_store.release_lease, ws, req.resource, req.owner)
+
+
+@app.post("/api/collab/artifact")
+async def api_collab_artifact(req: CollabArtifactRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    payload = req.model_dump(exclude={"workspace"})
+    return await asyncio.to_thread(collab_store.register_artifact, ws, payload)
+
+
+@app.post("/api/collab/message")
+async def api_collab_message(req: CollabMessageRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    rec = await asyncio.to_thread(
+        collab_store.add_message, ws, req.content, req.role, req.agent_name, req.kind
+    )
+    return {"ok": True, "message": rec}
+
+
+@app.post("/api/collab/escalation")
+async def api_collab_escalation(req: CollabEscalationRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    payload = req.model_dump(exclude={"workspace", "wait"})
+    rec = await asyncio.to_thread(collab_store.create_escalation, ws, payload)
+    gate = await control_bus.request_decision(
+        stage="collab_escalation",
+        summary=req.topic,
+        defaults={
+            "escalation_id": rec["escalation_id"],
+            "options": req.options,
+            "recommend": req.recommend,
+            "on_timeout": req.on_timeout,
+        },
+        wait=bool(req.wait),
+        timeout_s=300.0,
+    )
+    return {"ok": True, "escalation": rec, "decision": gate}
 
 
 @app.post("/api/decision/request")

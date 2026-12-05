@@ -59,6 +59,7 @@ const state = {
   selectedTable: "",
   lastOutput: "",
   uiErrors: [],
+  collab: { agents: [], leases: [], artifacts: [], messages: [], decisions: [], stats: {}, loaded: false },
   ws: null,
   wsRetryMs: 1000,
   basemapEnabled: true,
@@ -354,32 +355,45 @@ function showLiveBanner(text, ttlMs = 5500) {
 function setBottomDockState(open, tab = null) {
   const dock = $("bottomDock");
   if (!dock) return;
-  if (tab === "ops" || tab === "table") state.bottomDockTab = tab;
+  const validTabs = ["ops", "table", "chat", "cost"];
+  if (validTabs.includes(tab)) state.bottomDockTab = tab;
   state.bottomDockOpen = Boolean(open);
-  state.opsDrawerOpen = state.bottomDockOpen && state.bottomDockTab === "ops";
+  const active = state.bottomDockTab;
+  state.opsDrawerOpen = state.bottomDockOpen && active === "ops";
   dock.hidden = !state.bottomDockOpen;
 
-  const isOps = state.bottomDockTab === "ops";
-  if ($("opsDrawer")) $("opsDrawer").hidden = !isOps;
-  if ($("tableDrawer")) $("tableDrawer").hidden = isOps;
-  if ($("dockTabOps")) $("dockTabOps").classList.toggle("active", isOps);
-  if ($("dockTabTable")) $("dockTabTable").classList.toggle("active", !isOps);
-  if ($("dockOpsActions")) $("dockOpsActions").hidden = !isOps;
-  if ($("dockTableActions")) $("dockTableActions").hidden = isOps;
+  const panes = { ops: "opsDrawer", table: "tableDrawer", chat: "chatDrawer", cost: "costDrawer" };
+  const buttons = { ops: "dockTabOps", table: "dockTabTable", chat: "dockTabChat", cost: "dockTabCost" };
+  Object.entries(panes).forEach(([key, id]) => {
+    if ($(id)) $(id).hidden = key !== active;
+  });
+  Object.entries(buttons).forEach(([key, id]) => {
+    if ($(id)) $(id).classList.toggle("active", key === active);
+  });
+
+  if ($("dockOpsActions")) $("dockOpsActions").hidden = active !== "ops";
+  if ($("dockTableActions")) $("dockTableActions").hidden = active !== "table";
 
   if ($("btnToggleOpsDrawer")) {
-    $("btnToggleOpsDrawer").textContent = state.bottomDockOpen && isOps ? "实况 ▼" : "实况 ▲";
+    $("btnToggleOpsDrawer").textContent = state.bottomDockOpen && active === "ops" ? "实况 ▼" : "实况 ▲";
   }
   if ($("btnToggleTableDrawer")) {
-    $("btnToggleTableDrawer").textContent = state.bottomDockOpen && !isOps ? "属性表 ▼" : "属性表 ▲";
+    $("btnToggleTableDrawer").textContent = state.bottomDockOpen && active === "table" ? "属性表 ▼" : "属性表 ▲";
   }
 
   if (state.bottomDockOpen) {
-    if (isOps) renderOpsDrawer();
-    else if (!state.tableData.path) {
+    if (active === "ops") {
+      renderOpsDrawer();
+    } else if (active === "table" && !state.tableData.path) {
       refreshTableLayerOptions();
       const first = $("tableLayerSelect")?.value;
       if (first) openTable(first);
+    } else if (active === "chat") {
+      renderCollabChat();
+      refreshCollabState();
+    } else if (active === "cost") {
+      renderCollabCost();
+      refreshCollabState();
     }
   }
   if (state.map) setTimeout(() => state.map.resize(), 60);
@@ -999,12 +1013,219 @@ function togglePubDrawer(forceOpen = null) {
   }
 }
 
+function fmtCollabSeconds(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const m = Math.floor(s / 60);
+  return `${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function collabBaseName(p) {
+  return String(p || "").split(/[\\/]/).filter(Boolean).pop() || String(p || "");
+}
+
+function renderCollabPane() {
+  const c = state.collab || {};
+  const stats = c.stats || {};
+  if ($("collabOnline")) $("collabOnline").textContent = String(stats.online_agents ?? 0);
+  if ($("collabLeases")) $("collabLeases").textContent = String(stats.active_leases ?? 0);
+  if ($("collabArtifacts")) $("collabArtifacts").textContent = String(stats.artifacts ?? 0);
+  if ($("collabTokens")) $("collabTokens").textContent = String(stats.tokens_total ?? 0);
+
+  const agentBox = $("collabAgentList");
+  if (agentBox) {
+    const agents = c.agents || [];
+    agentBox.innerHTML = agents.length
+      ? agents
+          .map(
+            (a) => `<div class="collab-row">
+        <span class="collab-dot ${a.online ? "ok" : ""}"></span>
+        <div class="collab-row-main">
+          <div class="collab-row-title">${escapeHtml(a.name || a.agent_id)} <span class="collab-tag">${escapeHtml(a.role || "Agent")}</span></div>
+          <div class="collab-row-sub">${escapeHtml(a.task || "待命")} · ${Number(a.tokens || 0)} tokens</div>
+        </div>
+        <span class="collab-status">${a.online ? "在线" : "离线"}</span>
+      </div>`
+          )
+          .join("")
+      : `<div class="empty-tip">暂无 Agent 心跳。外部 Agent 调用 /api/collab/heartbeat 后显示。</div>`;
+  }
+
+  const leaseBox = $("collabLeaseList");
+  if (leaseBox) {
+    const leases = c.leases || [];
+    leaseBox.innerHTML = leases.length
+      ? leases
+          .map(
+            (l) => `<div class="collab-row">
+        <div class="collab-row-main">
+          <div class="collab-row-title">${escapeHtml(collabBaseName(l.resource))}</div>
+          <div class="collab-row-sub">${escapeHtml(l.owner || "")} · 剩余 ${fmtCollabSeconds(l.remaining_s)}</div>
+        </div>
+        <span class="collab-tag">写</span>
+      </div>`
+          )
+          .join("")
+      : `<div class="empty-tip">暂无写租约。写前申领租约，保证单写多读。</div>`;
+  }
+
+  const artifactBox = $("collabArtifactList");
+  if (artifactBox) {
+    const artifacts = c.artifacts || [];
+    artifactBox.innerHTML = artifacts.length
+      ? artifacts
+          .map(
+            (a) => `<div class="collab-row">
+        <div class="collab-row-main">
+          <div class="collab-row-title">${escapeHtml(collabBaseName(a.path))} <span class="collab-tag">v${Number(a.version || 0)}</span></div>
+          <div class="collab-row-sub">${escapeHtml(a.qa_status || "PENDING")} · ${a.sha256 ? escapeHtml(String(a.sha256).slice(0, 8)) : "无哈希"}</div>
+        </div>
+      </div>`
+          )
+          .join("")
+      : `<div class="empty-tip">暂无已登记产物。下游只认黑板中已验收的版本。</div>`;
+  }
+
+  const decisionBox = $("collabDecisionList");
+  if (decisionBox) {
+    const decisions = c.decisions || [];
+    decisionBox.innerHTML = decisions.length
+      ? decisions
+          .slice()
+          .reverse()
+          .map(
+            (d) => `<div class="collab-row">
+        <div class="collab-row-main">
+          <div class="collab-row-title">${escapeHtml(d.topic || "")}</div>
+          <div class="collab-row-sub">${escapeHtml(d.raised_by || "")} · ${escapeHtml(d.status || "pending")}</div>
+        </div>
+      </div>`
+          )
+          .join("")
+      : `<div class="empty-tip">暂无升级事项。矛盾由单一 Agent 上报，用户给出最终决策。</div>`;
+  }
+}
+
+function renderCollabChat() {
+  const box = $("collabChatLog");
+  const messages = state.collab?.messages || [];
+  if (box) {
+    box.innerHTML = messages.length
+      ? messages
+          .map(
+            (m) => `<div class="collab-msg ${m.role === "user" ? "me" : ""}">
+        <div class="collab-msg-head">
+          <span>${escapeHtml(m.agent_name || m.role || "Agent")}</span>
+          <span class="collab-tag">${escapeHtml(m.kind || "note")}</span>
+        </div>
+        <div class="collab-msg-body">${escapeHtml(m.content || "")}</div>
+      </div>`
+          )
+          .join("")
+      : `<div class="empty-tip">暂无协作消息。外部 Agent 可通过 /api/collab/message 写入提案、证据与投票。</div>`;
+    box.scrollTop = box.scrollHeight;
+  }
+  const badge = $("collabChatBadge");
+  if (badge) {
+    badge.textContent = String(messages.length);
+    badge.hidden = !messages.length;
+  }
+}
+
+function renderCollabCost() {
+  const box = $("collabCostTable");
+  if (!box) return;
+  const agents = state.collab?.agents || [];
+  if (!agents.length) {
+    box.innerHTML = `<div class="empty-tip">暂无 token 统计。Agent 心跳时上报 tokens 即可汇总。</div>`;
+    return;
+  }
+  const total = agents.reduce((sum, a) => sum + Number(a.tokens || 0), 0);
+  box.innerHTML = `<table class="collab-cost-table">
+    <thead><tr><th>Agent</th><th>角色</th><th>状态</th><th>tokens</th></tr></thead>
+    <tbody>
+      ${agents
+        .map(
+          (a) => `<tr>
+        <td>${escapeHtml(a.name || a.agent_id)}</td>
+        <td>${escapeHtml(a.role || "")}</td>
+        <td>${a.online ? "在线" : "离线"}</td>
+        <td class="mono">${Number(a.tokens || 0)}</td>
+      </tr>`
+        )
+        .join("")}
+    </tbody>
+    <tfoot><tr><td colspan="3">合计</td><td class="mono">${total}</td></tr></tfoot>
+  </table>`;
+}
+
+function updateCollabSummary() {
+  const el = $("collabSummary");
+  if (!el) return;
+  const stats = state.collab?.stats || {};
+  el.textContent = `● 协作 ${stats.online_agents ?? 0}/${stats.total_agents ?? 0} · ${stats.active_leases ?? 0} 租约`;
+  el.classList.toggle("ok", Number(stats.online_agents || 0) > 0);
+}
+
+async function refreshCollabState() {
+  try {
+    const ws = state.workspace?.root || "";
+    const res = await api(`/api/collab/state?workspace=${encodeURIComponent(ws)}`);
+    if (!res?.ok) return;
+    state.collab = res;
+    state.collab.loaded = true;
+    renderCollabPane();
+    renderCollabChat();
+    renderCollabCost();
+    updateCollabSummary();
+  } catch (_) {}
+}
+
+async function sendCollabMessage() {
+  const input = $("collabChatInput");
+  const content = (input?.value || "").trim();
+  if (!content) return;
+  const ws = state.workspace?.root || "";
+  try {
+    await api("/api/collab/message", {
+      method: "POST",
+      body: JSON.stringify({ workspace: ws, content, role: "user", agent_name: "我", kind: "note" }),
+    });
+    input.value = "";
+    await refreshCollabState();
+  } catch (err) {
+    setStatus(`发送协作消息失败: ${err.message}`);
+  }
+}
+
+async function createCollabEscalation() {
+  const input = $("collabEscalationTopic");
+  const topic = (input?.value || "").trim();
+  if (!topic) {
+    setStatus("请先填写需要用户终裁的矛盾");
+    return;
+  }
+  const ws = state.workspace?.root || "";
+  try {
+    const res = await api("/api/collab/escalation", {
+      method: "POST",
+      body: JSON.stringify({ workspace: ws, raised_by: "领航鸟", topic, wait: false }),
+    });
+    input.value = "";
+    setStatus(res?.decision?.decision_id ? "升级已推送，等待用户终裁" : "升级已记录");
+    await refreshCollabState();
+    switchTopTab("publication");
+  } catch (err) {
+    setStatus(`发起升级失败: ${err.message}`);
+  }
+}
+
 function switchRail(name, allowToggle = false) {
   const grid = $("shellGrid");
   const map = {
     explorer: ["actExplorer", "paneExplorer"],
     toolbox: ["actToolbox", "paneToolbox"],
     carto: ["actCarto", "paneCarto"],
+    collab: ["actCollab", "paneCollab"],
     settings: ["actSettings", "paneSettings"],
   };
   const alreadyActive = $(map[name]?.[0])?.classList.contains("active");
@@ -1026,6 +1247,9 @@ function switchRail(name, allowToggle = false) {
   if (name === "carto") {
     ensureMapCatalogLoaded();
     renderLayerStyleEditor();
+  }
+  if (name === "collab") {
+    refreshCollabState();
   }
 }
 
@@ -1766,6 +1990,7 @@ async function loadWorkspace(folder) {
     const prevRoot = state.workspace?.root || "";
     const data = await api("/api/workspace/scan", { method: "POST", body: JSON.stringify({ folder }) });
     state.workspace = data;
+    refreshCollabState();
     if (prevRoot && prevRoot !== data.root) {
       state.producedItems = [];
       state.pubGallery = [];
@@ -3026,6 +3251,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("actExplorer").addEventListener("click", () => switchRail("explorer", true));
   $("actToolbox").addEventListener("click", () => switchRail("toolbox", true));
   $("actCarto").addEventListener("click", () => switchRail("carto", true));
+  $("actCollab").addEventListener("click", () => switchRail("collab", true));
   $("actSettings").addEventListener("click", () => switchRail("settings", true));
   $("btnTogglePubDrawer")?.addEventListener("click", () => togglePubDrawer());
   window.addEventListener("keydown", (ev) => {
@@ -3236,6 +3462,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   refreshDecisionState();
+  refreshCollabState();
+  setInterval(refreshCollabState, 6000);
   $("btnClearActiveLayers").addEventListener("click", () => {
     state.activeOrder = [];
     state.checkedPaths.clear();
@@ -3377,6 +3605,18 @@ document.addEventListener("DOMContentLoaded", () => {
   $("btnCloseBottomDock")?.addEventListener("click", () => setBottomDockState(false));
   $("dockTabOps")?.addEventListener("click", () => setBottomDockState(true, "ops"));
   $("dockTabTable")?.addEventListener("click", () => setBottomDockState(true, "table"));
+  $("dockTabChat")?.addEventListener("click", () => setBottomDockState(true, "chat"));
+  $("dockTabCost")?.addEventListener("click", () => setBottomDockState(true, "cost"));
+  $("btnOpenCollabChat")?.addEventListener("click", () => setBottomDockState(true, "chat"));
+  $("btnRefreshCollab")?.addEventListener("click", refreshCollabState);
+  $("btnCollabEscalate")?.addEventListener("click", createCollabEscalation);
+  $("btnCollabSend")?.addEventListener("click", sendCollabMessage);
+  $("collabChatInput")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendCollabMessage();
+    }
+  });
   $("btnOpsOpenPlan")?.addEventListener("click", () => {
     setBottomDockState(false);
     switchTopTab("pipeline");

@@ -422,6 +422,43 @@
 
 > 任何阶段都必须遵守第 15 节的强硬边界；程序侧新增能力不得绕过租约与 QA。
 
+### 19.5 P0 实现说明（本轮已落地）
+
+| 层 | 文件 | 内容 |
+| :--- | :--- | :--- |
+| 后端状态层 | `terails/core/collab.py` | 租约、黑板、心跳、消息、升级记录的线程安全存储，状态落在工作区 `.collab/` |
+| 后端路由 | `terails/server.py` | `GET /api/collab/state`；`POST /api/collab/heartbeat`、`/lease/acquire`、`/lease/renew`、`/lease/release`、`/artifact`、`/message`、`/escalation` |
+| 前端面板 | `terails/web/index.html` | 左侧新增「多 Agent 编队」入口：成员、租约、黑板、升级表单 |
+| 前端交互 | `terails/web/app.js` | 6 秒轮询协作状态，渲染成员/租约/产物/升级；底部新增「群聊」「成本」页签 |
+| 前端样式 | `terails/web/styles.css` | 编队行、状态点、群聊气泡、成本表 |
+| 测试 | `tests/test_collab.py` | 单写多读、租约过期、产物版本、心跳与消息、HTTP 端点 |
+
+**调用示例（外部 Agent）**
+
+```bash
+curl -X POST http://127.0.0.1:<port>/api/collab/heartbeat \
+  -H "Content-Type: application/json" \
+  -d '{"workspace":"D:/work/project","agent_id":"carto","name":"执行鸟·制图","role":"执行鸟","tokens":1200}'
+
+curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
+  -H "Content-Type: application/json" \
+  -d '{"workspace":"D:/work/project","resource":"04_成果数据/a.shp","owner":"carto","ttl_s":900}'
+```
+
+**耗时/过程/结果约定**
+
+- 心跳：建议每 10–30 秒一次，超过 30 秒未续约即在界面显示离线。
+- 租约：写前申领、每 60 秒续约、写后释放；冲突返回 `conflict: true`，不抢占。
+- 黑板：登记时带版本、`sha256`、`qa_status`；下游只引用已登记版本。
+- 升级：只由一名 Agent 调用 `/api/collab/escalation`，随后由用户在现有决策面板终裁。
+- 成本：通过心跳的 `tokens` 字段累加，底部「成本」页签展示。
+
+**已验证**
+
+- `python -m pytest -q`：27 项通过（含新增 5 项协作测试）
+- 浏览器实测：编队面板显示「在线 4 / 租约 1 / 产物 1」，群聊可见侦察鸟证据消息
+- 未改动 `map_engine.py`、QGIS 桥接、ArcPy 构建等分析执行模块
+
 ---
 
 ## 20. 变更记录
