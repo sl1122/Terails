@@ -206,7 +206,7 @@ Ledger: A-02/R2
 3. **文档自相矛盾未修**：协同文档第 0 节与第 12 节仍写"`terails/` 代码目录零改动"，而 `f3b15b2` 恰恰改了 `terails/` 四个文件；文档未随之修订。
 4. **不可追溯**：该笔提交同样没有 `Agent:` trailer，`git log` 里看不到 TraeCode。
 5. **章节编号断档**：第 13 节之后直接跳到第 15 节，缺 14。
-6. **"27 项通过"本机无法复现**：本机没有任何解释器同时具备 `fastapi` 与 `pytest`——`Python312` 有 fastapi 0.165.0、无 pytest；`arcgispro-py3` 有 pytest 8.4.2、无 fastapi，`pytest` 在收集阶段即报 2 处 `ImportError`（`tests/test_collab.py`、`tests/test_terails.py`）。该结论来自打包环境或曾补装依赖的临时环境，需要在统一测试环境里重新复核。
+6. **~~"27 项通过"本机无法复现~~ → 已复现**（2026-12-05 20:00 复核更正）：当时判断"本机无任何解释器同时具备 fastapi 与 pytest"成立（`Python312` 有 fastapi 无 pytest；`arcgispro-py3` 有 pytest 无 fastapi），但按 `pyproject.toml` 的 `dev` extra 补装 pytest 后，`py -3.12` 跑出 **27 passed, 5 warnings in 9.42s**。原记录的结论是环境缺依赖，不是实现有问题；该条不构成风险，保留作为环境治理的过程记录。
 
 ---
 
@@ -284,6 +284,28 @@ Ledger: A-02/R2
 
 **证据**：`.agents/skills/agent-onboarding/SKILL.md`；`AGENTS.md` 第 0 步；本文件 3.4 节；本轮 `git log` 巡检输出
 
+#### R4 2026-12-05 门禁落地：commit-msg 强制署名 + pre-commit 解释器修复
+
+**本轮改动**：把前两轮的"约定"变成"门禁"——新增两个受版本管理的钩子并切换 `core.hooksPath`；补齐测试环境使回归测试真正跑起来；据此更正 A-02 第 6 条风险的判断。
+
+**修改位置**
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `tools/hooks/commit-msg` | 新建：缺 `Agent:` 行拒绝提交并打印模板；`Merge` / `Revert` 放行；`Ledger:` 缺失仅提示 |
+| `tools/hooks/pre-commit` | 新建：沿用原审计 + 回归逻辑，改为按 `$TERAILS_TEST_PYTHON` → `py -3.12` → `python` 解析解释器 |
+| `AGENTS.md` | 「已知环境问题」改为「门禁与钩子（已启用）」，写明两个钩子与失败后果 |
+| `docs/AGENT_CONTRIBUTIONS.md` | 第 5 节 P0 两项标记完成；6.1 节补实测结果；A-02 第 6 条风险更正为"已复现" |
+| 本地 git 配置 | `core.hooksPath=tools/hooks`（不再使用 `.git/hooks`） |
+
+**影响面与回归**：影响所有后续提交（含其他 Agent）；未改动 `terails/` 任何代码。实测：`commit-msg` 负向 exit 1 / 正向 exit 0 / 合并提交 exit 0；`pre-commit` 审计 0 error、`pytest` **27 passed, 5 warnings in 9.05s**。
+
+**后续安排**：`Ledger:` 行目前只提示不拦，观察一轮后再决定是否升级为硬拦截；`.git/hooks` 下的旧 `pre-commit` 已不再生效，保留未删以免误伤他人流程。
+
+**未完成与风险**：钩子依赖 `py -3.12` 与已装 pytest，换机器后若未补 dev 依赖仍会拦（此时用 `--no-verify` 并注明）；`core.hooksPath` 是本地配置，**不会随仓库传播**，新克隆需手动执行一次 `git config core.hooksPath tools/hooks`，这一点已写进 `AGENTS.md`。
+
+**证据**：`tools/hooks/commit-msg`、`tools/hooks/pre-commit`；三次钩子测试退出码；`27 passed` 输出；`git config --get core.hooksPath` 返回 `tools/hooks`
+
 ---
 
 ### 模板（新增 Agent 复制此段）
@@ -315,8 +337,8 @@ Ledger: A-02/R2
 | 优先级 | 事项 | 落点 | 验收标准 |
 | :--- | :--- | :--- | :--- |
 | P0 | 台账生效：三名在册 Agent 各补一轮 R 记录 | 本文件 | 3 个分区、七小节齐全、`Ledger:` trailer 可反查 |
-| P0 | `commit-msg` 钩子强制 `Agent:` 行 | `.git/hooks/commit-msg` → 纳入 `tools/` | 缺失 trailer 的提交被拒绝 |
-| P0 | 修复 `pre-commit` 钩子的解释器选择 | `.git/hooks/pre-commit` | 钩子按 `TERAILS_TEST_PYTHON` → 自动探测（同时具备 fastapi+pytest）→ 裸 `python` 的顺序解析；纯文档提交不再被环境缺陷误拦 |
+| P0 ✅ | `commit-msg` 钩子强制 `Agent:` 行 | `tools/hooks/commit-msg`，`core.hooksPath=tools/hooks` | 缺失 trailer 的提交被拒绝——已通过负向（exit 1）/正向（exit 0）/合并提交放行三项测试 |
+| P0 ✅ | 修复 `pre-commit` 钩子的解释器选择 | `tools/hooks/pre-commit` | 按 `TERAILS_TEST_PYTHON` → `py -3.12`（同时具备 fastapi+pytest）→ `python` 解析；实测 `functional_audit` 0 错、`pytest` 27 passed |
 | P1 | 台账 → JSONL 导出脚本 | `tools/ledger_sync.py` | `contributions.jsonl` 与台账逐条对应，可校验轮次连续性 |
 | P1 | 独立复验 A-02 的 P0 实现 | `pytest` + 重启桌面端 | `/api/collab/state` 返回 200，且数据非种子值 |
 | P1 | 修订协同文档第 0/12 节与章节断号 | `docs/MULTI_AGENT_COLLABORATION.md` | "零改动"表述与实际一致 |
@@ -326,18 +348,16 @@ Ledger: A-02/R2
 
 ## 6. 配套自动化
 
-### 6.1 commit-msg 钩子（强制署名）
+### 6.1 钩子（已安装并纳入版本管理）
 
-`.git/hooks/commit-msg`（或纳入 `tools/hooks/` 并用 `git config core.hooksPath tools/hooks` 指向）：
+两个钩子放在 `tools/hooks/`，通过 `git config core.hooksPath tools/hooks` 生效，克隆后执行同一条命令即可，不再依赖各人本地 `.git/hooks`。
 
-```bash
-#!/bin/sh
-# 拒绝缺少 Agent: trailer 的提交，避免再次出现"无法归因"
-if ! grep -qE '^Agent: .+' "$1"; then
-  echo "[ledger] 提交信息缺少 'Agent: <名称>' 行，请补台账署名后重试" >&2
-  exit 1
-fi
-```
+| 钩子 | 判定 | 实测 |
+| :--- | :--- | :--- |
+| `commit-msg` | 缺 `Agent: <名字>` 即拒绝（`Merge` / `Revert` 提交放行）；缺 `Ledger:` 只提示不拦 | 负向 exit 1、正向 exit 0、合并提交 exit 0 |
+| `pre-commit` | `scripts/functional_audit.py` + `pytest`，任一失败即拦截 | 审计 0 error / 0 warn；27 passed |
+
+解释器解析：`$TERAILS_TEST_PYTHON` → `py -3.12`（需同时可导入 `fastapi` 与 `pytest`）→ `python`。补齐依据是 `pyproject.toml` 已声明的 `dev` extra（`pytest>=8.0.0`），不引入额外依赖。
 
 ### 6.2 台账导出与校验脚本
 

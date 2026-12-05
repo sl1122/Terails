@@ -1,0 +1,30 @@
+#!/bin/sh
+# commit-msg：强制 Agent 署名，避免提交在 git 层面无法归因。
+# 依据：docs/AGENT_CONTRIBUTIONS.md 第 3.3 节、AGENTS.md 提交信息格式。
+# 安装：git config core.hooksPath tools/hooks
+
+MSG_FILE="$1"
+
+# 合并提交与回滚提交由工具生成，不要求署名
+if head -n 1 "$MSG_FILE" | grep -qE '^(Merge |Revert )'; then
+  exit 0
+fi
+
+if ! grep -qE '^Agent: .+' "$MSG_FILE"; then
+  echo "" >&2
+  echo "[agent-onboarding] 提交被拒绝：缺少 Agent 署名行。" >&2
+  echo "" >&2
+  echo "  请补上三行 trailer 后重试：" >&2
+  echo "    Agent: <你的名字>" >&2
+  echo "    Scope: <改动的主要路径>" >&2
+  echo "    Ledger: <A-xx/Rn>" >&2
+  echo "" >&2
+  echo "  规则见 AGENTS.md；确属特殊情况可用 git commit --no-verify 跳过，但需在提交信息注明原因。" >&2
+  exit 1
+fi
+
+if ! grep -qE '^Ledger: A-[0-9]{2}/R[0-9]+' "$MSG_FILE"; then
+  echo "[agent-onboarding] 提示：缺少或格式不符的 Ledger 行（建议 A-xx/Rn），本次放行。" >&2
+fi
+
+exit 0

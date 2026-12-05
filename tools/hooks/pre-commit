@@ -1,0 +1,37 @@
+#!/bin/sh
+# pre-commit：功能防遮盖/防死机筛查 + 核心回归测试。
+# 与原 .git/hooks/pre-commit 逻辑一致，仅修复解释器解析：
+# 裸 `python` 在部分环境缺少 fastapi / pytest，会把纯文档提交也误拦。
+# 解析顺序：$TERAILS_TEST_PYTHON → py -3.12（需同时可导入 fastapi 与 pytest）→ python
+# 安装：git config core.hooksPath tools/hooks
+
+PY="${TERAILS_TEST_PYTHON:-}"
+
+if [ -z "$PY" ]; then
+  if command -v py >/dev/null 2>&1 && py -3.12 -c "import fastapi, pytest" >/dev/null 2>&1; then
+    PY="py -3.12"
+  elif python -c "import fastapi, pytest" >/dev/null 2>&1; then
+    PY="python"
+  else
+    PY="python"
+  fi
+fi
+
+echo "[gis-code-guard] 解释器：$PY"
+
+echo "[gis-code-guard] 正在执行功能防遮盖与防死机筛查..."
+$PY scripts/functional_audit.py
+if [ $? -ne 0 ]; then
+  echo "[gis-code-guard] 筛查未通过，已拦截本次提交。"
+  exit 1
+fi
+
+echo "[gis-code-guard] 正在运行核心回归测试..."
+$PY -m pytest -q
+if [ $? -ne 0 ]; then
+  echo "[gis-code-guard] 回归测试未通过，已拦截本次提交。"
+  exit 1
+fi
+
+echo "[gis-code-guard] 全部门禁通过。"
+exit 0

@@ -47,10 +47,18 @@ Ledger: <A-xx/Rn>
 - 成图与工程文件用中文语义命名，不带 `Terails_` 前缀、不带机械时间戳
 - 冲突不得自行合并，交用户终裁
 
-## 已知环境问题
+## 门禁与钩子（已启用）
 
-- `pre-commit` 钩子直接调用裸 `python`，而本机没有任何解释器同时具备 `fastapi` 与 `pytest`，**纯文档提交也会被误拦**。`scripts/functional_audit.py` 本身可通过。
-- 处理方式：确认为纯文档改动时可用 `--no-verify` 提交，但**必须在提交信息里注明原因**，不得默认静默跳过。
+`git config core.hooksPath tools/hooks`，两个钩子随版本管理，克隆后执行同一条命令即生效：
+
+| 钩子 | 作用 | 失败后果 |
+| :--- | :--- | :--- |
+| `tools/hooks/commit-msg` | 强制 `Agent: <名字>` 行 | 拒绝提交，并打印三行 trailer 模板 |
+| `tools/hooks/pre-commit` | `scripts/functional_audit.py` + `pytest` | 任一失败即拦截 |
+
+`pre-commit` 的解释器按 `$TERAILS_TEST_PYTHON` → `py -3.12`（需同时可导入 `fastapi` 与 `pytest`）→ `python` 的顺序解析。当前本机 `py -3.12`（Python 3.12 + pytest 9.2.0）通过。
+
+确属特殊情况可用 `git commit --no-verify` 跳过，但**必须在提交信息里注明原因**，不得默认静默跳过。
 
 ## 相关文档
 
