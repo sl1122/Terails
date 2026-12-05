@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 
 from .config import STATE_DIR, load_config, save_config
+from .core.capabilities import detect_toolchain
 from .core.map_engine import MapLayerSpec, MapRenderSpec, render_real_map
 from .core.qa_gate import run_qa_gate
 from .core.qgis_bridge import describe_qgis_algorithm, run_qgis_algorithm, search_qgis_algorithms
@@ -272,7 +273,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
 
         return analyze_map_layout(list(args.get("layer_paths") or []))
     if name == "terails_apply_carto_style":
-        _push_to_desktop("update_carto_style", dict(args))
+        _notify_desktop("update_carto_style", dict(args))
         return {"ok": True, "dispatched": "update_carto_style", "params": dict(args)}
     if name == "terails_await_user_decision":
         base = _resolve_desktop_url()
