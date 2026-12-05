@@ -211,6 +211,43 @@ Ledger: A-02/R2
 
 ---
 
+#### R3 2026-12-05 实时在线判定与群聊双栏重排
+
+**本轮改动**：修正 A-02/R2 的"在线不显示"与"界面鸟群化"问题；新增长连接在线通道、未接入过滤、额度用尽离线原因；群聊改为左侧在群 Agent + 右侧消息流。
+
+**修改位置**
+
+| 层 | 文件 | 改动 |
+| :--- | :--- | :--- |
+| 状态层 | `terails/core/collab.py` | 心跳新增 `client` / `integrated` / `quota_status` / `presence_ttl_s`；`agent_id` 规范化去重；新增 `set_ws_presence`；快照返回 `presence` 与 `offline_reason`；JSON 写入增加并发重试 |
+| 路由 | `terails/server.py` | 心跳字段扩展；新增 `WS /ws/agent/{agent_id}`（连接即在线、断开即离线）；消息支持 `target` |
+| 前端交互 | `terails/web/app.js` | 在线/额度用尽/心跳超时文案与最近活跃时间；群聊双栏；发送目标与消息类型；轮询加 `cache: no-store` 与时间戳 |
+| 前端结构 | `terails/web/index.html` | 群聊改为「在群 Agent」+ 消息流 + 目标/类型选择 |
+| 前端样式 | `terails/web/styles.css` | Agent 头像、名册、消息类型左边框、@目标 |
+| 测试 | `tests/test_collab.py` | 新增未接入过滤、额度用尽离线、消息 target/kind 共 2 项 |
+| 文档 | `docs/MULTI_AGENT_COLLABORATION.md` | 新增 19.6；补第 14 节术语索引；修订第 0 节与验收清单的"零改动"表述 |
+
+**影响面与回归**：`node --check` 通过；`pytest` 36 项通过。未触碰 `map_engine.py`、`qgis_bridge.py`、`recipes.py`。
+
+**后续安排**：接入真实 Agent 的长连接示例；增加主动探活与额度查询；群聊轮次上限与投票统计。
+
+**未完成与风险**
+
+1. 在线仍依赖 Agent 主动心跳或长连接；TraeCode 在会话间隙超过 TTL 会显示离线，这是事实状态，不是渲染 bug。
+2. Codex 的"额度用尽"是种子数据人工置旧心跳，**不是真实额度探测**；真正的额度查询尚未实现。
+3. 实测发现 WorkBuddy 会真实心跳覆盖种子数据，说明多 Agent 共用同一工作区时不能把种子数据当稳定状态。
+4. 旧版桌面端（19:51 启动的 `dist` 构建）仍在写入缺少新字段的记录；本轮已关闭并重新打包。
+5. 群聊消息类型目前由发送方声明，未做服务端校验。
+
+**证据**
+
+- `node --check terails/web/app.js` → 退出码 0
+- `python -m pytest -q` → **36 passed, 5 warnings**
+- 浏览器实测：在线 5 / 共 6；无「豆包」「Antigravity」；Codex Agent 显示「额度用尽」；群聊左侧名册、右侧含提案/证据/投票标签
+- 打包：`dist\Terails\Terails.exe`，日志 `build\build_collab3.log` 退出码 0
+
+---
+
 ### A-03 Doubao（豆包桌面 Agent）
 
 **身份与接入**：豆包桌面 Agent，用户当前会话的直接执行方；经 HTTP REST 直连 Terails（动态读取 `~/.terails/runtime.json`，不写死端口），同时具备本机 PowerShell 能力。提交身份与其余 Agent 共用 `sl1122 <dev@gis-advisor.local>`；**自带 `Agent:` trailer**，是当前唯一在 git 层面可归因的 Agent。能力边界：可读全库、可写文档与代码（本轮仅写文档）、不改原始数据、不代用户拍板高风险决策。
