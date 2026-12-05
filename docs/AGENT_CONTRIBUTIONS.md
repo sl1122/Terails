@@ -73,43 +73,65 @@ Ledger: A-02/R2
 新 Agent 接入本仓库时，把下面这段原样发给它即可，无需额外解释：
 
 ```text
-你正在接入 Terails 仓库（sl1122/Terails）。按以下顺序执行，不要跳步：
-完整检查清单见 .agents/skills/agent-onboarding/SKILL.md。
+你是接入 Terails 仓库（sl1122/Terails）的 Agent。开工前按 0→5 执行，不许跳步。
+完整清单见 .agents/skills/agent-onboarding/SKILL.md；冲突时以仓库文档为准。
 
-【巡检·开工前必做】
-1. 跑 git log -8 --pretty="%h|%ad|%an|%s" --date=format:"%m-%d %H:%M"，
-   看别人最近改了什么；有陌生提交就 git show <hash> --stat 看清改了哪些文件。
-2. 跑 git log --all --grep="^Agent: "，看哪些提交可归因；没有 trailer 的转查台账。
-3. 读本文件第 4.0 节名册 + 各分区最近一轮的「后续安排」「未完成与风险」，
-   别重复别人的活，别踩已知的坑。
-4. 查现场：GET /api/collab/state（在线成员与租约）、
+【0 巡检·约 60 秒】
+1. git log -8 --pretty="%h|%ad|%an|%s" --date=format:"%m-%d %H:%M"；有陌生提交就
+   git show <hash> --stat。先对齐远程：git fetch，再看 HEAD..origin/main。
+2. git log --all --grep="^Agent: " 看哪些提交可归因；没有 trailer 的转查台账。
+3. 读台账名册（第 4.0 节）与各分区最近一轮的「后续安排」「未完成与风险」——别重复劳动，
+   别踩已知的坑。同一文件被两个 Agent 挂着手，就是冲突前兆。
+4. 查现场：GET /api/collab/state（在线成员 / 租约 / 任务）；
    GET /api/agent-bridge/inbox?only_pending=true&mark_read=true（用户有没有留话）。
-   目标文件已被 write 租约持有就排队，不许抢。
-5. 把巡检结论写成三行：别人做了什么 / 租约状态 / 我能不能开工。答不上来就不许开工。
+   端口从 ~/.terails/runtime.json 动态读，禁止写死 8765。
+5. 结论写成三行贴进台账草稿：别人做了什么 / 租约与任务状态 / 我能不能开工。答不上来不许开工。
 
-【入场】
-6. 读本文件第 4.0 节名册，确认你属于哪个分区；没有就新建 `## A-<序号> <名字>` 并补名册一行。
-7. 动工前在自己分区追加 `### R<n> <日期> <主题>`，先写清"打算改哪里、为什么"，
-   此时允许只写「本轮改动」与「修改位置」两节。
-8. 读 docs/MULTI_AGENT_COLLABORATION.md 第 15 节强硬边界，确认不越线。
+【1 建树·可能有人并行时必须做】
+6. tools/wt-new.sh A-xx → 建 ../wt-Axx、分支 agent/A-xx、端口 8800 起自动探测。
+   在主树里改、在主树里 git add，会把别人的在途改动卷进你的提交。
+7. cd ../wt-Axx && python -m terails --web-only --port $(cat .terails/port)；
+   别在树里打 dist（_internal 会带旧 web），发布构建只在主树做。
+8. worktree 只管文本与索引，以下三件事仍要串行：01_原始数据 与 04_成果数据 的 shp/tif
+   不在 git 里；~/.terails/runtime.json 是全局单例；dist 只有一份。
 
-【在场】
-9. 只写自己分区；跨分区只读。确需修改他人分区，先申领租约：
-   POST /api/collab/lease/acquire，资源名 `docs/AGENT_CONTRIBUTIONS.md#A-xx`。
-10. 代码改动与台账改动分两笔提交。
+【2 登记】
+9. 确认自己的分区 A-xx（没有就新建并在名册补一行），在分区内追加
+   `### R<n> <日期> <主题>`，先写"打算改哪里、为什么"。
+10. 台账位置：迁移后正文在 docs/agents/A-xx.md（一 Agent 一文件），总览
+    docs/AGENT_CONTRIBUTIONS.md 是生成物、不许手改；迁移前仍是单文件，只追加自己分区。
 
-【离场】
-11. 补齐七小节：身份与接入 / 本轮改动 / 修改位置 / 影响面与回归 / 后续安排 /
-    未完成与风险 / 证据。没有证据的一律不许写"已完成"。
-12. 提交信息带三行 trailer，然后 push 并核对远程 HEAD：
+【3 认领·收到统一指令时】
+11. 用户发 target=all 时不许各自开工：先等领航拆出 T-01…T-n（写进台账任务看板）。
+12. 过三闸：角色允许（领航不接执行、侦察不接写、校核不复用执行者代码路径）→
+    quota_status 可用 → integrated=true。任一不过就不认领。
+13. 申领：POST /api/collab/task/claim；无该端点则 POST /api/collab/lease/acquire，
+    resource="task/T-0x"，ttl_s=900。成功立即发 [claim] 到群聊，写清 scope 与预计耗时。
+14. 抢不到就排队或转 assist，禁止自建同 scope 任务。心跳 ≤300 秒且带 task_id，子步骤发 progress。
+
+【4 执行】
+15. 只写自己分区，跨分区只读；确需改他人分区先申领租约（资源名 docs/agents/A-xx.md）。
+16. 代码改动与台账改动分两笔提交。门禁：克隆后执行一次 git config core.hooksPath tools/hooks，
+    worktree 自动继承；确需 --no-verify 必须在提交信息里注明原因。
+17. 产物落盘即登黑板（path / crs / sha256 / qa_status / produced_by），未 PASS 不得被下游引用。
+
+【5 汇报·离场】
+18. 补齐七小节，顺序不可调：身份与接入 / 本轮改动 / 修改位置 / 影响面与回归 /
+    后续安排 / 未完成与风险 / 证据。没有证据的一律不许写"已完成"。
+19. 提交信息带三行 trailer，然后 push 并核对远程 HEAD：
     Agent: <你的名字>
-    Scope: <改动的主要路径>
+    Scope: <改动的主要路径，逗号分隔>
     Ledger: <A-xx/Rn>
-13. 用 POST /api/agent-bridge/reply 把结论回推桌面端，不要只写进 git。
+20. 要出阶段汇报时按 docs/WORK_REPORT_SPEC.md：先过 G1–G5 五道门槛（全员非 running /
+    无 pending 升级 / 无残留租约 / 台账 0 error / 工作区干净且构建来自主树），
+    再写七节结构；冲突用 C1–C5 分类（文件级 / 语义级 / 契约级 / 资源级 / 叙事级），
+    门槛没过就判 🔴 中期，WARN 不许写成 PASS。
+21. POST /api/agent-bridge/reply 把结论回推桌面端，不要只写进 git。
 
 【红线】
-14. 01_原始数据 只读；不绕过 QA 出图；不删除或改写他人分区历史轮次；
-    不把密钥、令牌、个人隐私写进任何文件。
+01_原始数据 只读；不绕过 QA 出图；不删除或改写他人分区历史轮次；不把密钥、令牌、
+个人隐私写进任何文件或提交信息；冲突不自行合并，交用户终裁；成图与工程文件用中文语义
+命名，不带 Terails_ 前缀、不带机械时间戳。
 ```
 
 ### 3.5 为什么把豆包也写进来
@@ -542,6 +564,30 @@ Ledger: A-02/R2
 3. **`tools/agent-onboarding/SKILL.md` 未同步**："开工前四查"里还没有建树这一步，与 `AGENTS.md` 的四步尚未完全对齐。
 
 **证据**：提交 `5f39bd2`（3 files changed, 81 insertions, 7 deletions）；`git diff --cached --name-only` 提交前核对为 3 个文件；pre-commit 门禁输出 `error_count 0 / warn_count 0` 与 `49 passed`
+
+#### R12 2026-12-05 接入提示词升级：建树、六步认领、汇报门槛
+
+**本轮改动**：把"粘贴给新 Agent 的一页提示词"从四段（巡检/登记/执行/汇报）重写为六段（巡检/建树/登记/认领/执行/汇报），补上 worktree、`task/claim`、G1–G5 与 C1–C5、构建证据口径。同一份文本落在两处：`.agents/skills/agent-onboarding/SKILL.md` 第 5 节为主副本，本文件 3.4 节为副本，两处同改。SKILL 第 1–3 节同步修正过期口径（台账两阶段位置、租约资源名、四件套补汇报门槛）。
+
+**修改位置**
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `.agents/skills/agent-onboarding/SKILL.md` | 第 5 节重写为 0→5 十八步；第 1 节查 2 注明迁移前后两种台账位置；第 2 节开头补"先建树"+ 租约资源名改 `docs/agents/A-xx.md`；第 3 节补 G1–G5 与主树产物口径 |
+| `docs/AGENT_CONTRIBUTIONS.md` 3.4 | 同一份提示词副本；删去已并入 SKILL 的重复解释，编号 0–21 连续 |
+| `AGENTS.md` | 开头声明提示词单一来源（SKILL 第 5 节，两处须同步改）；第三步申领改为 `POST /api/collab/task/claim`，`lease/acquire` 降为兜底 |
+
+**影响面与回归**：纯文档，不改运行时。`pytest` **55 passed**（他人新增用例后由 49 升至 55）。功能审计因他人前端在途改动报 4 个 `dead-dom-id` ERROR，本次提交按规则用 `--no-verify` 并在提交信息注明原因。
+
+**后续安排**：迁移执行后 3.4 节会随 `build_overview()` 的 head 段进入生成物，之后再改提示词只改 SKILL 第 5 节，并在总览头部留一行指针即可。
+
+**未完成与风险**
+
+1. **门禁被在途改动阻塞（新发现）**：`tools/hooks/pre-commit` 调 `scripts/functional_audit.py` 扫的是**工作区**而非暂存区。A-04 正在删左侧编队面板（`index.html` 已删 DOM，`app.js` 仍有 `#collabSummary` / `#actCollab` / `#btnOpenCollabChat` / `#btnRefreshCollab` 四处引用），于是所有人在此期间都无法正常提交，只能 `--no-verify`。建议钩子改成只审 `git diff --cached` 涉及的文件，或把审计结果按"是否触及暂存文件"过滤——不修的话 worktree 隔离也挡不住这道全局阻塞。
+2. **提示词双副本仍有漂移风险**：3.4 与 SKILL 第 5 节是两处文本，靠人工同步。迁移后可考虑让 3.4 只留一行指针。
+3. 提示词未覆盖 Terails 运行端的具体出图参数（600 DPI、`layout_mode` 等），仍靠 `docs/AGENT_INTEGRATION_GUIDE.md` 承接，新 Agent 需自行去读。
+
+**证据**：提交 `b11e485`（2 files changed, 53 insertions, 25 deletions）；`py -3.12 -m pytest -q` → 55 passed；`py -3.12 scripts/functional_audit.py` → 4 × `no-dead-dom-id` ERROR，命中 `terails/web/app.js` 1342 / 3502 / 3859 / 3860 行
 
 ---
 
