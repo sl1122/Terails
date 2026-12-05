@@ -2,7 +2,18 @@
 
 本文件是**任何 Agent 在本仓库动手前的第一入口**，优先于其他文档。适用于人类开发者、IDE 内置 Agent（Trae / Claude Code / Cursor / Codex 等）与外部接入 Agent。
 
-## 你必须先做的事
+## 第 0 步：开工前巡检（不许跳过）
+
+动手之前先搞清"别人刚做了什么、现在谁在动、我该动哪里"。完整检查清单见 `.agents/skills/agent-onboarding/SKILL.md`，最小动作是四查：
+
+1. `git log -8 --pretty="%h|%ad|%an|%s" --date=format:"%m-%d %H:%M"` —— 有陌生提交就 `git show <hash> --stat` 看清改了哪些文件
+2. `git log --all --grep="^Agent: "` —— 看哪些提交是可归因的；没有 trailer 的转查台账各分区
+3. 读 `docs/AGENT_CONTRIBUTIONS.md` 第 4.0 节名册 + 各分区最近一轮的「后续安排」「未完成与风险」——别重复劳动、别踩已知的坑
+4. `GET /api/collab/state` 与 `GET /api/agent-bridge/inbox?only_pending=true&mark_read=true`（端口从 `~/.terails/runtime.json` 读）—— 目标文件若已被 `write` 租约持有，排队，不许抢
+
+**巡检结论必须写成三行贴进台账草稿**：别人做了什么 / 租约状态 / 我能不能开工。答不上来就不许开工。
+
+## 第二步：登记（认领分区）
 
 1. **读名册**：`docs/AGENT_CONTRIBUTIONS.md` 第 4.0 节「在册 Agent 名册」，确认自己属于哪个分区（A-01 / A-02 / A-03 / A-04…）。
 2. **认领或新建分区**：没有你的分区，就新建 `## A-<序号> <你的名字>` 并在名册补一行，不要插在别人的分区里。
@@ -43,6 +54,7 @@ Ledger: <A-xx/Rn>
 
 ## 相关文档
 
+- 入场巡检与汇报的完整 Skill：[.agents/skills/agent-onboarding/SKILL.md](.agents/skills/agent-onboarding/SKILL.md)
 - 贡献台账与写入契约：[docs/AGENT_CONTRIBUTIONS.md](docs/AGENT_CONTRIBUTIONS.md)
 - 多 Agent 协同方案与强硬边界：[docs/MULTI_AGENT_COLLABORATION.md](docs/MULTI_AGENT_COLLABORATION.md)
 - 外部 Agent 接入与操控指南：[docs/AGENT_INTEGRATION_GUIDE.md](docs/AGENT_INTEGRATION_GUIDE.md)
