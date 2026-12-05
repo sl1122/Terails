@@ -402,6 +402,30 @@ Ledger: A-02/R2
 - 心跳回执：`{"ok":true,"agent":{"agent_id":"workbuddy","client":"workbuddy","last_seen":"2026-12-05T19:58:49+08:00"}}`
 - 租约回执：`docs/AGENT_CONTRIBUTIONS.md#A-04` write，`ttl_s: 1800`，`expires_at: 2026-12-05T20:28:49+08:00`
 
+#### R1-修正 2026-12-05 回推桌面端未送达，载荷已备好
+
+**更正原因**：R1 正文只写到 push 与远程核对，未覆盖离场第 13 步（`POST /api/agent-bridge/reply`）。收工时该接口已不可用，**不能按"已回推"处理**；按 3.1 节约定不改写 R1 正文，改以补记说明。
+
+**失败证据**
+
+| 时刻 | 动作 | 结果 |
+| :--- | :--- | :--- |
+| 20:02 | 首次 `POST /api/agent-bridge/reply`（8766） | 空响应，`http_code=000` |
+| 20:02 | 探测 `/api/health`：8766 / 8765 / 8767 / 8768 | 四个端口全部 `000`，无监听 |
+| 20:02 | `tasklist` 查 `runtime.json` 记录的 `pid 13324` | 「没有运行的任务匹配指定标准」，进程已退出 |
+
+原因不在本轮改动：A-02 在 `597fc92` 的 R3 里写明「旧版桌面端（19:51 启动的 dist 构建）…本轮已关闭并重新打包」——桌面端于 20:01 被对方关闭并重打包。`~/.terails/runtime.json` 仍停在 19:51 的旧端口（`updated_at` 未变），且 `reply` 走内存总线、无落盘补偿，进程一退即丢。
+
+**补救**：回推正文已存为 `.agents/ledger/reply-A-04-R1.json`（`agent_name` / `content` / `reasoning` / `tools` 四字段，与 `AgentBridgeReplyRequest` 对齐）。桌面端恢复后重放即可，端口仍从 `runtime.json` 动态读取：
+
+```bash
+P=$(py -3.12 -c "import json,os;print(json.load(open(os.path.expanduser('~/.terails/runtime.json')))['port'])")
+curl -X POST "http://127.0.0.1:$P/api/agent-bridge/reply" \
+  -H "Content-Type: application/json" --data-binary @.agents/ledger/reply-A-04-R1.json
+```
+
+**未完成**：交付时刻「回推桌面端」一项未达成，四件套暂按 3/4 计。在重放并回填回执之前，本轮不得对外宣称"已汇报完毕"。
+
 ---
 
 ### 模板（新增 Agent 复制此段）
