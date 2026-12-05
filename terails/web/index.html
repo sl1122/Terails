@@ -517,12 +517,30 @@
           </div>
 
           <div id="chatDrawer" class="dock-pane" hidden>
-            <div id="collabChatLog" class="collab-chat-log">
-              <div class="empty-tip">暂无协作消息。外部 Agent 可通过 /api/collab/message 写入提案、证据与投票。</div>
-            </div>
-            <div class="collab-chat-compose">
-              <input id="collabChatInput" type="text" placeholder="向编队发消息，Enter 发送..." />
-              <button id="btnCollabSend" class="btn-primary-xs" type="button">发送</button>
+            <div class="collab-chat-shell">
+              <aside class="collab-chat-roster">
+                <div class="collab-chat-roster-head">在群 Agent</div>
+                <div id="collabChatRoster" class="collab-chat-roster-list">
+                  <div class="empty-tip">暂无在线 Agent。</div>
+                </div>
+              </aside>
+              <section class="collab-chat-main">
+                <div id="collabChatLog" class="collab-chat-log">
+                  <div class="empty-tip">暂无协作消息。外部 Agent 可通过 /api/collab/message 写入提案、证据与投票。</div>
+                </div>
+                <div class="collab-chat-compose">
+                  <select id="collabChatTarget" class="drawer-select" title="发送对象"></select>
+                  <select id="collabChatKind" class="drawer-select" title="消息类型">
+                    <option value="note">消息</option>
+                    <option value="proposal">提案</option>
+                    <option value="question">质疑</option>
+                    <option value="evidence">证据</option>
+                    <option value="vote">投票</option>
+                  </select>
+                  <input id="collabChatInput" type="text" placeholder="输入消息，Enter 发送..." />
+                  <button id="btnCollabSend" class="btn-primary-xs" type="button">发送</button>
+                </div>
+              </section>
             </div>
           </div>
 

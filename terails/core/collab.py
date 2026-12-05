@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 DEFAULT_LEASE_TTL_S = 900
-ONLINE_WINDOW_S = 30
+DEFAULT_PRESENCE_TTL_S = 180
 
 
 def _now() -> datetime:
@@ -64,9 +66,23 @@ class CollabStore:
 
     def _write_json(self, path: Path, data: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        text = json.dumps(data, ensure_ascii=False, indent=2)
+        tmp = path.with_suffix(path.suffix + f".{uuid.uuid4().hex[:6]}.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        for attempt in range(6):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                time.sleep(0.05 * (attempt + 1))
+        # 并发读写时目标文件可能被短暂占用，退化为直接覆盖
+        try:
+            path.write_text(text, encoding="utf-8")
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
 
     def _append_jsonl(self, path: Path, record: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -96,9 +112,11 @@ class CollabStore:
     # ---------- Agent 心跳 ----------
 
     def heartbeat(self, workspace: str, agent: dict[str, Any]) -> dict[str, Any]:
-        agent_id = str(agent.get("agent_id") or agent.get("id") or "").strip()
-        if not agent_id:
-            agent_id = f"agt_{uuid.uuid4().hex[:8]}"
+        raw_id = str(agent.get("agent_id") or agent.get("id") or "").strip()
+        if not raw_id:
+            seed = f"{agent.get('client') or ''}-{agent.get('name') or ''}".strip("-")
+            raw_id = seed or f"agt_{uuid.uuid4().hex[:8]}"
+        agent_id = re.sub(r"[^a-z0-9._-]+", "-", raw_id.lower()).strip("-") or f"agt_{uuid.uuid4().hex[:8]}"
         with self._lock:
             path = self._base_dir(workspace) / "agents.json"
             data = self._read_json(path, {"agents": {}})
@@ -109,6 +127,11 @@ class CollabStore:
                 "name": str(agent.get("name") or prev.get("name") or agent_id),
                 "role": str(agent.get("role") or prev.get("role") or "执行 Agent"),
                 "model": str(agent.get("model") or prev.get("model") or ""),
+                "client": str(agent.get("client") or prev.get("client") or ""),
+                "integrated": bool(agent.get("integrated", prev.get("integrated", True))),
+                "quota_status": str(agent.get("quota_status") or prev.get("quota_status") or "ok"),
+                "presence_ttl_s": int(agent.get("presence_ttl_s", prev.get("presence_ttl_s", DEFAULT_PRESENCE_TTL_S)) or DEFAULT_PRESENCE_TTL_S),
+                "ws_connected": bool(prev.get("ws_connected", False)),
                 "status": str(agent.get("status") or "idle"),
                 "task": str(agent.get("task") or ""),
                 "tokens": int(agent.get("tokens", prev.get("tokens") or 0) or 0),
@@ -118,6 +141,30 @@ class CollabStore:
             agents[agent_id] = record
             self._write_json(path, data)
             return record
+
+    def set_ws_presence(
+        self,
+        workspace: str,
+        agent_id: str,
+        connected: bool,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """长连接在线状态：WebSocket 打开即在线，断开即离线，避免纯心跳误判。"""
+        with self._lock:
+            path = self._base_dir(workspace) / "agents.json"
+            data = self._read_json(path, {"agents": {}})
+            agents = data.setdefault("agents", {})
+            rec = agents.get(agent_id)
+            if not rec:
+                return {"ok": False, "error": "Agent 未注册，请先发送心跳"}
+            rec["ws_connected"] = bool(connected)
+            if connected:
+                rec["last_seen"] = _iso()
+                for key in ("name", "role", "model", "client"):
+                    if meta and meta.get(key):
+                        rec[key] = str(meta[key])
+            self._write_json(path, data)
+            return {"ok": True, "agent": rec}
 
     # ---------- 写租约 ----------
 
@@ -248,12 +295,14 @@ class CollabStore:
         role: str = "agent",
         agent_name: str = "Agent",
         kind: str = "note",
+        target: str = "all",
     ) -> dict[str, Any]:
         rec = {
             "id": f"msg_{uuid.uuid4().hex[:8]}",
             "role": str(role or "agent"),
             "agent_name": str(agent_name or "Agent"),
             "kind": str(kind or "note"),
+            "target": str(target or "all"),
             "content": str(content or ""),
             "created_at": _iso(),
         }
@@ -299,11 +348,25 @@ class CollabStore:
             now = _now()
             agents = []
             for rec in agents_raw.values():
+                if rec.get("integrated", True) is False:
+                    continue
                 seen = _parse_iso(rec.get("last_seen", ""))
-                online = bool(seen and (now - seen).total_seconds() <= ONLINE_WINDOW_S)
+                age = int((now - seen).total_seconds()) if seen else None
+                ttl = int(rec.get("presence_ttl_s") or DEFAULT_PRESENCE_TTL_S)
+                ws_on = bool(rec.get("ws_connected")) and (age is not None and age <= max(ttl, 600))
+                is_online = ws_on or (age is not None and age <= ttl)
+                quota = str(rec.get("quota_status") or "ok")
+                if is_online:
+                    presence = "online"
+                    offline_reason = ""
+                else:
+                    presence = "offline"
+                    offline_reason = "额度用尽" if quota == "exhausted" else "心跳超时"
                 item = dict(rec)
-                item["online"] = online
-                item["seconds_since_seen"] = int((now - seen).total_seconds()) if seen else None
+                item["online"] = is_online
+                item["presence"] = presence
+                item["offline_reason"] = offline_reason
+                item["seconds_since_seen"] = age
                 agents.append(item)
             agents.sort(key=lambda x: (not x.get("online"), x.get("name") or ""))
 

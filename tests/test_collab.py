@@ -85,6 +85,42 @@ def test_heartbeat_messages_and_escalation(tmp_path: Path):
     assert snap["decisions"][0]["topic"] == "坐标系是否统一到 49N"
 
 
+def test_presence_filter_and_quota_offline(tmp_path: Path):
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(ws, {"agent_id": "trae", "name": "TraeCode", "presence_ttl_s": 600})
+    store.heartbeat(ws, {"agent_id": "doubao", "name": "Doubao", "integrated": False})
+    store.heartbeat(
+        ws,
+        {
+            "agent_id": "workbuddy",
+            "name": "WorkBuddy",
+            "quota_status": "exhausted",
+            "presence_ttl_s": 60,
+        },
+    )
+    agents_path = tmp_path / ".collab" / "agents.json"
+    data = json.loads(agents_path.read_text(encoding="utf-8"))
+    data["agents"]["workbuddy"]["last_seen"] = _past_iso(120)
+    agents_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    snap = store.snapshot(ws)
+    names = [a["name"] for a in snap["agents"]]
+    assert "Doubao" not in names
+    assert "TraeCode" in names
+    wb = next(a for a in snap["agents"] if a["name"] == "WorkBuddy")
+    assert wb["online"] is False
+    assert wb["offline_reason"] == "额度用尽"
+
+
+def test_message_target_and_kind(tmp_path: Path):
+    store = CollabStore()
+    ws = str(tmp_path)
+    rec = store.add_message(ws, "请复核面积字段", role="user", agent_name="我", kind="question", target="trae")
+    assert rec["target"] == "trae"
+    assert rec["kind"] == "question"
+
+
 def test_collab_http_endpoints(tmp_path: Path):
     ws = str(tmp_path)
     r = client.post(

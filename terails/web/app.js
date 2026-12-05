@@ -1023,6 +1023,29 @@ function collabBaseName(p) {
   return String(p || "").split(/[\\/]/).filter(Boolean).pop() || String(p || "");
 }
 
+function collabPresenceText(a) {
+  if (a.presence === "online") return "在线";
+  if (a.presence === "offline") return a.offline_reason || "离线";
+  return a.online ? "在线" : "离线";
+}
+
+function collabAgoText(sec) {
+  const s = Number(sec);
+  if (!Number.isFinite(s) || s < 0) return "";
+  if (s < 60) return `${s} 秒前`;
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+  return `${Math.floor(s / 3600)} 小时前`;
+}
+
+function collabMsgTime(iso) {
+  try {
+    const d = new Date(iso);
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  } catch (_) {
+    return "";
+  }
+}
+
 function renderCollabPane() {
   const c = state.collab || {};
   const stats = c.stats || {};
@@ -1041,9 +1064,9 @@ function renderCollabPane() {
         <span class="collab-dot ${a.online ? "ok" : ""}"></span>
         <div class="collab-row-main">
           <div class="collab-row-title">${escapeHtml(a.name || a.agent_id)} <span class="collab-tag">${escapeHtml(a.role || "执行 Agent")}</span></div>
-          <div class="collab-row-sub">${a.model ? escapeHtml(a.model) + " · " : ""}${escapeHtml(a.task || "待命")} · ${Number(a.tokens || 0)} tokens</div>
+          <div class="collab-row-sub">${a.model ? escapeHtml(a.model) + " · " : ""}${escapeHtml(a.task || "待命")} · ${Number(a.tokens || 0)} tokens${a.online ? "" : " · " + collabAgoText(a.seconds_since_seen)}</div>
         </div>
-        <span class="collab-status">${a.online ? "在线" : "离线"}</span>
+        <span class="collab-status ${a.online ? "on" : "off"}">${escapeHtml(collabPresenceText(a))}</span>
       </div>`
           )
           .join("")
@@ -1106,20 +1129,66 @@ function renderCollabPane() {
 }
 
 function renderCollabChat() {
-  const box = $("collabChatLog");
   const messages = state.collab?.messages || [];
-  if (box) {
-    box.innerHTML = messages.length
-      ? messages
+  const agents = state.collab?.agents || [];
+
+  const roster = $("collabChatRoster");
+  if (roster) {
+    roster.innerHTML = agents.length
+      ? agents
           .map(
-            (m) => `<div class="collab-msg ${m.role === "user" ? "me" : ""}">
-        <div class="collab-msg-head">
-          <span>${escapeHtml(m.agent_name || m.role || "Agent")}</span>
-          <span class="collab-tag">${escapeHtml(m.kind || "note")}</span>
+            (a) => `<div class="collab-roster-item ${a.online ? "on" : ""}">
+        <span class="collab-avatar">${escapeHtml((a.name || "A").slice(0, 1))}</span>
+        <div class="collab-roster-main">
+          <div class="collab-roster-name">${escapeHtml(a.name || a.agent_id)}</div>
+          <div class="collab-roster-sub">${escapeHtml(a.role || "")}</div>
         </div>
-        <div class="collab-msg-body">${escapeHtml(m.content || "")}</div>
+        <span class="collab-dot ${a.online ? "ok" : ""}" title="${escapeHtml(collabPresenceText(a))}"></span>
       </div>`
           )
+          .join("")
+      : `<div class="empty-tip">暂无在线 Agent。</div>`;
+  }
+
+  const sel = $("collabChatTarget");
+  if (sel) {
+    const prev = sel.value || "all";
+    sel.innerHTML =
+      `<option value="all">全体 Agent</option>` +
+      agents
+        .map((a) => `<option value="${escapeHtml(a.agent_id)}">${escapeHtml(a.name || a.agent_id)}</option>`)
+        .join("");
+    sel.value = [...sel.options].some((o) => o.value === prev) ? prev : "all";
+  }
+
+  const box = $("collabChatLog");
+  if (box) {
+    let lastAgent = "";
+    box.innerHTML = messages.length
+      ? messages
+          .map((m) => {
+            const name = m.agent_name || (m.role === "user" ? "我" : "Agent");
+            const isMe = m.role === "user";
+            const agent = agents.find((a) => a.name === name);
+            const role = agent?.role || (isMe ? "用户" : "");
+            const kind = m.kind || "note";
+            const showHead = name !== lastAgent;
+            lastAgent = name;
+            const targetName = m.target && m.target !== "all"
+              ? agents.find((a) => a.agent_id === m.target)?.name || m.target
+              : "";
+            return `<div class="collab-msg ${isMe ? "me" : ""} kind-${escapeHtml(kind)}">
+        ${showHead ? `<div class="collab-msg-head">
+          <span class="collab-avatar small">${escapeHtml(name.slice(0, 1))}</span>
+          <span class="collab-msg-name">${escapeHtml(name)}</span>
+          ${role ? `<span class="collab-tag">${escapeHtml(role)}</span>` : ""}
+          <span class="collab-kind-badge">${escapeHtml(kind)}</span>
+          <span class="collab-time">${collabMsgTime(m.created_at)}</span>
+        </div>` : ""}
+        ${targetName ? `<div class="collab-msg-target">@${escapeHtml(targetName)}</div>` : ""}
+        <div class="collab-msg-body">${escapeHtml(m.content || "")}</div>
+      </div>`;
+          })
           .join("")
       : `<div class="empty-tip">暂无协作消息。外部 Agent 可通过 /api/collab/message 写入提案、证据与投票。</div>`;
     box.scrollTop = box.scrollHeight;
@@ -1169,7 +1238,7 @@ function updateCollabSummary() {
 async function refreshCollabState() {
   try {
     const ws = state.workspace?.root || "";
-    const res = await api(`/api/collab/state?workspace=${encodeURIComponent(ws)}`);
+    const res = await api(`/api/collab/state?workspace=${encodeURIComponent(ws)}&_=${Date.now()}`, { cache: "no-store" });
     if (!res?.ok) return;
     state.collab = res;
     state.collab.loaded = true;
@@ -1185,10 +1254,12 @@ async function sendCollabMessage() {
   const content = (input?.value || "").trim();
   if (!content) return;
   const ws = state.workspace?.root || "";
+  const target = $("collabChatTarget")?.value || "all";
+  const kind = $("collabChatKind")?.value || "note";
   try {
     await api("/api/collab/message", {
       method: "POST",
-      body: JSON.stringify({ workspace: ws, content, role: "user", agent_name: "我", kind: "note" }),
+      body: JSON.stringify({ workspace: ws, content, role: "user", agent_name: "我", kind, target }),
     });
     input.value = "";
     await refreshCollabState();

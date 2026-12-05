@@ -15,7 +15,7 @@
 | 接入自检 | `~/.terails/runtime.json` → `/api/health` → `/api/capabilities` → `/api/agent-bridge/inbox` |
 | 行事风格 | 先读规范再动手；只做被明确要求的事；文档-only、零侵入；高风险先出方案；全程中文；中文语义命名 |
 | 本轮优化点 | ① 用飞鸟编队替代“中心指挥” ② 用写租约消除并发写冲突 ③ 用统一契约消除口径漂移 ④ 用共享黑板减少重复计算 ⑤ 用双鸟互检与 quorum 提升正确率 ⑥ 用熔断回滚限制错误扩散 ⑦ 设定不可逾越的强硬边界 ⑧ 建立“单一 Agent 上报、用户终裁”的升级通道 ⑨ 给出省 token 与多 Agent 适配的 GitHub Skill 清单 ⑩ 设计程序侧的多 Agent 功能与布局 |
-| 修改位置 | **仅修改** `docs/MULTI_AGENT_COLLABORATION.md`；`terails/`、`tests/`、`terails/web/` 等代码目录零改动 |
+| 修改位置 | R1–R2：文档与新增协作层；R3：`terails/core/collab.py`、`terails/server.py`、`terails/web/*`、`tests/test_collab.py`；`map_engine.py`、`qgis_bridge.py`、`recipes.py` 等分析执行模块零改动 |
 | 数据边界 | 原始数据只读；本轮未生成任何中间或成品数据文件 |
 
 ---
@@ -222,7 +222,7 @@
 
 - [ ] 原始数据目录零写入
 - [ ] 成图与工程文件为中文语义命名，无 `Terails_` 前缀与机械时间戳
-- [ ] 现有代码目录零改动
+- [ ] 分析执行模块（`map_engine.py`、`qgis_bridge.py`、`recipes.py`）零改动
 
 ---
 
@@ -235,6 +235,15 @@
 - **Coral Protocol**：去中心化协作基础设施（许可证与安全版本需在采用前核实）
 
 本文只借鉴其协议分层思路，不引入任何依赖。
+
+---
+
+## 14. 术语与边界索引
+
+- **飞鸟**：仅指协同原理（分离 / 对齐 / 聚合 / 避险 / 领航），不是产品角色名
+- **Agent 角色**：协调 / 执行 / 审核 / 数据勘察 / 监控 / 备份
+- **强硬边界**：见第 15 节
+- **升级与用户终裁**：见第 16 节
 
 ---
 
@@ -461,6 +470,37 @@ curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
 - 浏览器实测：编队面板显示「在线 4 / 租约 1 / 产物 1」，群聊可见数据勘察 Agent证据消息
 - 未改动 `map_engine.py`、QGIS 桥接、ArcPy 构建等分析执行模块
 
+### 19.6 R3：实时在线判定与群聊重排
+
+**在线判定（优先级从高到低）**
+
+1. **长连接在线**：`/ws/agent/{agent_id}` 连接即在线，断开即离线
+2. **心跳在线**：`presence_ttl_s` 内视为在线（默认 180 秒，建议设为心跳间隔的 3 倍）
+3. **离线**：超出 TTL 后判定离线，并给出原因——`quota_status=exhausted` 显示「额度用尽」，否则显示「心跳超时」
+4. **未接入过滤**：`integrated=false` 的 Agent 不进入列表（豆包 / Antigravity 等未对接时不占位）
+
+**识别精度**
+
+- `agent_id` 统一规范化：小写、空格转连字符，避免同名重复注册
+- 记录 `client`（trae / doubao / antigravity / workbuddy …）与 `model`
+- 以 `agent_id` 去重；名称或模型变化只更新展示字段，不新增条目
+
+**群聊布局**
+
+- 左侧「在群 Agent」：头像、名称、角色、在线点
+- 右侧消息流：提案 / 质疑 / 证据 / 投票 / 升级 五类左边框
+- 发送框：发送目标（全体 / 指定 Agent）+ 消息类型 + 内容
+- 6 秒轮询，在线点与最近活跃时间同步刷新
+
+**借鉴的开源项目**
+
+| 项目 | 借鉴点 |
+| :--- | :--- |
+| Clawd Control | SSE 实时看板、Agent 卡片与健康条 |
+| agent-party-dashboard | ACTIVE（2 分钟内）/ IDLE 双态，显示最后活动时间 |
+| agent-board | Mailbox 模型：presence 由心跳推导，TTL ≈ 3× 心跳间隔 |
+| A2A Agent Card | 用能力卡描述 Agent 身份、模型与端点 |
+
 ---
 
 ## 20. 变更记录
@@ -471,3 +511,4 @@ curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
 | 2026-12-05 | 补充执行 Agent 身份、行事风格、优化点与修改范围 | TraeCode |
 | 2026-12-05 | 按飞鸟编队重构：角色编队、四条规则参数、提效与提正确率机制、效果推演、双目标验收 | TraeCode |
 | 2026-12-05 | 新增强硬边界、单一上报与用户终裁、省 token Skill 清单、多 Agent Skill 清单、程序侧功能与布局设计 | TraeCode |
+| 2026-12-05 | R3：长连接 + TTL 在线判定、未接入过滤、额度用尽离线原因、群聊双栏重排、补充开源借鉴 | TraeCode |

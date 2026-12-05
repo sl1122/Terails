@@ -884,6 +884,10 @@ class CollabHeartbeatRequest(BaseModel):
     name: str = ""
     role: str = ""
     model: str = ""
+    client: str = ""
+    integrated: bool = True
+    quota_status: str = "ok"
+    presence_ttl_s: int = Field(default=180, ge=30, le=86400)
     status: str = "idle"
     task: str = ""
     tokens: int = Field(default=0, ge=0)
@@ -922,6 +926,7 @@ class CollabMessageRequest(BaseModel):
     role: str = "user"
     agent_name: str = "我"
     kind: str = "note"
+    target: str = "all"
 
 
 class CollabEscalationRequest(BaseModel):
@@ -1142,7 +1147,7 @@ async def api_collab_artifact(req: CollabArtifactRequest) -> dict[str, Any]:
 async def api_collab_message(req: CollabMessageRequest) -> dict[str, Any]:
     ws = _collab_workspace(req.workspace)
     rec = await asyncio.to_thread(
-        collab_store.add_message, ws, req.content, req.role, req.agent_name, req.kind
+        collab_store.add_message, ws, req.content, req.role, req.agent_name, req.kind, req.target
     )
     return {"ok": True, "message": rec}
 
@@ -1165,6 +1170,38 @@ async def api_collab_escalation(req: CollabEscalationRequest) -> dict[str, Any]:
         timeout_s=300.0,
     )
     return {"ok": True, "escalation": rec, "decision": gate}
+
+
+@app.websocket("/ws/agent/{agent_id}")
+async def ws_agent_presence(websocket: WebSocket, agent_id: str) -> None:
+    """Agent 长连接在线通道：连接即在线，断开即离线。"""
+    await websocket.accept()
+    q = websocket.query_params
+    workspace = _collab_workspace(q.get("workspace", ""))
+    meta: dict[str, Any] = {
+        "agent_id": agent_id,
+        "name": q.get("name", "") or agent_id,
+        "role": q.get("role", "") or "执行 Agent",
+        "model": q.get("model", ""),
+        "client": q.get("client", ""),
+        "status": "running",
+        "presence_ttl_s": int(q.get("presence_ttl_s", "180") or 180),
+    }
+    rec = await asyncio.to_thread(collab_store.heartbeat, workspace, meta)
+    resolved = rec["agent_id"]
+    await asyncio.to_thread(collab_store.set_ws_presence, workspace, resolved, True, meta)
+    try:
+        while True:
+            text = await websocket.receive_text()
+            if text == "ping":
+                await asyncio.to_thread(
+                    collab_store.heartbeat, workspace, {**meta, "agent_id": resolved}
+                )
+                await websocket.send_text("pong")
+    except WebSocketDisconnect:
+        pass
+    finally:
+        await asyncio.to_thread(collab_store.set_ws_presence, workspace, resolved, False)
 
 
 @app.post("/api/decision/request")
