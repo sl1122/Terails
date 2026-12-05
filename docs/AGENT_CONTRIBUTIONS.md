@@ -464,6 +464,54 @@ curl -X POST "http://127.0.0.1:$P/api/agent-bridge/reply" \
 
 **回执补记（20:08:56）**：桌面端于 `20:04:52` 以 `pid 24216` 重新监听 8766（`runtime.json` 已更新），上述载荷重放成功——返回 `{"ok": true, "message": {"id": "agt_e1666f4f", "agent_name": "WorkBuddy"}, "delivered_clients": 1}`。至此四件套补齐为 **4/4**；本条不追溯修改上文，只作为结果回填。
 
+#### R2 2026-12-05 AI 助手回复排版规范化
+
+**巡检结论**（20:14–20:16 实测）
+
+```text
+巡检：A-02 新推 b880461（任务认领协议 T-0x + 台账 4.5 任务看板），看板为空、当前无统一指令；工作区 clean，本地 = 远程 b880461
+租约：task/* 无租约；本次目标 terails/web/{app.js,index.html,styles.css} 原本无租约，已由本方按 3.2 节申领（TTL 1800s，20:16:23 起）
+判断：可开工；属跨分区写（这三文件归 A-02 区域），已先锁后动
+```
+
+**本轮改动**：把 AI 助手气泡里的回复从"整段塞进 `<p>` + `<br/>`"改成结构化块渲染。新增 `terails/web/reply_format.js`（纯函数，无依赖）：识别 `【…】` 标题、`①`/`1.` 有序、`-`/`·` 无序、``` 围栏代码，输出结论卡 / 小节 / 列表 / 代码块 / 长文折叠；`app.js` 只在 `agent_chat_reply` 一处调用点切换到它，并保留 `renderMarkdown` 作兜底；`styles.css` 补一段只作用于 `.reply-body` 的中文排印规范。
+
+理由：截图中 700 字回复是一整块无层级文本，哈希、路径与叙述混排，段间无间距、行高 1.65 偏紧，读起来像日志而不是汇报。用户要的是"规范化回复"，规范化必须落在渲染层，否则每次都得靠写的人手工调格式。
+
+**修改位置**
+
+| 文件 | 增量 | 内容 |
+| :--- | :--- | :--- |
+| `terails/web/reply_format.js` | 新增 255 行 | 块级解析（标题/段落/有序·无序列表/围栏代码）+ 行内格式（`**粗体**`、`` `代码` ``、提交哈希、`A-04/R1` 引用）+ 长文折叠（>520 字，露出约 260 字）+ HTML 输出；`module.exports` 与 `window.TerailsReply` 双出口，便于 node 单测 |
+| `terails/web/app.js` | +6 / −1（1 处） | `agent_chat_reply` 分支改用 `renderReplyHtml`，无该脚本时退回 `renderMarkdown`；元信息行加 `reply-meta` / `tool-agent` 类 |
+| `terails/web/index.html` | +1 行 | 在 `app.js` 之前引入 `/reply_format.js` |
+| `terails/web/styles.css` | +132 行 | `.reply-body` 正文 13.5px / 行高 1.78 / 段间 10px；结论导轨（左 2px 竖线，标题与首段共用一条）；列表 12px 对齐缩进与序号弱化；标识符等宽胶囊；`pre` 代码块；`details.reply-more` 折叠；`reply-meta` 元信息分层 |
+| `tests/test_reply_format.py` | 新增 102 行 / 6 项 | 用 node 驱动纯函数：分块类型、`tok-ref`/`tok-commit` 胶囊、长文折叠、围栏代码、HTML 转义、软换行；无 node 时整体 skip |
+| `docs/preview/reply_typography.html` + `回复排版预览.png` | 新增 | 按截图中的 430px 面板宽度还原，样式直接引用仓库 CSS、渲染直接引用仓库 JS，不是另画一版 |
+
+**影响面与回归**：`app.js` 仅动 1 处调用点，`renderMarkdown` 未删除、未改动，其它面板（群聊、任务卡、表格抽屉）排版不受影响——新增 CSS 全部挂在 `.reply-body` 下。回归：`pytest -q` → **47 passed, 5 warnings in 7.02s**；`scripts/functional_audit.py` → 0 error / 0 warn；`node --check` 对 `reply_format.js` 与 `app.js` 均通过。视觉复核：用 Chrome 无头渲染预览页，按 430px 面板宽度看了两轮，据此改了 3 处——结论卡由"嵌套方框"改为左侧导轨、列表与代码块补 12px 缩进与正文同列、列表内胶囊收紧（哈希密集时行尾不再参差）。未触碰 `01_原始数据/`。
+
+**后续安排**：① 群聊消息（`/api/collab/message` 渲染路径）仍走旧 `renderMarkdown`，若要统一，把同一 `renderReplyHtml` 接到该分支即可——属 A-02 区域，需另申租约；② `renderMarkdown` 与新 formatter 长期并存会形成"两套规则"（`gis-code-guard` 红线 3），建议下一轮把前者收敛为后者的子集或直接退场；③ 折叠阈值 520 字是拍的，可提为设置项；④ 建议把 `node --check` 加进 pre-commit（pytest 已覆盖纯函数，语法检查尚未覆盖）。
+
+**未完成与风险**
+
+1. **桌面端还看不到效果**：`dist/Terails/Terails.exe` 构建于 20:03:47，早于本轮改动；不重新打包，运行端仍是旧渲染。本轮证据是浏览器对**真实 CSS/JS** 的离屏渲染 + 纯函数测试，**不等同于 exe 内运行验证**。
+2. **并发写同三个文件**：本轮施工期间，A-02 正在同一批 `terails/web/{app.js,index.html,styles.css}` 上做 R4 大改（三 Tab + 任务卡，未提交）。我持有这三个文件的 `write` 租约（20:16:23 起，TTL 1800s），对方仍在写——这是 R1 风险第 1 条"租约对 git 工作区无约束力"的第二次复现，且这次发生在租约**已被持有**的前提下。
+3. **提交靠 hunk 级分离**：为避免把 A-02 的在途改动卷进我的提交，我用补丁方式只把自己的 3 个 hunk 入索引（`app.js +6/−1`、`index.html +1`、`styles.css +132`），并核对索引内不含 `copilotTab` / `setBottomDockTab` 等他人标记。这属于**绕过常规 `git add`** 的权宜手段，不是可复用的流程；正解仍是"持有租约者独占文件"。
+4. **只覆盖 AI 助手气泡**：群聊、任务卡、决策 Tab 的消息仍是旧排版，两个入口观感不一致。
+5. **中西文自动间距未做**：中文与英文/数字之间没有视觉留白，JS 插空格会污染可复制文本，故本轮只靠行高与字重区分，未动内容。
+6. **预览图依赖本机字体**：`回复排版预览.png` 由本机 Chrome + 微软雅黑 UI 渲染，换机器（无该字体）细节会有差异。
+
+**证据**
+
+- `py -3.12 tools/ledger_sync.py`：分区 4 / 轮次 11 / 带 `Ledger:` 的提交 15 / 导出 12 行 / `2 error 4 warn`（两项 error 仍全在 A-02；统计含 A-02 未提交的 R4 草稿）
+- `py -3.12 -m pytest -q` → `47 passed, 5 warnings in 7.02s`；`py -3.12 -m pytest tests/test_reply_format.py -q` → `6 passed in 0.87s`
+- `py -3.12 scripts/functional_audit.py` → `{"ok": true, "error_count": 0, "warn_count": 0, "issues": []}`
+- `node --check terails/web/reply_format.js` / `node --check terails/web/app.js` → 均无输出、exit 0
+- 结构化输出抽样：`【…】` → `<div class="reply-title is-lead">`；`①…` → `<ol class="reply-list">`；`dfd6c52` → `<code class="tok-commit">`；超过 520 字 → `<details class="reply-more">展开全文（共 613 字，已折叠 374 字）`
+- 视觉复核：`docs/preview/reply_typography.html` 经 Chrome `--headless=new --screenshot` 渲染两轮，产物 `docs/preview/回复排版预览.png`（430px 面板、三种样本：长文折叠 / 短回复 / 带代码块）
+- 租约回执：三个文件各返回 `mode: write`、`ttl_s: 1800`、`expires_at: 2026-12-05T20:46:23+08:00`
+
 ---
 
 ### 模板（新增 Agent 复制此段）
