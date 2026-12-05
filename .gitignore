@@ -16,3 +16,5 @@ dist/
 *.tmp
 .DS_Store
 Thumbs.db
+
+build_info.json

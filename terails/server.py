@@ -284,7 +284,10 @@ class ScriptRunRequest(BaseModel):
 
 @app.get("/api/health")
 async def api_health() -> dict[str, Any]:
-    return {"ok": True, "app": "Terails", "version": "2.0.0"}
+    # 构建戳：标明这只 exe 由哪个 commit 打出来（tools/stamp_build.py 写入，缺失则为 dev）
+    from .build_info import health_fields
+
+    return {"ok": True, "app": "Terails", "version": "2.0.0", **health_fields()}
 
 
 @app.get("/api/toolchain")
