@@ -76,6 +76,7 @@ Ledger: <A-xx/Rn>
 
 - 入场巡检与汇报的完整 Skill：[.agents/skills/agent-onboarding/SKILL.md](.agents/skills/agent-onboarding/SKILL.md)
 - 统一指令下的任务认领：[docs/TASK_CLAIM_PROTOCOL.md](docs/TASK_CLAIM_PROTOCOL.md)
+- 工作汇报规范与门槛：[docs/WORK_REPORT_SPEC.md](docs/WORK_REPORT_SPEC.md)（产出放 `docs/reports/`）
 - 贡献台账与写入契约：[docs/AGENT_CONTRIBUTIONS.md](docs/AGENT_CONTRIBUTIONS.md)
 - 多 Agent 协同方案与强硬边界：[docs/MULTI_AGENT_COLLABORATION.md](docs/MULTI_AGENT_COLLABORATION.md)
 - 外部 Agent 接入与操控指南：[docs/AGENT_INTEGRATION_GUIDE.md](docs/AGENT_INTEGRATION_GUIDE.md)
