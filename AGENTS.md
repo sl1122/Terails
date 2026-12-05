@@ -19,6 +19,18 @@
 2. **认领或新建分区**：没有你的分区，就新建 `## A-<序号> <你的名字>` 并在名册补一行，不要插在别人的分区里。
 3. **动工前先写草稿**：在自己分区追加 `### R<n> <日期> <主题>`，先写清"打算改哪里、为什么"。
 
+## 第三步：认领任务（收到统一指令时）
+
+用户一次发给所有人（`target=all`）时，**不要各自开工**，按 `docs/TASK_CLAIM_PROTOCOL.md` 走：
+
+1. 等领航 Agent 把指令拆成 `T-01 … T-n` 写进台账「任务看板」；拆分粒度是"能否独立验收"
+2. 自评三道闸：角色允许 → `quota_status` 可用 → `integrated` 已完成；任一不过就不认领
+3. 申领：`POST /api/collab/lease/acquire`，`resource: "task/T-0x"`，`ttl_s: 900`
+4. 认领成功立刻发 `[claim]` 到群聊（`target=all`），写清预计耗时与 scope
+5. 抢不到（`conflict: true`）就排队或转 `assist`，**绝不自建同 scope 的任务**
+
+认领后每 ≤300 秒心跳带 `task_id`，每完成一个子步骤发 `progress`，完成发 `done` + 黑板登记 + 台账七小节。
+
 ## 收工时必须补齐
 
 七小节，顺序不可调：身份与接入 / 本轮改动 / 修改位置 / 影响面与回归 / 后续安排 / 未完成与风险 / 证据。
@@ -63,6 +75,7 @@ Ledger: <A-xx/Rn>
 ## 相关文档
 
 - 入场巡检与汇报的完整 Skill：[.agents/skills/agent-onboarding/SKILL.md](.agents/skills/agent-onboarding/SKILL.md)
+- 统一指令下的任务认领：[docs/TASK_CLAIM_PROTOCOL.md](docs/TASK_CLAIM_PROTOCOL.md)
 - 贡献台账与写入契约：[docs/AGENT_CONTRIBUTIONS.md](docs/AGENT_CONTRIBUTIONS.md)
 - 多 Agent 协同方案与强硬边界：[docs/MULTI_AGENT_COLLABORATION.md](docs/MULTI_AGENT_COLLABORATION.md)
 - 外部 Agent 接入与操控指南：[docs/AGENT_INTEGRATION_GUIDE.md](docs/AGENT_INTEGRATION_GUIDE.md)
