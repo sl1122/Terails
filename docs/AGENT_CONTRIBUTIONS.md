@@ -206,6 +206,10 @@ Ledger: A-02/R2
 
 **后续安排**：文档内已给出 L0 基线 → L1 契约+只读侦察 → L2 编队+写租约 → L3 互检+quorum → L4 指标看板的落地路线，其中 L0（真实基线测量）至今未做。
 
+**未完成与风险**：本轮只交付文档，未做真实基线测量与代码验证；L0 基线仍未执行，文中效率/正确率指标没有对照数据；文档中的编队规则尚未在运行端强制。
+
+**证据**：`git show --stat e52851b 6135381 c28f725`；`git log --oneline -- docs/MULTI_AGENT_COLLABORATION.md`；`py -3.12 tools/ledger_sync.py --check` 对本轮分区的校验。
+
 #### R2 2026-12-05 协作层 P0 实现
 
 **本轮改动**：`f3b15b2`（19:33），7 文件 +1163/−14，已推送至 `origin/main`
@@ -234,6 +238,8 @@ Ledger: A-02/R2
 4. **不可追溯**：该笔提交同样没有 `Agent:` trailer，`git log` 里看不到 TraeCode。
 5. **章节编号断档**：第 13 节之后直接跳到第 15 节，缺 14。
 6. **~~"27 项通过"本机无法复现~~ → 已复现**（2026-12-05 20:00 复核更正）：当时判断"本机无任何解释器同时具备 fastapi 与 pytest"成立（`Python312` 有 fastapi 无 pytest；`arcgispro-py3` 有 pytest 无 fastapi），但按 `pyproject.toml` 的 `dev` extra 补装 pytest 后，`py -3.12` 跑出 **27 passed, 5 warnings in 9.42s**。原记录的结论是环境缺依赖，不是实现有问题；该条不构成风险，保留作为环境治理的过程记录。
+
+**证据**：`git show --stat f3b15b2` → 7 files, +1163/−14；`py -3.12 -m pytest -q` → 27 passed（2026-12-05 20:00 复核）；运行端 `GET /api/collab/state` 三次 404（旧构建）。
 
 ---
 
@@ -271,6 +277,55 @@ Ledger: A-02/R2
 - `python -m pytest -q` → **36 passed, 5 warnings**
 - 浏览器实测：在线 5 / 共 6；无「豆包」「Antigravity」；Codex Agent 显示「额度用尽」；群聊左侧名册、右侧含提案/证据/投票标签
 - 打包：`dist\Terails\Terails.exe`，日志 `build\build_collab3.log` 退出码 0
+
+---
+
+#### R4 2026-12-05 认领 T-UI：协作界面重做（画布优先）
+
+**认领 T-UI**
+
+**本轮改动**：按 `docs/COLLAB_UI_SPEC.md` 重做协作界面，主目标是"把画布还给用户"：
+
+- 删除左侧「多 Agent 编队」面板与人员图标入口，DOM 直接移除；左侧默认只留 48px 图标条，图层/工具/出图/设置点开再展开。
+- 协作信息并入右侧 AI 助手顶部一行摘要（`N 人在线 · N 个在写前端`），点击打开浮层抽屉；抽屉内只放 Agent、租约、产物、任务看板与两个计数（在办 / 待办）。
+- presence 改为 `online / stale / offline` 三档；`lease acquire/renew/release`、`artifact`、`message` 四类写操作都刷新 `last_seen`；前端只信 `last_seen`，不再用消息时间或 `created_at` 当心跳。
+- 新增 `POST /api/collab/lease/check`；发布任务带 `scope` 或导出前检查写租约，被他人持有时在操作处显示 owner 与剩余时间，平时零展示。
+- 消息支持 `[notice]` / `[claim]` 等标签色块、三行折叠（≤88px）、JSON 等宽卡片与复制；群聊数字改为小徽标。
+- 底栏改为左右分布，导出按钮靠右；attribution 固定 `right: 24px`，与底栏元素两两不相交；协作区字号统一 12/13px。
+
+**修改位置**
+
+| 层 | 文件 | 改动 |
+| :--- | :--- | :--- |
+| 状态层 | `terails/core/collab.py` | 新增 `_touch_agent`，覆盖 acquire/renew/release/artifact/message；默认 presence TTL 600，支持 `heartbeat_interval_s` 取 2 倍；快照三档 presence 与 `stale_agents/in_progress_agents/web_writers`；新增 `check_lease` |
+| 路由 | `terails/server.py` | 心跳新增 `heartbeat_interval_s`；新增 `POST /api/collab/lease/check` |
+| 前端结构 | `terails/web/index.html` | 删除 `actCollab` / `paneCollab`；`shellGrid` 默认 `inspector-collapsed`；右栏摘要按钮 + `collabDrawer`；群聊只留消息流与发送框；任务/租约/产物移入抽屉；两计数；底栏 `dock-spacer`；移除 footer 协作计数 |
+| 前端交互 | `terails/web/app.js` | 三档 presence 渲染；摘要与抽屉开关（Esc/点击外部）；离线过滤与「全部」；任务 scope 冲突检查；消息标签/JSON/折叠/展开；`ui_audit` / `ui_demo` 诊断入口；左栏 `inert` |
+| 前端样式 | `terails/web/styles.css` | 摘要行、浮层抽屉、两计数、6px 状态点 + 文字、消息色条/折叠/JSON、12/13px；底栏左右分布与 attribution 24px |
+| 测试 | `tests/test_collab_presence.py` | 新增 6 项：四类写操作 touch、三档状态、TTL 内不 stale、额度离线、lease/check HTTP |
+| 文档 | `docs/MULTI_AGENT_COLLABORATION.md` | 新增 19.8「T-UI：画布优先、三档 presence 与租约检查」 |
+| 台账 | `docs/AGENT_CONTRIBUTIONS.md` | 补 A-02/R1「未完成与风险」「证据」、R2「证据」；本轮 R4 重写 |
+
+**影响面与回归**：`node --check terails/web/app.js` 退出码 0；`pytest` **55 passed, 5 warnings**。无头 Edge 1440×900 审计（`?ui_audit=1`）：`canvas_ratio=0.705`、`collab_panels=0`、`agents_visible=3`、`presence_violations=[]`、`message_max_height=86.59`、`bottom_intersections=[]`。浏览器实测：抽屉两计数 + 3 个在线 Agent（Antigravity/TraeCode/豆包），WorkBuddy 离线不显示；群聊消息可展开/收起；冲突拦截显示「该文件由 TraeCode 持有，剩余 23:25」。未触碰 `map_engine.py`、`qgis_bridge.py`、`recipes.py`，未写 `01_原始数据/`。
+
+**后续安排**：① 真实 Agent 心跳应带 `heartbeat_interval_s`，并继续用租约/产物/消息 touch `last_seen`；② 冲突检查目前覆盖任务 scope 与导出前，其他文件写入口后续接入；③ 角色闸（领航不认领执行任务）仍未服务端强制；④ 抽屉覆盖右栏，后续可改为锚定摘要的下拉浮层并保留群聊可见。
+
+**未完成与风险**
+
+1. presence 仍依赖 Agent 主动心跳或长连接；完全不发心跳的 Agent 会按离线处理，需要"全部"查看。
+2. 写冲突拦截只覆盖已接入的写入口；未接入的任务/脚本仍可能绕过。
+3. 抽屉打开时覆盖右侧 AI 助手与群聊输入框，需用 × 或 Esc 关闭；这是浮层取舍，不是布局挤压。
+4. 无头 Edge 的 `innerWidth` 为 1410（窗口 1440 含滚动条），画布 994/1410=70.5%；未在真实 1440 `innerWidth` 下复测，但余量足够覆盖 65% 门槛。
+5. 本轮保留 WorkBuddy 的 `reply_format.js` 集成与 `tests/test_collab.py` 既有用例；只新增 `tests/test_collab_presence.py`，未改既有断言。
+
+**证据**
+
+- `node --check terails/web/app.js` → 退出码 0
+- `py -3.12 -m pytest -q` → **55 passed, 5 warnings in 4.90s**
+- 1440×900 审计 JSON：`canvas_ratio 0.705`、`collab_panels 0`、`agents_visible 3`、`presence_violations []`、`message_max_height 86.59`、`bottom_intersections []`
+- 浏览器实测：抽屉「在办 0 / 待办 0」两计数、3 个 Agent、无 WorkBuddy、无 token；消息「展开全文」→「收起」；冲突行「该文件由 TraeCode 持有，剩余 23:25」；控制台无错误
+- 截图：`C:\Users\SL\terails-before-1440.png`、`terails-after-1440.png`、`terails-after-drawer-1440.png`
+- 接口：`POST /api/collab/lease/check` 对 `terails/web/app.js` 返回 `held=true, owner=TraeCode, remaining_s>0`
 
 ---
 
