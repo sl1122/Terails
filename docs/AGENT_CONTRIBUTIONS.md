@@ -387,6 +387,57 @@ Ledger: A-02/R2
 
 **证据**：`py -3.12 tools/ledger_sync.py --check` → 分区 4 / 轮次 8 / 带 Ledger 的提交 12，2 error / 3 warn；`git log -- terails/` 三次提交时间；`git status` clean；exe mtime 20:03:47
 
+#### R6 2026-12-05 工作汇报规范与首份中期汇报
+
+**本轮改动**：新增 `docs/WORK_REPORT_SPEC.md`（G1–G5 门槛、七节结构、C1–C5 冲突分类、五类行业参照）与 `tools/report_build.py`（自动产出证据附录），并按规范出了首份中期汇报。
+
+**修改位置**
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `docs/WORK_REPORT_SPEC.md` | 新建：门槛自检、七节结构、冲突五类与 D-xx 决策单、写作红线、一页提示词 |
+| `tools/report_build.py` | 新建：git 区间明细、按 Agent/目录汇总、跨 Agent 触碰文件、无署名提交、台账校验、运行端快照、构建对齐判定 |
+| `docs/reports/2026-12-05-多Agent协作阶段汇报.md` | 新建：`f3b15b2..4fa6d46` 实测，14 笔提交，四门禁未过，判为中期 |
+| `AGENTS.md` | 文档索引补汇报规范一行 |
+
+**影响面与回归**：纯新增，未触碰运行时代码；`report_build.py` 只读 git 与 `/api/collab/state`，无写入。
+
+**后续安排**：P0 三项（坐标系裁定、构建可追溯、清台账 error）已写入报告第 6 节，其中构建可追溯在 R7 落地。
+
+**未完成与风险**
+
+1. 首份报告的 G4 未过（台账 3 error，全在 A-02 / A-04 分区），所以只能出中期，不能算竣工。
+2. `decisions.jsonl` 为空，D-01 坐标系分歧无裁定留痕，属于规范明令禁止的"冲突消失但未解决"。
+3. 报告篇幅 242 行超出初版 200 行上限，已把规范改为"正文 160 行、附录不计"。
+
+**证据**：`py -3.12 tools/report_build.py --since f3b15b2` 输出 14 笔提交 / 38 文件次 / +2063 −106；`ledger_sync --check` 3 error 4 warn；报告第 7 节即脚本原文
+
+#### R7 2026-12-05 构建戳：/api/health 回显 commit（R-01 收口）
+
+**本轮改动**：把"哪个 exe 对应哪个 commit"从时间戳猜测改成显式声明。`tools/stamp_build.py` 打包前写 `build_info.json`，`terails/build_info.py` 多路径查找，`/api/health` 增 `commit` / `built_at` / `dirty` 三字段。
+
+**修改位置**
+
+| 文件 | 内容 |
+| :--- | :--- |
+| `tools/stamp_build.py` | 新建：写戳（commit / 分支 / dirty / dirty_files / 时间）、`--check` 比对、`--dist` 打包后补副本 |
+| `terails/build_info.py` | 新建：按 `_MEIPASS` → 包目录 → 仓库根 → exe 同目录顺序查找，缺失返回 `dev` |
+| `terails/server.py` | 仅 `/api/health` 一处：返回值合并 `health_fields()` |
+| `.gitignore` | 忽略 `build_info.json`（构建产物，不入库） |
+| `Terails.spec` | 加 `datas` 打进 `_MEIPASS`；**该文件被 `*.spec` 规则忽略，改动不入库**，故留 `--dist` 兜底 |
+
+**影响面与回归**：只增字段不改既有语义，`/api/health` 原有 `ok` / `app` / `version` 不变；实测 `asyncio.run(api_health())` 返回 `commit=4fa6d46 built_at=2026-12-05 20:23:08 dirty=True`。
+
+**后续安排**：① 下一次打包由任何一方执行时，必须先跑 `py -3.12 tools/stamp_build.py`，再 `pyinstaller Terails.spec`，完成后 `--dist` 补副本；② 报告里的 G5 判定改为读 `/api/health` 的 `commit` 与 `git rev-parse --short HEAD` 比对，不再比 mtime。
+
+**未完成与风险**
+
+1. **本轮未重新打包**：桌面端当时已被其他 Agent 关闭重建，为避免反复打断运行端，只落地机制，`dist` 里的 exe 仍是旧构建（不带 commit 字段）。
+2. **`*.spec` 不入库**：构建配置没有版本管理，别人克隆无法复现构建，属 G5 的根因之一。建议 `git add -f Terails.spec`，需用户拍板是否改这条 ignore 策略。
+3. **server.py 并发写**：该文件当时有他人 58 行未提交改动（任务看板 API）。本次只暂存自己的 `health` 那一个 hunk，未改也未提交他人内容；对方提交时不会互相覆盖。
+
+**证据**：`py -3.12 -c "from terails.build_info import health_fields; print(health_fields())"` → `{'commit': '4fa6d46', ..., 'dirty': True}`；`git diff --cached --name-only` 提交前仅含 `.gitignore`、`terails/build_info.py`、`terails/server.py`、`tools/stamp_build.py`；提交 `1ca3758`（151 insertions, 1 deletion）
+
 ---
 
 ### A-04 WorkBuddy（桌面 AI 工作台 Agent）
