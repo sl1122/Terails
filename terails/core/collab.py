@@ -1,8 +1,11 @@
-"""多 Agent 协作状态层：租约、黑板、消息与升级记录。
+"""多 Agent 协作状态层：写意图、黑板、消息与升级记录。
 
 设计原则（对应 docs/MULTI_AGENT_COLLABORATION.md）：
 - 状态落在工作区 `.collab/` 下，与原始数据隔离，不写入任何业务数据。
-- 单写多读：同一资源同一时刻只允许一个未过期的 write 租约。
+- 主树与所有 linked worktree（`wt-Axx`）共享同一份 `.collab/`：经 `git-common-dir`
+  归一化到主仓库根，否则各树各写一份 `tasks.json`，认领在 A 树、B 树查不到。
+- 单写多读（方案 A）：**任务即写意图**——`running` 任务的 `scope` 就是当前占用，
+  不再单独维护租约生命周期；`/api/collab/lease/*` 仅作老客户端兼容保留。
 - 黑板只认已登记版本：产物带版本、哈希与 QA 状态。
 - 仅记录与裁决，不代替 Agent 执行分析。
 """
@@ -11,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import threading
 import time
@@ -53,18 +57,109 @@ def _as_list(value: Any) -> list[str]:
 
 
 def _norm_scope(value: str) -> str:
-    return str(value or "").strip().replace("\\", "/").rstrip("/").lower()
+    """路径归一：反斜杠改斜杠、消掉 `./` 与 `a/../`、去尾部斜杠、统一小写。
+
+    冲突判定、scope 微胶囊、预检回包都走这一个口径，避免「`./app.js` 与 `app.js`
+    不算同一个文件」这类假阴性——Windows 下大小写不敏感，统一 lower 才能对齐。
+    """
+    text = str(value or "").strip().replace("\\", "/")
+    if not text:
+        return ""
+    text = posixpath.normpath(text)
+    if text in ("", ".", "/"):
+        return ""
+    return text.lstrip("/").lower()
+
+
+def _scope_hit(raw: list[str], scope: list[str]) -> str:
+    """返回第一对与 `scope` 重叠的请求路径原文；无重叠返回空串。
+
+    重叠含两种情况：同一文件，或一方是另一方的目录前缀（写 `terails/web` 与写
+    `terails/web/app.js` 会互相踩）。
+    """
+    wanted = [(_norm_scope(item), str(item)) for item in raw if _norm_scope(item)]
+    existing = [_norm_scope(item) for item in scope if _norm_scope(item)]
+    for norm, original in wanted:
+        for other in existing:
+            if norm == other or norm.startswith(other + "/") or other.startswith(norm + "/"):
+                return original
+    return ""
 
 
 def _scopes_overlap(left: list[str], right: list[str]) -> bool:
     """按独占资源名判定冲突；前缀目录视为同一资源。"""
-    lhs = {_norm_scope(item) for item in left if _norm_scope(item)}
-    rhs = {_norm_scope(item) for item in right if _norm_scope(item)}
-    for a in lhs:
-        for b in rhs:
-            if a == b or a.startswith(b + "/") or b.startswith(a + "/"):
-                return True
-    return False
+    return bool(_scope_hit(list(left or []), list(right or [])))
+
+
+def _git_common_root(start: Path) -> Path | None:
+    """向上找到 `.git`，返回**主仓库根**；linked worktree 经 `commondir` 归一。
+
+    不走 `git rev-parse` 子进程：桌面端可能在无 git 的机器上跑，而且每次心跳都
+    起进程太贵。`.git` 是目录即普通仓库；是文件则内容为 `gitdir: <path>`，
+    worktree 的 `<path>/commondir` 指回主仓库 `.git`，其父目录即主树根。
+    """
+    cur = start
+    for _ in range(16):
+        dot = cur / ".git"
+        if dot.is_dir():
+            return cur
+        if dot.is_file():
+            try:
+                text = dot.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                return None
+            if not text.lower().startswith("gitdir:"):
+                return None
+            raw = text.split(":", 1)[1].strip().strip('"')
+            if not raw:
+                return None
+            gitdir = Path(raw)
+            if not gitdir.is_absolute():
+                gitdir = cur / gitdir
+            common = gitdir
+            try:
+                cd = (gitdir / "commondir").read_text(encoding="utf-8", errors="replace").strip()
+                if cd:
+                    common = gitdir / cd
+            except OSError:
+                pass
+            try:
+                common = Path(os.path.normpath(str(common)))
+            except (OSError, ValueError):
+                return None
+            return common.parent if common.name.lower() == ".git" else None
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return None
+
+
+def _intent_from_task(task: dict[str, Any], now: datetime) -> dict[str, Any] | None:
+    """把 `running` 任务折成一条写意图；非 running / 认领已过期返回 None。
+
+    方案 A 的单一事实源就在这里：没有 leases.json 里的第二份锁，任务结束即意图消失。
+    """
+    if task.get("status") != "running":
+        return None
+    exp = _parse_iso(task.get("claim_expires_at", ""))
+    if exp is None or exp <= now:
+        return None
+    claimed = _parse_iso(task.get("claimed_at", ""))
+    ttl = max(0, int((exp - claimed).total_seconds())) if claimed else 0
+    scope = _as_list(task.get("scope"))
+    return {
+        "task_id": str(task.get("task_id") or ""),
+        "owner": str(task.get("claimed_by") or ""),
+        "owner_id": str(task.get("claimed_by_id") or ""),
+        "goal": str(task.get("goal") or ""),
+        "scope": scope,
+        "scope_norm": [_norm_scope(item) for item in scope],
+        "acquired_at": str(task.get("claimed_at") or ""),
+        "expires_at": str(task.get("claim_expires_at") or ""),
+        "remaining_s": max(0, int((exp - now).total_seconds())),
+        "ttl_s": ttl,
+    }
 
 
 class CollabStore:
@@ -80,10 +175,21 @@ class CollabStore:
     # ---------- 基础读写 ----------
 
     def _base_dir(self, workspace: str) -> Path:
+        """协作状态目录：`<主仓库根>/.collab`。
+
+        传入路径只要是 Git 仓库或 linked worktree 里的任意子目录，都归一化到主树根；
+        主树与 `wt-A01/wt-A02` 于是共用一份 `agents.json` / `tasks.json`。不是仓库时
+        （测试的 tmp_path、纯数据目录）保持原行为，落在 `<workspace>/.collab`。
+        """
         raw = str(workspace or "").strip()
         if not raw:
             return Path.home() / ".terails" / "collab"
-        return Path(raw) / ".collab"
+        try:
+            root = Path(raw).expanduser().resolve()
+        except OSError:
+            root = Path(os.path.abspath(raw))
+        shared = _git_common_root(root)
+        return (shared or root) / ".collab"
 
     def _ws_key(self, workspace: str, agent_id: str) -> tuple[str, str]:
         """长连接在场状态的键：工作区目录 + agent_id（Windows 下忽略大小写）。"""
@@ -351,23 +457,105 @@ class CollabStore:
             return {"ok": True, "released": True}
 
     def check_lease(self, workspace: str, resource: str) -> dict[str, Any]:
+        """老接口：只问单个资源。现与任务 scope 合并判定（方案 A 的主导占用来路）。"""
         key = str(resource or "").strip()
+        res = self.check_write_intents(workspace, [key])
+        conflicts = res.get("conflicts") or []
+        if not conflicts:
+            return {"ok": True, "held": False, "resource": key}
+        first = conflicts[0]
+        return {
+            "ok": True,
+            "held": True,
+            "resource": key,
+            "owner": first.get("owner") or "",
+            "expires_at": first.get("expires_at") or "",
+            "remaining_s": int(first.get("remaining_s") or 0),
+            "kind": first.get("kind") or "lease",
+            "task_id": first.get("task_id") or "",
+            "reason": first.get("reason") or "",
+        }
+
+    # ---------- 写意图（方案 A：由任务派生） ----------
+
+    def write_intents(self, workspace: str) -> list[dict[str, Any]]:
+        """当前生效的写意图 = 未过期 `running` 任务的 scope，按到期时间升序。
+
+        只读，不落盘；过期认领由 `_purge_task_claims` 在写路径与 `snapshot` 统一回收。
+        """
+        data = self._load_tasks(workspace)
+        now = _now()
+        intents = [
+            intent
+            for intent in (_intent_from_task(task, now) for task in data.get("tasks", {}).values())
+            if intent
+        ]
+        intents.sort(key=lambda item: item.get("expires_at") or "")
+        return intents
+
+    def check_write_intents(self, workspace: str, files: Any) -> dict[str, Any]:
+        """只读预检：这批文件是否撞上 running 任务的 scope（或遗留的显式租约）。
+
+        给 UI 在「发布任务」前探路用，不写任何状态。任务与租约两路都查——方案 A 之后
+        任务不再建租约，但老客户端仍可能直接 acquire，漏查会放过真冲突。
+        """
+        raw = _as_list(files)
+        wanted = [item for item in raw if _norm_scope(item)]
+        if not wanted:
+            return {"ok": True, "blocked": False, "files": [], "conflicts": []}
+
+        conflicts: list[dict[str, Any]] = []
         with self._lock:
-            data = self._load_leases(workspace)
-            self._purge_expired(data)
-            lease = data["leases"].get(key)
-            if not lease:
-                return {"ok": True, "held": False, "resource": key}
-            exp = _parse_iso(lease.get("expires_at", ""))
-            remaining = max(0, int((exp - _now()).total_seconds())) if exp else 0
-            return {
-                "ok": True,
-                "held": True,
-                "resource": key,
-                "owner": lease.get("owner") or "",
-                "expires_at": lease.get("expires_at") or "",
-                "remaining_s": remaining,
-            }
+            for intent in self.write_intents(workspace):
+                hit = _scope_hit(wanted, intent.get("scope") or [])
+                if not hit:
+                    continue
+                conflicts.append(
+                    {
+                        "kind": "task",
+                        "task_id": intent["task_id"],
+                        "owner": intent["owner"],
+                        "owner_id": intent["owner_id"],
+                        "resource": hit,
+                        "expires_at": intent["expires_at"],
+                        "remaining_s": intent["remaining_s"],
+                        "reason": f"任务 {intent['task_id']} 正在写该路径",
+                    }
+                )
+
+            leases = self._load_leases(workspace)
+            self._purge_expired(leases)
+            for rec in leases.get("leases", {}).values():
+                resource = str(rec.get("resource") or "")
+                hit = _scope_hit(wanted, [resource])
+                if not hit:
+                    continue
+                exp = _parse_iso(rec.get("expires_at", ""))
+                remaining = max(0, int((exp - _now()).total_seconds())) if exp else 0
+                lowered = resource.lower()
+                conflicts.append(
+                    {
+                        "kind": "lease",
+                        "task_id": resource[5:] if lowered.startswith("task/") else "",
+                        "owner": str(rec.get("owner") or ""),
+                        "owner_id": "",
+                        "resource": hit,
+                        "expires_at": str(rec.get("expires_at") or ""),
+                        "remaining_s": remaining,
+                        "reason": f"{rec.get('owner') or '其他 Agent'} 持有写租约",
+                    }
+                )
+
+        # 同一 owner 同一路径只报一次：任务意图与遗留 task/T-xx 租约常指向同一份占用
+        deduped: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for item in sorted(conflicts, key=lambda x: int(x.get("remaining_s") or 0), reverse=True):
+            key = (str(item.get("owner") or ""), str(item.get("resource") or ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(item)
+        return {"ok": True, "blocked": bool(deduped), "files": wanted, "conflicts": deduped}
 
     # ---------- 黑板 ----------
 
@@ -450,8 +638,8 @@ class CollabStore:
         return rec
 
     # ---------- 任务卡与自主认领 ----------
-    # 任务单落在 tasks.json，认领锁复用 leases.json 的 task/T-0x 租约。
-    # 规则见 docs/TASK_CLAIM_PROTOCOL.md：一个任务只有一个持有者，认领即承诺。
+    # 任务单落在 tasks.json，**任务自身就是写意图**（方案 A）：认领即生效、完成即释放，
+    # 不再维护第二份租约状态。规则见 docs/TASK_CLAIM_PROTOCOL.md：一个任务只有一个持有者。
 
     def _tasks_path(self, workspace: str) -> Path:
         return self._base_dir(workspace) / "tasks.json"
@@ -473,7 +661,10 @@ class CollabStore:
         return None
 
     def _purge_task_claims(self, data: dict[str, Any], workspace: str) -> list[dict[str, Any]]:
-        """认领租约过期即回池，记录 attempted_by，换人执行。"""
+        """认领过期即回池，记录 attempted_by，换人执行。
+
+        `workspace` 只为保持既有调用签名（方案 A 之后这里不再需要释放租约）。
+        """
         now = _now()
         released: list[dict[str, Any]] = []
         for task in data.get("tasks", {}).values():
@@ -482,15 +673,12 @@ class CollabStore:
             exp = _parse_iso(task.get("claim_expires_at", ""))
             if exp is None or exp > now:
                 continue
-            holder = str(task.get("claimed_by") or "")
-            if holder:
-                self.release_lease(workspace, f"task/{task['task_id']}", holder)
             task["status"] = "pending"
             task["claimed_by"] = ""
             task["claimed_by_id"] = ""
             task["claimed_at"] = ""
             task["claim_expires_at"] = ""
-            task["last_release_reason"] = "认领租约过期，已回池"
+            task["last_release_reason"] = "认领超时，已回池"
             task["updated_at"] = _iso(now)
             released.append(task)
         return released
@@ -591,16 +779,12 @@ class CollabStore:
                 return {"ok": False, "error": f"任务 {tid} 已完成"}
             if task.get("status") == "running":
                 if self._task_holder(task, owner):
-                    holder = str(task.get("claimed_by") or owner)
-                    lease = self.renew_lease(workspace, f"task/{tid}", holder)
-                    if not lease.get("ok"):
-                        lease = self.acquire_lease(workspace, f"task/{tid}", holder, ttl, note or task.get("goal", ""))
-                    if not lease.get("ok"):
-                        return lease
-                    task["claim_expires_at"] = str(lease.get("lease", {}).get("expires_at") or "")
-                    task["updated_at"] = _iso()
+                    # 续命只改任务自身的认领窗口：方案 A 不再有第二份租约要一起续
+                    now_dt = _now()
+                    task["claim_expires_at"] = _iso(now_dt + timedelta(seconds=ttl))
+                    task["updated_at"] = _iso(now_dt)
                     self._write_json(self._tasks_path(workspace), data)
-                    return {"ok": True, "renewed": True, "task": task, "lease": lease.get("lease")}
+                    return {"ok": True, "renewed": True, "task": task}
                 return {
                     "ok": False,
                     "conflict": True,
@@ -640,26 +824,19 @@ class CollabStore:
 
             owner_name = str(agent.get("name") or owner)
             owner_id = str(agent.get("agent_id") or owner)
-            lease = self.acquire_lease(
-                workspace,
-                f"task/{tid}",
-                owner_name,
-                ttl,
-                note or f"认领 {tid}：{task.get('goal')}",
-            )
-            if not lease.get("ok"):
-                return lease
-            now = _iso()
+            now_dt = _now()
+            now = _iso(now_dt)
             attempts = list(task.get("attempted_by") or [])
             if owner_name not in attempts:
                 attempts.append(owner_name)
+            # 认领即生效写意图：只写任务自身，不再 acquire 一份 task/T-xx 租约
             task.update(
                 {
                     "status": "running",
                     "claimed_by": owner_name,
                     "claimed_by_id": owner_id,
                     "claimed_at": now,
-                    "claim_expires_at": str(lease.get("lease", {}).get("expires_at") or ""),
+                    "claim_expires_at": _iso(now_dt + timedelta(seconds=ttl)),
                     "updated_at": now,
                     "attempted_by": attempts,
                 }
@@ -677,7 +854,7 @@ class CollabStore:
                 agent_name=owner_name,
                 kind="claim",
             )
-            return {"ok": True, "task": task, "lease": lease.get("lease")}
+            return {"ok": True, "task": task}
 
     def renew_task(
         self,
@@ -696,16 +873,11 @@ class CollabStore:
                 return {"ok": False, "error": f"任务 {tid} 不存在"}
             if task.get("status") != "running" or not self._task_holder(task, owner):
                 return {"ok": False, "error": "只有当前持有者可以续约"}
-            holder = str(task.get("claimed_by") or owner)
-            lease = self.renew_lease(workspace, f"task/{tid}", holder)
-            if not lease.get("ok"):
-                lease = self.acquire_lease(workspace, f"task/{tid}", holder, ttl, task.get("goal", ""))
-            if not lease.get("ok"):
-                return lease
-            task["claim_expires_at"] = str(lease.get("lease", {}).get("expires_at") or "")
-            task["updated_at"] = _iso()
+            now_dt = _now()
+            task["claim_expires_at"] = _iso(now_dt + timedelta(seconds=ttl))
+            task["updated_at"] = _iso(now_dt)
             self._write_json(self._tasks_path(workspace), data)
-            return {"ok": True, "task": task, "lease": lease.get("lease")}
+            return {"ok": True, "task": task}
 
     def complete_task(
         self,
@@ -738,7 +910,6 @@ class CollabStore:
                     "updated_at": now,
                 }
             )
-            self.release_lease(workspace, f"task/{tid}", holder)
             self._write_json(self._tasks_path(workspace), data)
             body = f"[done] {tid} 完成 · {holder}"
             if result:
@@ -774,7 +945,6 @@ class CollabStore:
                     "updated_at": _iso(),
                 }
             )
-            self.release_lease(workspace, f"task/{tid}", holder)
             self._write_json(self._tasks_path(workspace), data)
             self.add_message(
                 workspace,
@@ -810,12 +980,19 @@ class CollabStore:
             decisions = self._read_jsonl(base / "decisions.jsonl", limit=30)
 
             now = _now()
+            intents = [
+                intent
+                for intent in (_intent_from_task(t, now) for t in tasks_data.get("tasks", {}).values())
+                if intent
+            ]
+            intents.sort(key=lambda item: item.get("expires_at") or "")
+            intent_owners = {item["owner"] for item in intents if item["owner"]}
             active_lease_owners = {
                 str(rec.get("owner") or "")
                 for rec in leases_raw.values()
                 if (_parse_iso(rec.get("expires_at", "")) or now) > now
             }
-            running_task_owners = {
+            running_task_owners = intent_owners | {
                 str(rec.get("claimed_by") or "")
                 for rec in tasks_data.get("tasks", {}).values()
                 if rec.get("status") == "running"
@@ -855,6 +1032,7 @@ class CollabStore:
                 item["offline_reason"] = offline_reason
                 item["has_lease"] = bool(active_lease_owners & owner_keys)
                 item["has_task"] = bool(running_task_owners & owner_keys)
+                item["has_write_intent"] = bool(intent_owners & owner_keys)
                 item["seconds_since_seen"] = age
                 item["ws_online"] = ws_on
                 item["ws_dropped"] = ws_dropped
@@ -875,9 +1053,14 @@ class CollabStore:
                 item["remaining_s"] = max(0, int((exp - now).total_seconds()))
                 leases.append(item)
             leases.sort(key=lambda x: x.get("expires_at") or "")
-            # 在写人数按租约去重统计（含非 web 目录）；web_writers 保留给“谁在改前端”的老口径
-            active_writers = {str(rec.get("owner") or "") for rec in leases}
-            web_writers = {
+            # 在写 = 任务写意图 ∪ 遗留显式租约（老客户端仍可能直接 acquire）；
+            # web_writers 保留“谁在改前端”的老口径，两路按同一前缀判定
+            writer_owners = intent_owners | {str(rec.get("owner") or "") for rec in leases}
+            web_writer_owners = {
+                item["owner"]
+                for item in intents
+                if any(str(scope).startswith("terails/web/") for scope in (item.get("scope_norm") or []))
+            } | {
                 str(rec.get("owner") or "")
                 for rec in leases
                 if str(rec.get("resource") or "").replace("\\", "/").startswith("terails/web/")
@@ -902,6 +1085,7 @@ class CollabStore:
                 "workspace": str(workspace or ""),
                 "agents": agents,
                 "leases": leases,
+                "write_intents": intents,
                 "artifacts": artifacts,
                 "tasks": tasks,
                 "messages": messages,
@@ -910,8 +1094,10 @@ class CollabStore:
                     "online_agents": sum(1 for a in agents if a.get("presence") == "online"),
                     "stale_agents": sum(1 for a in agents if a.get("presence") == "stale"),
                     "in_progress_agents": len({name for name in running_task_owners if name}),
-                    "active_writers": len({name for name in active_writers if name}),
-                    "web_writers": len({name for name in web_writers if name}),
+                    "running_tasks": task_stats["running"],
+                    "write_intents": len(intents),
+                    "active_writers": len({name for name in writer_owners if name}),
+                    "web_writers": len({name for name in web_writer_owners if name}),
                     "total_agents": len(agents),
                     "active_leases": len(leases),
                     "artifacts": len(artifacts),

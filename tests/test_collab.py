@@ -16,6 +16,24 @@ def _past_iso(seconds: int = 10) -> str:
     return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).astimezone().isoformat(timespec="seconds")
 
 
+def _make_worktree_layout(root: Path) -> tuple[Path, Path]:
+    """手工造「主树 + linked worktree」布局，不依赖 git 可执行文件。
+
+    主树：`<root>/main/.git/` 是目录，`worktrees/wt-a01/commondir` 写 `../..`；
+    工作树：`<root>/wt-a01/.git` 是文件，内容 `gitdir: <主树>/.git/worktrees/wt-a01`。
+    这正是 `git worktree add` 在磁盘上的真实形态。
+    """
+    main = root / "main"
+    gitdir = main / ".git" / "worktrees" / "wt-a01"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..", encoding="utf-8")
+
+    wt = root / "wt-a01"
+    (wt / "terails").mkdir(parents=True)
+    (wt / ".git").write_text(f"gitdir: {gitdir.as_posix()}\n", encoding="utf-8")
+    return main, wt
+
+
 def test_single_writer_lease(tmp_path: Path):
     store = CollabStore()
     ws = str(tmp_path)
@@ -274,3 +292,109 @@ def test_collab_http_endpoints(tmp_path: Path):
     assert body["stats"]["online_agents"] == 1
     assert body["stats"]["active_leases"] == 1
     assert body["stats"]["artifacts"] == 1
+
+
+# ---------- 方案 A：worktree 目录归一 + 写意图由任务派生 ----------
+
+
+def test_base_dir_shares_state_across_worktrees(tmp_path: Path):
+    """主树与 linked worktree 必须落到同一份 `.collab/`，否则各写一份 tasks.json。"""
+    main, wt = _make_worktree_layout(tmp_path)
+    store = CollabStore()
+    expected = (main / ".collab").resolve()
+
+    assert store._base_dir(str(main)).resolve() == expected
+    assert store._base_dir(str(main / "terails")).resolve() == expected, "主树子目录"
+    assert store._base_dir(str(wt)).resolve() == expected, "linked worktree 根"
+    assert store._base_dir(str(wt / "terails")).resolve() == expected, "worktree 子目录"
+
+    # 在工作树里发心跳，主树侧读到的必须是同一个 Agent
+    store.heartbeat(str(wt), {"agent_id": "a01", "name": "A-01"})
+    assert [a["agent_id"] for a in store.snapshot(str(main))["agents"]] == ["a01"]
+    assert (main / ".collab" / "agents.json").exists()
+    assert not (wt / ".collab").exists(), "工作树内不应再长出第二份 .collab"
+
+
+def test_base_dir_keeps_plain_directory_behavior(tmp_path: Path):
+    """非 Git 目录保持原行为，落在 `<workspace>/.collab`（测试与纯数据目录靠这条）。"""
+    plain = tmp_path / "data"
+    plain.mkdir()
+    store = CollabStore()
+    assert store._base_dir(str(plain)).resolve() == (plain / ".collab").resolve()
+
+
+def test_write_intent_derived_from_running_task(tmp_path: Path):
+    """认领即生效写意图：只写任务自身，不再产出第二份租约。"""
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(ws, {"agent_id": "trae", "name": "TraeCode", "role": "协调 Agent"})
+
+    task = store.create_task(ws, {"goal": "重做协作抽屉", "scope": "./terails/web/", "verify": "无横向溢出"})["task"]
+    assert store.claim_task(ws, task["task_id"], "TraeCode", ttl_s=600)["ok"] is True
+
+    snap = store.snapshot(ws)
+    assert snap["stats"]["running_tasks"] == 1
+    assert len(snap["write_intents"]) == 1
+    intent = snap["write_intents"][0]
+    assert intent["task_id"] == task["task_id"]
+    assert intent["owner"] == "TraeCode"
+    assert intent["scope_norm"] == ["terails/web"], "`./` 与尾斜杠要归一掉"
+    assert intent["remaining_s"] > 0 and intent["ttl_s"] >= 590
+    assert snap["leases"] == [] and snap["stats"]["active_leases"] == 0
+    assert snap["stats"]["active_writers"] == 1
+    assert snap["agents"][0]["has_write_intent"] is True
+
+
+def test_write_intent_precheck_normalizes_paths(tmp_path: Path):
+    """预检要认 `./`、`\\`、大小写与目录前缀重叠，任务完成即放行。"""
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(ws, {"agent_id": "wb", "name": "WorkBuddy"})
+    tid = store.create_task(ws, {"goal": "改前端", "scope": "terails/web/"})["task"]["task_id"]
+    assert store.claim_task(ws, tid, "WorkBuddy", ttl_s=600)["ok"] is True
+
+    for probe in ("terails/web/app.js", "TERAILS\\WEB\\app.js", "./terails/web/styles.css", "terails\\web"):
+        res = store.check_write_intents(ws, [probe])
+        assert res["blocked"] is True, probe
+        assert res["conflicts"][0]["kind"] == "task"
+        assert res["conflicts"][0]["task_id"] == tid
+        assert res["conflicts"][0]["owner"] == "WorkBuddy"
+
+    assert store.check_write_intents(ws, ["terails/core/collab.py"])["blocked"] is False
+    assert store.check_write_intents(ws, [])["blocked"] is False
+
+    # 老接口向后兼容：单资源查询也要看得见任务占用
+    held = store.check_lease(ws, "terails/web/app.js")
+    assert held["held"] is True and held["kind"] == "task" and held["task_id"] == tid
+
+    # 换成反斜杠 + 全大写的 scope 去抢同一目录，必须被拦
+    second = store.create_task(ws, {"goal": "改样式", "scope": "TERAILS\\WEB\\STYLES.CSS"})["task"]
+    blocked = store.claim_task(ws, second["task_id"], "WorkBuddy", 600)
+    assert blocked["ok"] is False and blocked["conflict"] is True
+    assert blocked["task_id"] == tid
+
+    assert store.complete_task(ws, tid, "WorkBuddy", result="完成")["ok"] is True
+    assert store.check_write_intents(ws, ["terails/web/app.js"])["blocked"] is False
+    assert store.snapshot(ws)["write_intents"] == []
+
+
+def test_write_intent_check_endpoint(tmp_path: Path):
+    ws = str(tmp_path)
+    client.post("/api/collab/heartbeat", json={"workspace": ws, "agent_id": "wb", "name": "WorkBuddy"})
+    tid = client.post(
+        "/api/collab/task", json={"workspace": ws, "goal": "改前端", "scope": "terails/web/"}
+    ).json()["task"]["task_id"]
+    client.post(
+        "/api/collab/task/claim", json={"workspace": ws, "task_id": tid, "owner": "WorkBuddy", "ttl_s": 300}
+    )
+
+    r = client.get(
+        "/api/collab/write-intents/check",
+        params=[("workspace", ws), ("files", "terails/web/app.js"), ("files", "terails/web/styles.css")],
+    )
+    body = r.json()
+    assert r.status_code == 200 and body["ok"] is True
+    assert body["blocked"] is True and body["conflicts"][0]["task_id"] == tid
+
+    r = client.get("/api/collab/write-intents/check", params={"workspace": ws, "files": "terails/core/x.py"})
+    assert r.json()["blocked"] is False

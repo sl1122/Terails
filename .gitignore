@@ -7,6 +7,7 @@ venv/
 .gis_advisor/
 .terails/
 .meridian/
+.collab/
 outputs/
 sandbox_runs/
 build/

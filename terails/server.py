@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import httpx
@@ -1182,6 +1182,20 @@ async def api_collab_lease_release(req: CollabLeaseActionRequest) -> dict[str, A
 async def api_collab_lease_check(req: CollabLeaseCheckRequest) -> dict[str, Any]:
     ws = _collab_workspace(req.workspace)
     return await asyncio.to_thread(collab_store.check_lease, ws, req.resource)
+
+
+@app.get("/api/collab/write-intents/check")
+async def api_collab_write_intents_check(
+    workspace: str = "",
+    files: list[str] | None = Query(default=None),
+) -> dict[str, Any]:
+    """只读预检：这批路径是否撞上 running 任务的 scope（或遗留的显式租约）。
+
+    方案 A 之后写意图由任务派生，UI 在「发布任务」前用它探路；支持
+    `?files=a&files=b` 与 `?files=a,b` 两种写法。不写任何状态。
+    """
+    ws = _collab_workspace(workspace)
+    return await asyncio.to_thread(collab_store.check_write_intents, ws, files or [])
 
 
 @app.post("/api/collab/artifact")

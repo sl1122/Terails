@@ -2812,18 +2812,48 @@ table.attr-table th {
   padding-right: 2px;
 }
 
+/* 抽屉里由 .collab-drawer-scroll 统一滚动，任务列表再套一层会出现双滚动条 */
+.collab-drawer .collab-task-list {
+  max-height: none;
+  overflow: visible;
+  padding-right: 0;
+}
+
 .collab-task-card {
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--fg-2);
-  border-radius: 7px;
-  background: var(--bg-1);
-  padding: 6px 8px;
+  position: relative;
+  overflow: hidden;
+  border: 0;
+  border-left: 2px solid var(--fg-2);
+  border-radius: 0 6px 6px 0;
+  background: var(--bg-2);
+  padding: 6px 9px 10px;
 }
 
 .collab-task-card.status-pending { border-left-color: var(--warn); }
 .collab-task-card.status-running { border-left-color: var(--ok); }
 .collab-task-card.status-done { border-left-color: #3b82f6; opacity: 0.82; }
 .collab-task-card.status-blocked { border-left-color: var(--danger); }
+
+/* 进行中的任务：底部 2px 极细剩余时间进度条（宽度=剩余占认领窗口的比例） */
+.task-remain {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: color-mix(in srgb, var(--fg-2) 14%, transparent);
+  pointer-events: none;
+}
+
+.task-remain > i {
+  display: block;
+  height: 100%;
+  background: color-mix(in srgb, var(--ok) 78%, transparent);
+  transition: width 240ms linear;
+}
+
+.task-remain.is-warm > i { background: color-mix(in srgb, var(--warn) 82%, transparent); }
+.task-remain.is-hot > i { background: color-mix(in srgb, var(--danger) 85%, transparent); }
 
 .collab-task-row {
   display: flex;
@@ -2837,14 +2867,16 @@ table.attr-table th {
   font-size: 11px;
   font-weight: 700;
   color: var(--fg-0);
+  letter-spacing: 0.02em;
 }
 
 .collab-task-status {
   font-size: 10px;
   padding: 0 6px;
-  border-radius: 999px;
+  border-radius: 3px;
   background: var(--bg-3);
   color: var(--fg-1);
+  letter-spacing: 0.02em;
 }
 
 .collab-task-card.status-running .collab-task-status { color: var(--ok); }
@@ -2856,6 +2888,28 @@ table.attr-table th {
   margin-top: 3px;
   line-height: 1.45;
   word-break: break-word;
+}
+
+/* scope 微胶囊：只露文件名，完整路径进 title；换行排布，长目录不再糊成一行 */
+.task-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.scope-pill {
+  max-width: 100%;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font-size: 10.5px;
+  line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .collab-task-meta,
@@ -2986,14 +3040,14 @@ table.attr-table th {
   align-items: center;
   gap: 5px;
   min-width: 0;
-  max-width: 150px;
+  max-width: 180px;
   height: 22px;
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--bg-2);
   color: var(--fg-1);
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1;
   cursor: pointer;
 }
@@ -3007,6 +3061,8 @@ table.attr-table th {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  /* 人数/项数每秒都可能变，等宽数字才不会让胶囊左右跳 */
+  font-variant-numeric: tabular-nums;
 }
 
 .summary-caret {
@@ -3155,33 +3211,43 @@ table.attr-table th {
   color: var(--ok);
 }
 
-/* 协作详情：贴着右栏左缘、浮在画布右侧的抽屉（COLLAB_UI_SPEC §2.2）。
-   旧版是 fixed + right:24，落点正好压在 370px 的右栏上，背后露出半截面板文字，
-   看起来像「窗口上又开了一个窗口」。改成相对右栏定位：right:100% 让它紧贴面板左缘，
-   面板宽度变化时自动跟随，既不盖面板也不挤布局。 */
+/* 协作详情：右栏内整幅覆盖（`inset: 0`）。
+   上一版贴栏浮在画布上（right:100%），虽然不盖面板，但仍压住地图右缘与缩放控件。
+   现在直接换掉右栏内容：不越界、不改布局宽度、中央地图零遮挡，也不再是「窗口套窗口」。 */
 .collab-drawer {
   position: absolute;
-  top: 0;
-  right: 100%;
-  z-index: 12;
-  width: 360px;
-  max-width: calc(100vw - 40px);
-  max-height: 100%;
+  inset: 0;
+  z-index: 14;
   display: flex;
   flex-direction: column;
   background: var(--bg-1);
-  border: 1px solid var(--border-strong);
-  border-right: 0;
-  border-radius: 10px 0 0 10px;
-  box-shadow: -10px 12px 40px rgba(0, 0, 0, 0.42);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   overflow: hidden;
   font-size: 12px;
   line-height: 1.45;
-  animation: collab-drawer-in 0.14s ease-out;
+  animation: collab-drawer-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 顶缘一道 1px 刻度光：暗色底上只留一条，给「仪器面板」的定位感，不做整圈描边 */
+.collab-drawer::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--ok) 55%, transparent) 22%,
+    transparent 62%
+  );
+  pointer-events: none;
+  z-index: 1;
 }
 
 @keyframes collab-drawer-in {
-  from { opacity: 0; transform: translateX(10px); }
+  from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: none; }
 }
 
@@ -3191,16 +3257,22 @@ table.attr-table th {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 36px;
-  padding: 0 10px;
+  height: 40px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-1) 72%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
+  backdrop-filter: blur(12px) saturate(130%);
   flex-shrink: 0;
+  position: relative;
+  z-index: 2;
 }
 
 .drawer-title {
   flex: 0 0 auto;
   font-size: 12.5px;
   font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--fg-0);
 }
 
@@ -3215,15 +3287,19 @@ table.attr-table th {
   align-items: baseline;
   gap: 4px;
   padding: 1px 7px;
-  border-radius: 999px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
   background: var(--bg-2);
   color: var(--fg-2);
-  font-size: 11px;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
 }
 
 .drawer-count strong {
-  color: var(--fg-1);
+  color: var(--fg-0);
+  font-family: var(--font-mono);
   font-weight: 600;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -3248,15 +3324,48 @@ table.attr-table th {
   color: var(--fg-0);
 }
 
-/* 卡片高度跟内容走（max-height 顶到右栏高度再内部滚动），
-   所以这里不能用 flex:1 —— basis 0 在自动高容器里会把可滚区压成 0 */
+/* 抽屉整幅占满右栏后高度是确定的，可滚区直接吃掉剩余空间（flex:1 在这里安全；
+   上一版卡片是自动高，flex:1 的 basis:0 才会把可滚区压成 0） */
 .collab-drawer-scroll {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   overflow-y: auto;
   padding: 2px 12px 14px;
+  /* 14px 网点底纹：数据少时下半屏不再是一块死黑，读起来像测绘用的方眼纸；
+     卡片本身不透明，正文可读性不受影响 */
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    color-mix(in srgb, var(--fg-2) 20%, transparent) 1px,
+    transparent 0
+  );
+  background-size: 14px 14px;
+}
+
+/* 4px 极细暗色滚动条：与暗底同色系，不抢内容；轨道透明，只留一条可拖的发丝。
+   刻意不写 `scrollbar-width: thin`——新版 Chromium 里它一旦生效就会接管滚动条，
+   把 ::-webkit-scrollbar 的 4px 覆盖回默认宽度（实测 10px）。 */
+.collab-drawer-scroll::-webkit-scrollbar,
+.collab-chat-log::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.collab-drawer-scroll::-webkit-scrollbar-track,
+.collab-chat-log::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.collab-drawer-scroll::-webkit-scrollbar-thumb,
+.collab-chat-log::-webkit-scrollbar-thumb {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--fg-2) 38%, transparent);
+}
+
+.collab-drawer-scroll::-webkit-scrollbar-thumb:hover,
+.collab-chat-log::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--fg-2) 62%, transparent);
 }
 
 /* 四段之间用发丝分隔 + 小节题目，不再给每段加整行 border 与居中大留白 */
@@ -3278,7 +3387,29 @@ table.attr-table th {
   margin-bottom: 6px;
   color: var(--fg-1);
   font-size: 11px;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
+}
+
+/* 小节题前一枚 4px 菱形刻度：测量仪表面的丝印标，比加粗字更像仪器而不是标题 */
+.drawer-section-head > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawer-section-head > span:first-child::before {
+  content: "";
+  width: 4px;
+  height: 4px;
+  background: color-mix(in srgb, var(--ok) 62%, var(--fg-2));
+  transform: rotate(45deg);
+  flex: 0 0 4px;
+}
+
+.section-hint {
+  color: var(--fg-2);
+  font-size: 10.5px;
+  letter-spacing: 0;
 }
 
 .drawer-section-head .btn-text {
@@ -3302,6 +3433,84 @@ table.attr-table th {
 .collab-drawer .collab-status,
 .collab-drawer .collab-tag {
   font-size: 12px;
+}
+
+/* ===== 成员卡：24px 角色语义微光头像 =====
+   协调=翠绿、审阅=湖蓝、执行=琥珀。微光用外扩阴影做，不描边——
+   暗底上一圈描边会显得像按钮，外扩光斑才像「正在通电的仪表灯」。 */
+.member-card {
+  --role: var(--ok);
+  align-items: center;
+  padding: 7px 9px;
+}
+
+.member-card.role-coord { --role: #34d399; }
+.member-card.role-review { --role: #38bdf8; }
+.member-card.role-exec { --role: #fbbf24; }
+
+.member-avatar {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--role) 16%, var(--bg-3));
+  color: color-mix(in srgb, var(--role) 88%, #ffffff);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--role) 34%, transparent),
+    0 0 10px color-mix(in srgb, var(--role) 22%, transparent);
+}
+
+/* 离线成员的灯要灭：降饱和度、收掉外扩光，避免「离线却还亮着」 */
+.member-card.is-offline .member-avatar {
+  background: var(--bg-3);
+  color: var(--fg-2);
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+.member-name {
+  color: var(--fg-0);
+  font-weight: 600;
+}
+
+/* 正在跑任务的成员：姓名旁挂等宽任务号，像贴了一块标签纸 */
+.member-task {
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid color-mix(in srgb, var(--role) 30%, var(--border));
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--role) 10%, transparent);
+  color: color-mix(in srgb, var(--role) 82%, var(--fg-0));
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+/* ===== 产物卡：左侧 2px QA 色条替代整圈厚重边框 ===== */
+.artifact-card {
+  position: relative;
+  padding: 6px 9px 6px 10px;
+  border: 0;
+  border-left: 2px solid var(--fg-2);
+  border-radius: 0 6px 6px 0;
+}
+
+/* 抽屉里的 .collab-row 底色优先级更高，这里显式压一层半透，让左侧色条成为唯一的结构线 */
+.collab-drawer .artifact-card {
+  background: color-mix(in srgb, var(--bg-2) 88%, transparent);
+}
+
+.artifact-card.qa-pass { border-left-color: var(--ok); }
+.artifact-card.qa-pending { border-left-color: color-mix(in srgb, var(--fg-2) 60%, transparent); }
+.artifact-card.qa-fail { border-left-color: var(--danger); }
+
+.artifact-card .collab-row-sub {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
 }
 
 /* 空态收成一行左对齐的小字：原来 .empty-tip 自带 20px 内边距与居中，
@@ -3573,13 +3782,15 @@ table.attr-table th {
   text-decoration: underline;
 }
 
-.lease-conflict {
+.task-conflict {
   margin-top: 6px;
   padding: 6px 8px;
-  border-left: 3px solid var(--warn);
-  background: color-mix(in srgb, var(--warn) 10%, var(--bg-1));
+  border-left: 2px solid var(--warn);
+  border-radius: 0 4px 4px 0;
+  background: color-mix(in srgb, var(--warn) 9%, var(--bg-1));
   color: var(--warn);
-  font-size: 12px;
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .collab-task-form input {

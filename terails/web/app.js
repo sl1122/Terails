@@ -59,7 +59,7 @@ const state = {
   selectedTable: "",
   lastOutput: "",
   uiErrors: [],
-  collab: { agents: [], leases: [], artifacts: [], tasks: [], messages: [], decisions: [], stats: {}, loaded: false },
+  collab: { agents: [], leases: [], write_intents: [], artifacts: [], tasks: [], messages: [], decisions: [], stats: {}, loaded: false },
   collabShowOffline: false,
   collabExpanded: new Set(),
   copilotTab: "chat",
@@ -1073,7 +1073,7 @@ function collabPresenceClass(a) {
 }
 
 function collabPresenceTitle(a) {
-  if (a.presence === "stale") return `租约或任务中，最后心跳 ${collabAgoText(a.seconds_since_seen)}`;
+  if (a.presence === "stale") return `任务进行中，最后心跳 ${collabAgoText(a.seconds_since_seen)}`;
   if (a.presence === "offline" && a.offline_reason) return a.offline_reason;
   return collabPresenceText(a);
 }
@@ -1107,28 +1107,37 @@ function collabRunningTaskOf(agent) {
   );
 }
 
-/** 该 Agent 持有的写租约（其次显示文件名）。 */
-function collabLeaseOf(agent) {
+/** 该 Agent 生效的写意图（方案 A：由 running 任务派生；老数据回落到遗留租约）。 */
+function collabWriteIntentOf(agent) {
   const keys = new Set([agent.agent_id, agent.name].filter(Boolean).map(String));
+  const intent = (state.collab?.write_intents || []).find(
+    (it) => keys.has(String(it.owner || "")) || keys.has(String(it.owner_id || ""))
+  );
+  if (intent) return intent;
   return (state.collab?.leases || []).find((l) => keys.has(String(l.owner || ""))) || null;
 }
 
-/** 执行态文案：task_id → 租约文件名 → 空闲 / 离线。 */
+/** 执行态文案：task_id → 正在写的文件 → 空闲 / 离线。 */
 function agentChipState(agent) {
   const task = collabRunningTaskOf(agent);
-  if (task) return { text: task.task_id || "执行中", task, lease: null };
-  const lease = collabLeaseOf(agent);
-  if (lease) return { text: collabBaseName(lease.resource), task: null, lease };
+  if (task) return { text: task.task_id || "执行中", task, intent: null };
+  const intent = collabWriteIntentOf(agent);
+  if (intent) {
+    const file = (intent.scope || [])[0] || intent.resource || "写入中";
+    return { text: collabBaseName(file), task: null, intent };
+  }
   const presence = collabPresenceClass(agent);
-  return { text: presence === "offline" ? "离线" : presence === "stale" ? "挂起" : "空闲", task: null, lease: null };
+  return { text: presence === "offline" ? "离线" : presence === "stale" ? "挂起" : "空闲", task: null, intent: null };
 }
 
 function agentChipTitle(agent, info) {
   const lines = [`${agent.name || agent.agent_id}｜${agent.role || "执行 Agent"}`];
   if (info.task) lines.push(`任务 ${info.task.task_id}：${info.task.goal || info.task.title || "进行中"}`);
-  else if (info.lease) lines.push(`写租约 ${info.lease.resource}（剩余 ${fmtCollabSeconds(info.lease.remaining_s)}）`);
-  else if (collabPresenceClass(agent) === "offline") lines.push(`离线：${agent.offline_reason || "心跳超时"}`);
-  else lines.push("当前无任务与写租约");
+  else if (info.intent) {
+    const files = (info.intent.scope || []).join("、") || info.intent.resource || "";
+    lines.push(`正在写 ${files}（剩余 ${fmtCollabSeconds(info.intent.remaining_s)}）`);
+  } else if (collabPresenceClass(agent) === "offline") lines.push(`离线：${agent.offline_reason || "心跳超时"}`);
+  else lines.push("当前无任务与写入");
   if (agent.seconds_since_seen != null) lines.push(`最近心跳 ${collabAgoText(agent.seconds_since_seen)}`);
   lines.push("点击设为群聊发送目标");
   return lines.join("\n");
@@ -1148,7 +1157,7 @@ function renderAgentStatusBar() {
           a.agent_id,
           collabPresenceClass(a),
           collabRunningTaskOf(a)?.task_id || "",
-          collabLeaseOf(a)?.resource || "",
+          collabWriteIntentOf(a)?.task_id || "",
         ].join(":")
       )
       .join(","),
@@ -1166,7 +1175,7 @@ function renderAgentStatusBar() {
     .map((a) => {
       const presence = collabPresenceClass(a);
       const info = agentChipState(a);
-      const pulse = presence === "online" && Boolean(info.task || info.lease);
+      const pulse = presence === "online" && Boolean(info.task || info.intent);
       const cls = [
         "agent-chip",
         presence === "offline" ? "is-offline" : "",
@@ -1182,6 +1191,14 @@ function renderAgentStatusBar() {
     })
     .join("");
   bar.classList.toggle("is-scrollable", bar.scrollWidth > bar.clientWidth + 1);
+}
+
+/** 角色语义色：协调=翠绿、审阅=湖蓝、执行=琥珀（对应 CSS role-coord / role-review / role-exec）。 */
+function collabRoleKey(role) {
+  const text = String(role || "");
+  if (/协调|领航|统筹|指挥/.test(text)) return "coord";
+  if (/审阅|复核|校核|审查|质检/.test(text)) return "review";
+  return "exec";
 }
 
 function renderCollabPane() {
@@ -1211,14 +1228,21 @@ function renderCollabPane() {
       ? agents
           .map((a) => {
             const cls = collabPresenceClass(a);
-            const sub = [a.role || "执行 Agent", a.task || "待命"];
+            const roleKey = collabRoleKey(a.role);
+            const running = collabRunningTaskOf(a);
+            const sub = [a.role || "执行 Agent"];
+            if (a.task) sub.push(a.task);
             if (a.presence === "offline" && a.offline_reason) sub.push(a.offline_reason);
-            if (a.presence !== "online" && a.seconds_since_seen != null) sub.push(collabAgoText(a.seconds_since_seen));
-            return `<div class="collab-row">
-        <span class="presence-dot ${cls}" title="${escapeHtml(collabPresenceTitle(a))}"></span>
+            else if (a.presence !== "online" && a.seconds_since_seen != null) sub.push(collabAgoText(a.seconds_since_seen));
+            const name = a.name || a.agent_id || "Agent";
+            return `<div class="collab-row member-card role-${roleKey} is-${cls}">
+        <span class="member-avatar" title="${escapeHtml(a.role || "执行 Agent")}">${escapeHtml(name.slice(0, 1))}</span>
         <div class="collab-row-main">
-          <div class="collab-row-title">${escapeHtml(a.name || a.agent_id)}</div>
-          <div class="collab-row-sub">${escapeHtml(sub.join(" · "))}</div>
+          <div class="collab-row-title">
+            <span class="member-name">${escapeHtml(name)}</span>
+            ${running ? `<span class="member-task mono">${escapeHtml(running.task_id || "")}</span>` : ""}
+          </div>
+          <div class="collab-row-sub" title="${escapeHtml(collabPresenceTitle(a))}">${escapeHtml(sub.join(" · "))}</div>
         </div>
         <span class="collab-status ${cls}">${escapeHtml(collabPresenceText(a))}</span>
       </div>`;
@@ -1227,37 +1251,22 @@ function renderCollabPane() {
       : `<div class="empty-tip">暂无 Agent</div>`;
   }
 
-  const leaseBox = $("collabLeaseList");
-  if (leaseBox) {
-    const leases = c.leases || [];
-    leaseBox.innerHTML = leases.length
-      ? leases
-          .map(
-            (l) => `<div class="collab-row">
-        <div class="collab-row-main">
-          <div class="collab-row-title">${escapeHtml(collabBaseName(l.resource))}</div>
-          <div class="collab-row-sub">${escapeHtml(l.owner || "")} · 剩余 ${fmtCollabSeconds(l.remaining_s)}</div>
-        </div>
-        <span class="collab-tag">写</span>
-      </div>`
-          )
-          .join("")
-      : `<div class="empty-tip">暂无租约</div>`;
-  }
-
   const artifactBox = $("collabArtifactList");
   if (artifactBox) {
     const artifacts = c.artifacts || [];
     artifactBox.innerHTML = artifacts.length
       ? artifacts
-          .map(
-            (a) => `<div class="collab-row">
+          .map((a) => {
+            const qa = String(a.qa_status || "PENDING").toUpperCase();
+            const qaKey = qa === "PASS" ? "pass" : qa === "FAIL" ? "fail" : "pending";
+            const hash = a.sha256 ? escapeHtml(String(a.sha256).slice(0, 8)) : "无哈希";
+            return `<div class="collab-row artifact-card qa-${qaKey}">
         <div class="collab-row-main">
           <div class="collab-row-title">${escapeHtml(collabBaseName(a.path))} <span class="collab-tag">v${Number(a.version || 0)}</span></div>
-          <div class="collab-row-sub">${escapeHtml(a.qa_status || "PENDING")} · ${a.sha256 ? escapeHtml(String(a.sha256).slice(0, 8)) : "无哈希"}</div>
+          <div class="collab-row-sub mono">${escapeHtml(qa)} · ${hash}</div>
         </div>
-      </div>`
-          )
+      </div>`;
+          })
           .join("")
       : `<div class="empty-tip">暂无产物</div>`;
   }
@@ -1410,12 +1419,21 @@ function collabTaskStatusText(status) {
   return "待认领";
 }
 
+/** 认领窗口内的剩余时间占比；拿不到窗口（老数据缺 claimed_at）时返回 null，不画进度条。 */
+function collabTaskProgress(task) {
+  const remaining = Number(task.remaining_s || 0);
+  const end = Date.parse(task.claim_expires_at || "");
+  const start = Date.parse(task.claimed_at || "");
+  if (!Number.isFinite(end) || !Number.isFinite(start) || end <= start) return null;
+  const total = (end - start) / 1000;
+  if (total <= 0) return null;
+  return { pct: Math.max(0, Math.min(100, (remaining / total) * 100)), total };
+}
+
 function renderCollabTasks() {
   const box = $("collabTaskList");
   if (!box) return;
   const tasks = state.collab?.tasks || [];
-  const pending = tasks.filter((t) => t.status === "pending").length;
-  const running = tasks.filter((t) => t.status === "running").length;
   if (!tasks.length) {
     box.innerHTML = `<div class="empty-tip">暂无任务</div>`;
     return;
@@ -1424,25 +1442,38 @@ function renderCollabTasks() {
     .slice(0, 12)
     .map((task) => {
       const status = task.status || "pending";
-      const scope = (task.scope || []).join("、");
       const holder = task.claimed_by || "";
       const remaining = Number(task.remaining_s || 0);
+      /* scope 渲染成紧凑文件微胶囊：只留文件名，完整路径进 title，长目录不再挤成一团 */
+      const pills = (task.scope || [])
+        .map((raw) => {
+          const text = String(raw || "").trim();
+          if (!text) return "";
+          return `<span class="scope-pill mono" title="${escapeHtml(text)}">${escapeHtml(collabBaseName(text))}</span>`;
+        })
+        .filter(Boolean)
+        .join("");
       const meta = [
-        scope ? `scope：${scope}` : "scope：未限定",
-        holder ? `持有：${holder}` : "",
+        holder ? `持有 ${holder}` : "",
         status === "running" && remaining ? `剩余 ${fmtCollabSeconds(remaining)}` : "",
       ]
         .filter(Boolean)
         .join(" · ");
+      const progress = status === "running" ? collabTaskProgress(task) : null;
+      const bar = progress
+        ? `<span class="task-remain${progress.pct < 15 ? " is-hot" : progress.pct < 40 ? " is-warm" : ""}" aria-hidden="true"><i style="width:${progress.pct.toFixed(1)}%"></i></span>`
+        : "";
       return `<div class="collab-task-card status-${escapeHtml(status)}">
         <div class="collab-task-row">
-          <span class="collab-task-id">${escapeHtml(task.task_id || "")}</span>
+          <span class="collab-task-id mono">${escapeHtml(task.task_id || "")}</span>
           <span class="collab-task-status">${escapeHtml(collabTaskStatusText(status))}</span>
         </div>
         <div class="collab-task-goal">${escapeHtml(task.goal || "")}</div>
-        <div class="collab-task-meta">${escapeHtml(meta)}</div>
+        ${pills ? `<div class="task-scope">${pills}</div>` : ""}
+        ${meta ? `<div class="collab-task-meta">${escapeHtml(meta)}</div>` : ""}
         ${task.verify ? `<div class="collab-task-verify">验收：${escapeHtml(task.verify)}</div>` : ""}
         ${task.result ? `<div class="collab-task-verify">结果：${escapeHtml(task.result)}</div>` : ""}
+        ${bar}
       </div>`;
     })
     .join("");
@@ -1481,10 +1512,10 @@ function updateCollabSummary() {
   const agents = c.agents || [];
   const stats = c.stats || {};
   const online = Number(stats.online_agents ?? agents.filter((a) => a.presence === "online").length);
-  const writers = Number(
-    stats.active_writers ?? new Set((c.leases || []).map((l) => l.owner).filter(Boolean)).size
+  const running = Number(
+    stats.running_tasks ?? (c.tasks || []).filter((t) => t.status === "running").length
   );
-  text.textContent = `${online} 人在线 · ${writers ? `${writers} 个在写` : "无人在写"}`;
+  text.textContent = `${online} 人在线 · ${running} 项进行中`;
   dot.className = `presence-dot ${online > 0 ? "online" : agents.some((a) => a.presence === "stale") ? "stale" : "offline"}`;
 }
 
@@ -1551,14 +1582,17 @@ async function sendCollabMessage() {
   }
 }
 
-async function checkLeaseConflict(resource) {
+/** 只读预检：这批文件是否已被他人占用（running 任务 scope 与遗留显式租约都查）。 */
+async function checkWriteConflicts(files) {
+  const list = (files || []).filter(Boolean);
+  if (!list.length) return null;
   const ws = state.workspace?.root || "";
   try {
-    const res = await api("/api/collab/lease/check", {
-      method: "POST",
-      body: JSON.stringify({ workspace: ws, resource }),
-    });
-    return res?.held ? res : null;
+    const qs = new URLSearchParams({ workspace: ws });
+    list.forEach((f) => qs.append("files", f));
+    const res = await api(`/api/collab/write-intents/check?${qs.toString()}`, { cache: "no-store" });
+    const conflicts = res?.conflicts || [];
+    return conflicts.length ? conflicts[0] : null;
   } catch (_) {
     return null;
   }
@@ -1567,7 +1601,9 @@ async function checkLeaseConflict(resource) {
 function showTaskConflict(conflict) {
   const el = $("collabTaskConflict");
   if (!el) return;
-  el.textContent = `该文件由 ${conflict.owner || "其他 Agent"} 持有，剩余 ${fmtCollabSeconds(conflict.remaining_s)}`;
+  const who = conflict.owner || "其他 Agent";
+  const remain = Number(conflict.remaining_s || 0);
+  el.textContent = `${conflict.resource || "该文件"} 正由 ${who} 处理${remain ? `，剩 ${fmtCollabSeconds(remain)}` : ""}`;
   el.hidden = false;
 }
 
@@ -1590,12 +1626,10 @@ async function createCollabTask() {
   }
   const scopeValue = (scopeInput?.value || "").trim();
   const scopes = scopeValue.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
-  for (const scope of scopes) {
-    const conflict = await checkLeaseConflict(scope);
-    if (conflict) {
-      showTaskConflict(conflict);
-      return;
-    }
+  const conflict = await checkWriteConflicts(scopes);
+  if (conflict) {
+    showTaskConflict(conflict);
+    return;
   }
   clearTaskConflict();
   const ws = state.workspace?.root || "";

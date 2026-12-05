@@ -543,7 +543,8 @@
           </div>
         </div>
 
-        <!-- 协作详情：右栏内整幅抽屉。不浮在面板与地图之上，避免遮挡与「第二层窗口」的错觉 -->
+        <!-- 协作详情：右栏内整幅覆盖（inset:0）。换掉面板内容而不是浮到画布上，
+             中央地图与缩放控件不再被压住，也不再是「窗口里套窗口」 -->
         <div id="collabDrawer" class="collab-drawer" hidden role="dialog" aria-label="协作详情">
           <div class="collab-drawer-head">
             <span class="drawer-title">协作详情</span>
@@ -556,7 +557,7 @@
           <div class="collab-drawer-scroll">
             <section class="drawer-section">
               <div class="drawer-section-head">
-                <span>Agent</span>
+                <span>编队成员</span>
                 <button id="btnShowOffline" class="btn-text" type="button">全部</button>
               </div>
               <div id="collabAgentList" class="collab-list">
@@ -565,34 +566,31 @@
             </section>
 
             <section class="drawer-section">
-              <div class="drawer-section-head"><span>租约</span></div>
-              <div id="collabLeaseList" class="collab-list">
-                <div class="empty-tip">暂无租约</div>
+              <div class="drawer-section-head">
+                <span>任务看板</span>
+                <span class="section-hint">认领即占用</span>
               </div>
-            </section>
-
-            <section class="drawer-section">
-              <div class="drawer-section-head"><span>产物</span></div>
-              <div id="collabArtifactList" class="collab-list">
-                <div class="empty-tip">暂无产物</div>
-              </div>
-            </section>
-
-            <section class="drawer-section">
-              <div class="drawer-section-head"><span>任务</span></div>
               <div class="collab-task-form">
                 <input id="collabTaskGoal" type="text" placeholder="任务诉求" />
-                <input id="collabTaskScope" type="text" placeholder="占用文件（可选）" />
+                <input id="collabTaskScope" type="text" placeholder="涉及文件（可选，自动防冲突）" />
                 <button id="btnCreateTask" class="btn-primary-xs" type="button">发布诉求</button>
               </div>
-              <div id="collabTaskConflict" class="lease-conflict" hidden></div>
+              <div id="collabTaskConflict" class="task-conflict" hidden></div>
               <div id="collabTaskList" class="collab-task-list">
                 <div class="empty-tip">暂无任务</div>
               </div>
             </section>
 
+            <section class="drawer-section">
+              <div class="drawer-section-head"><span>黑板产物</span></div>
+              <div id="collabArtifactList" class="collab-list">
+                <div class="empty-tip">暂无产物</div>
+              </div>
+            </section>
+
             <p class="drawer-hint">
-              外部 Agent 调用 <code>/api/collab/heartbeat</code> 后会出现在这里；也可以在「任务」里发布诉求，交给在线 Agent 认领。
+              外部 Agent 调用 <code>/api/collab/heartbeat</code> 后会出现在这里；发布诉求时按
+              <code>scope</code> 自动避让，也可先打 <code>/api/collab/write-intents/check</code> 只读预检。
             </p>
           </div>
           <div class="collab-drawer-foot">
