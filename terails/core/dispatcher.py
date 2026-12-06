@@ -133,6 +133,8 @@ class AutoDispatcher:
             "skipped": [],
             "serialized": [],
             "blocked_by": {},
+            "released": [],
+            "released_ids": [],
             "created_at": now,
             "updated_at": now,
         }
@@ -171,6 +173,7 @@ class AutoDispatcher:
             "completed": list(run.get("completed") or []),
             "skipped": list(run.get("skipped") or []),
             "serialized": list(run.get("serialized") or []),
+            "released": list(run.get("released") or []),
             "blocked_by": dict(run.get("blocked_by") or {}),
             "dispatched": [dict(item) for item in (run.get("dispatched") or {}).values()],
             "created_at": run.get("created_at"),
@@ -232,10 +235,117 @@ class AutoDispatcher:
                 }
         return None
 
+    def _prune_dispatched(
+        self, workspace: str, run: dict[str, Any], tasks: dict[str, dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """自检僵尸占位：任务消失、被 release 回 pending、认领人变化时立即解除占位。"""
+        pruned: list[dict[str, Any]] = []
+        for tid in list((run.get("dispatched") or {}).keys()):
+            entry = run["dispatched"][tid]
+            if entry.get("reported"):
+                continue
+            task = tasks.get(tid)
+            reason = ""
+            if task is None:
+                reason = "任务已消失"
+            else:
+                status = str(task.get("status") or "")
+                if status == "pending":
+                    reason = "任务已被释放回 pending"
+                elif status == "running":
+                    assignee = str(entry.get("assignee") or "")
+                    holder = str(task.get("claimed_by") or "")
+                    if assignee and holder and holder != assignee:
+                        reason = f"认领人已变化为 {holder}"
+            if not reason:
+                continue
+            run["dispatched"].pop(tid, None)
+            if tid not in run.setdefault("released_ids", []):
+                run["released_ids"].append(tid)
+            record = {"task_id": tid, "reason": reason, "at": _iso()}
+            run.setdefault("released", []).append(record)
+            pruned.append(record)
+        return pruned
+
+    async def notify_release(self, workspace: str, task_id: str, reason: str = "") -> dict[str, Any]:
+        """task/release 成功后同步解除调度占位；本轮无其他在途任务则结束 run。"""
+        tid = str(task_id or "").strip().upper()
+        async with self._lock(workspace):
+            run = self._runs.get(workspace)
+            if not run or run.get("state") != "running":
+                return {"ok": True, "active": False, "state": (run or {}).get("state", "idle")}
+            if tid not in (run.get("dispatched") or {}):
+                return {"ok": True, "active": False, "state": run.get("state")}
+            run["dispatched"].pop(tid, None)
+            if tid not in run.setdefault("released_ids", []):
+                run["released_ids"].append(tid)
+            run.setdefault("released", []).append(
+                {"task_id": tid, "reason": "任务释放", "at": _iso()}
+            )
+            tasks = self._tasks(workspace)
+            inflight = [
+                x
+                for x in (run.get("dispatched") or {})
+                if tasks.get(x, {}).get("status") == "running"
+            ]
+            if not inflight:
+                run["state"] = "done"
+                run["reason"] = reason or "任务已释放，本轮结束"
+            run["updated_at"] = _iso()
+            return {
+                "ok": True,
+                "active": True,
+                "state": run.get("state"),
+                "run": self._public(run),
+            }
+
+    async def cancel(self, workspace: str, reason: str = "用户取消调度") -> dict[str, Any]:
+        """一键安全中止运行中的 run：释放本调度器持有的任务认领，冻结后续派发。"""
+        async with self._lock(workspace):
+            run = self._runs.get(workspace)
+            if not run:
+                return {"ok": True, "state": "idle", "released": [], "run": None}
+            if run.get("state") != "running":
+                return {
+                    "ok": True,
+                    "state": run.get("state"),
+                    "released": [],
+                    "run": self._public(run),
+                }
+            tasks = self._tasks(workspace)
+            released: list[dict[str, Any]] = []
+            for tid, entry in list((run.get("dispatched") or {}).items()):
+                if entry.get("reported"):
+                    continue
+                task = tasks.get(tid) or {}
+                holder = str(entry.get("assignee") or "")
+                if (
+                    task.get("status") == "running"
+                    and holder
+                    and str(task.get("claimed_by") or "") == holder
+                ):
+                    result = self._store.release_task(
+                        workspace, tid, holder, f"调度取消：{reason}"
+                    )
+                    released.append(
+                        {"task_id": tid, "ok": bool(result.get("ok")), "owner": holder}
+                    )
+                run["dispatched"].pop(tid, None)
+            run["state"] = "cancelled"
+            run["reason"] = reason
+            run["updated_at"] = _iso()
+            return {
+                "ok": True,
+                "state": "cancelled",
+                "released": released,
+                "run": self._public(run),
+            }
+
     async def _advance_locked(self, workspace: str, run: dict[str, Any]) -> None:
         tasks = self._tasks(workspace)
         run["updated_at"] = _iso()
         selected = set(run.get("task_ids") or [])
+        self._prune_dispatched(workspace, run, tasks)
 
         for tid, entry in (run.get("dispatched") or {}).items():
             task = tasks.get(tid)
@@ -267,6 +377,8 @@ class AutoDispatcher:
 
         for tid in run.get("order") or []:
             if tid not in selected or tid in run["dispatched"]:
+                continue
+            if tid in (run.get("released_ids") or []):
                 continue
             task = tasks.get(tid)
             if not task or task.get("status") != "pending":

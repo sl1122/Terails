@@ -402,3 +402,168 @@ def test_authorize_provider_calls_builtin_worker(tmp_path: Path, monkeypatch):
     finally:
         server_mod.auto_dispatcher._providers_fn = original_providers
         server_mod.auto_dispatcher._agents_fn = original_agents
+
+
+def test_release_notifies_dispatcher_and_reauthorize_not_stuck(tmp_path: Path):
+    """task/release 成功后解除占位；再次 authorize 不得被上一轮 run 卡死。"""
+
+    async def scenario() -> None:
+        store = CollabStore()
+        ws = str(tmp_path)
+        store.heartbeat(ws, {"agent_id": "wb", "name": "WorkBuddy"})
+        task = store.create_task(ws, {"goal": "可释放任务", "scope": "terails/core/x.py"})["task"]
+        calls: list[str] = []
+
+        async def fake_dispatch(workspace: str, item: dict, assignee: dict) -> dict:
+            calls.append(item["task_id"])
+            store.claim_task(workspace, item["task_id"], assignee["name"], ttl_s=600)
+            return {"ok": True}
+
+        dispatcher = AutoDispatcher(
+            store,
+            agents_fn=lambda _ws: [
+                {"agent_id": "wb", "name": "WorkBuddy", "presence": "online", "ws_online": True}
+            ],
+            providers_fn=lambda: [],
+            dispatch_fn=fake_dispatch,
+            poll_s=60,
+        )
+        started = await dispatcher.start(ws, mode="auto")
+        assert started["run"]["state"] == "running"
+
+        released = store.release_task(ws, task["task_id"], "WorkBuddy", "手动释放")
+        assert released["ok"] is True
+        note = await dispatcher.notify_release(ws, task["task_id"], "手动释放")
+        assert note["state"] == "done"
+        assert note["run"]["dispatched"] == []
+
+        again = await dispatcher.start(ws, mode="auto")
+        assert again["ok"] is True, again
+        assert again["run"]["state"] == "running"
+        assert calls == [task["task_id"], task["task_id"]]
+
+    asyncio.run(scenario())
+
+
+def test_advance_prunes_zombie_placeholder(tmp_path: Path):
+    """绕过 release 通知直接改 tasks.json，_advance/status 也必须自检清僵尸占位。"""
+
+    async def scenario() -> None:
+        store = CollabStore()
+        ws = str(tmp_path)
+        store.heartbeat(ws, {"agent_id": "wb", "name": "WorkBuddy"})
+        task = store.create_task(ws, {"goal": "僵尸占位任务", "scope": "terails/core/y.py"})["task"]
+
+        async def fake_dispatch(workspace: str, item: dict, assignee: dict) -> dict:
+            store.claim_task(workspace, item["task_id"], assignee["name"], ttl_s=600)
+            return {"ok": True}
+
+        dispatcher = AutoDispatcher(
+            store,
+            agents_fn=lambda _ws: [
+                {"agent_id": "wb", "name": "WorkBuddy", "presence": "online", "ws_online": True}
+            ],
+            providers_fn=lambda: [],
+            dispatch_fn=fake_dispatch,
+            poll_s=60,
+        )
+        await dispatcher.start(ws, mode="auto")
+        store.release_task(ws, task["task_id"], "WorkBuddy", "静默释放")
+
+        status = await dispatcher.status(ws)
+        assert status["run"]["state"] != "running"
+        assert status["run"]["dispatched"] == []
+        assert any(item["task_id"] == task["task_id"] for item in status["run"]["released"])
+
+        again = await dispatcher.start(ws, mode="auto")
+        assert again["ok"] is True, again
+
+    asyncio.run(scenario())
+
+
+def test_cancel_stops_run_and_allows_redispatch(tmp_path: Path):
+    async def scenario() -> None:
+        store = CollabStore()
+        ws = str(tmp_path)
+        store.heartbeat(ws, {"agent_id": "wb", "name": "WorkBuddy"})
+        task = store.create_task(ws, {"goal": "可取消任务", "scope": "terails/core/z.py"})["task"]
+        calls: list[str] = []
+
+        async def fake_dispatch(workspace: str, item: dict, assignee: dict) -> dict:
+            calls.append(item["task_id"])
+            store.claim_task(workspace, item["task_id"], assignee["name"], ttl_s=600)
+            return {"ok": True}
+
+        dispatcher = AutoDispatcher(
+            store,
+            agents_fn=lambda _ws: [
+                {"agent_id": "wb", "name": "WorkBuddy", "presence": "online", "ws_online": True}
+            ],
+            providers_fn=lambda: [],
+            dispatch_fn=fake_dispatch,
+            poll_s=60,
+        )
+        await dispatcher.start(ws, mode="auto")
+        cancelled = await dispatcher.cancel(ws, "测试取消")
+        assert cancelled["state"] == "cancelled"
+        assert cancelled["released"] and cancelled["released"][0]["ok"] is True
+        assert store.list_tasks(ws)[0]["status"] == "pending"
+
+        again = await dispatcher.start(ws, mode="auto")
+        assert again["ok"] is True
+        assert calls == [task["task_id"], task["task_id"]]
+
+    asyncio.run(scenario())
+
+
+def test_release_and_cancel_http_unblock_authorize(tmp_path: Path):
+    from terails import server as server_mod
+
+    ws = str(tmp_path)
+    client.post(
+        "/api/collab/heartbeat",
+        json={"workspace": ws, "agent_id": "wb", "name": "WorkBuddy"},
+    )
+    client.post(
+        "/api/collab/task",
+        json={"workspace": ws, "goal": "HTTP 释放回归", "scope": "terails/core/h.py"},
+    )
+    original_agents = server_mod.auto_dispatcher._agents_fn
+    original_dispatch = server_mod.auto_dispatcher._dispatch_fn
+
+    async def fake_dispatch(workspace: str, task: dict, assignee: dict) -> dict:
+        server_mod.collab_store.claim_task(
+            workspace, task["task_id"], assignee["name"], 900
+        )
+        return {"ok": True}
+
+    server_mod.auto_dispatcher._agents_fn = lambda _ws: [
+        {"agent_id": "wb", "name": "WorkBuddy", "presence": "online", "ws_online": True}
+    ]
+    server_mod.auto_dispatcher._dispatch_fn = fake_dispatch
+    try:
+        started = client.post("/api/collab/authorize", json={"workspace": ws}).json()
+        assert started["ok"] is True and started["run"]["state"] == "running"
+        tid = started["run"]["order"][0]
+
+        released = client.post(
+            "/api/collab/task/release",
+            json={"workspace": ws, "task_id": tid, "owner": "WorkBuddy", "reason": "回归释放"},
+        ).json()
+        assert released["ok"] is True
+        assert released["dispatcher"]["state"] == "done"
+
+        again = client.post("/api/collab/authorize", json={"workspace": ws}).json()
+        assert again["ok"] is True, "release 后再次 authorize 不得卡死"
+
+        cancelled = client.post(
+            "/api/collab/authorize/cancel", json={"workspace": ws, "reason": "回归取消"}
+        ).json()
+        assert cancelled["state"] == "cancelled"
+
+        redispatch = client.post("/api/collab/authorize", json={"workspace": ws}).json()
+        assert redispatch["ok"] is True, "cancel 后应允许重新派发"
+        client.post("/api/collab/authorize/cancel", json={"workspace": ws})
+    finally:
+        server_mod.auto_dispatcher._agents_fn = original_agents
+        server_mod.auto_dispatcher._dispatch_fn = original_dispatch

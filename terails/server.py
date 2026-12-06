@@ -991,6 +991,11 @@ class CollabAuthorizeRequest(BaseModel):
     mode: str = "auto"
 
 
+class CollabAuthorizeCancelRequest(BaseModel):
+    workspace: str = ""
+    reason: str = "用户取消调度"
+
+
 class CollabEscalationRequest(BaseModel):
     workspace: str = ""
     raised_by: str = "协调 Agent"
@@ -1664,6 +1669,12 @@ async def api_collab_authorize_status(workspace: str = "") -> dict[str, Any]:
     return await auto_dispatcher.status(ws)
 
 
+@app.post("/api/collab/authorize/cancel")
+async def api_collab_authorize_cancel(req: CollabAuthorizeCancelRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await auto_dispatcher.cancel(ws, req.reason)
+
+
 @app.post("/api/collab/task")
 async def api_collab_task_create(req: CollabTaskCreateRequest) -> dict[str, Any]:
     ws = _collab_workspace(req.workspace)
@@ -1707,7 +1718,10 @@ async def api_collab_task_complete(req: CollabTaskActionRequest) -> dict[str, An
 @app.post("/api/collab/task/release")
 async def api_collab_task_release(req: CollabTaskActionRequest) -> dict[str, Any]:
     ws = _collab_workspace(req.workspace)
-    return await asyncio.to_thread(collab_store.release_task, ws, req.task_id, req.owner, req.reason)
+    res = await asyncio.to_thread(collab_store.release_task, ws, req.task_id, req.owner, req.reason)
+    if res.get("ok"):
+        res["dispatcher"] = await auto_dispatcher.notify_release(ws, req.task_id, req.reason)
+    return res
 
 
 @app.post("/api/collab/escalation")
