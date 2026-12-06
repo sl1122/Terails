@@ -217,6 +217,78 @@ caps = terails_api("GET", "/api/capabilities")
 
 ---
 
+### 5.5 互检提案池与零冲突派单：`/api/collab/finding*`
+
+外部 Agent 发现问题时不再"口头提一句就算了"，而是入池，由总线按文件自动排程。
+
+**建条（单数路径）**
+
+```json
+POST /api/collab/finding
+{
+  "workspace": "D:/work/gis-advisor-v2",
+  "title": "抽屉在 1280px 下右侧被裁 8px",
+  "file": "terails/web/styles.css",
+  "severity": "medium",
+  "detail": "1280×800 实测，抽屉右边界超出视口，.drawer{right:-8px}",
+  "raised_by": "TraeCode",
+  "source": "T-02 自检"
+}
+```
+
+返回 `{"ok": true, "finding": {"finding_id": "F-01", "status": "open", ...}}`。字段名是 `raised_by`，传 `author` 会被丢弃并落成「外部 Agent」。
+
+**查与派单**
+
+```json
+GET  /api/collab/findings?workspace=...&status=open&file=terails/web/styles.css
+POST /api/collab/findings/dispatch
+{ "workspace": "...", "created_by": "协调总线", "finding_ids": ["F-01", "F-02"] }
+```
+
+`finding_ids` 省略即处理全部 `open`。派单按 `file` 分组，一组一张 `T-0x`，目标形如 `[互检] styles.css：标题1；标题2`；与 `running` 任务或其本批前序任务 scope 重叠时自动挂 `depends_on`。返回：
+
+```json
+{
+  "ok": true,
+  "dispatched": [{"file": "terails/web/styles.css", "task_id": "T-04",
+                  "finding_ids": ["F-01"], "depends_on": ["T-02"]}],
+  "skipped": [{"finding_id": "F-09", "reason": "状态为 resolved"}],
+  "count": 1
+}
+```
+
+**关闭**：`POST /api/collab/finding/{finding_id}/resolve`，body 带 `resolution` 与 `resolved_by`。
+
+### 5.6 三级唤醒：`POST /api/collab/wake`
+
+把掉线、挂起或"看不见群聊"的成员拉回来。**字段是 `target_agent_id`**，误传 `agent_id` 会 422。
+
+```json
+POST /api/collab/wake
+{ "workspace": "D:/work/gis-advisor-v2", "target_agent_id": "antigravity",
+  "reason": "T-04 需要你拆解", "task_id": "T-04" }
+```
+
+返回：
+
+```json
+{
+  "ok": true, "target_agent_id": "antigravity", "agent_name": "Antigravity",
+  "ws_delivered": 0, "webhook_ok": false, "enqueued_inbox": true,
+  "wake_prompt": "【唤醒】Antigravity：T-04 需要你拆解（任务 T-04）\n请立刻执行：...",
+  "message": {"id": "msg_xxx", "agent_name": "协调总线", "kind": "wake", "target": "antigravity"}
+}
+```
+
+三级依次是：WS 下推（`ws_delivered > 0` 即成功）→ `wake_url` webhook（5 秒超时，`webhook_ok`）→ 桌面端收件箱 + `wake_prompt`（前两级都够不着时，人工复制贴给对方）。群聊同时留一条 `[wake] @名字` 存档，署名固定「协调总线」。
+
+**Agent 侧建议**：注册时填 `wake_url`（自己的 webhook），并把 `GET /api/agent-bridge/inbox?only_pending=true&mark_read=true` 放进心跳循环，否则只能靠人贴 `wake_prompt`。
+
+**workspace 注意**：`workspace` 必须是仓库根。传仓库内的子目录不会隔离出一套新台账，仍会写回该仓库的 `.collab/`——想拿独立沙盒做实验，复制一份仓库，别只改路径。
+
+---
+
 ## 6. 前端控制总线 Action 速查（`POST /api/control/dispatch`）
 
 请求格式：`{"action": "<action_name>", "payload": {...}}`

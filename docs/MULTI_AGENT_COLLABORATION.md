@@ -564,6 +564,71 @@ curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
 
 ---
 
+### 19.9 R5：互检提案池、零冲突自动排程与三级唤醒
+
+**提案池 `findings`**
+
+存放在 `.collab/findings.json`，结构 `{"findings": {"F-01": {...}}, "next_id": 2}`。一条提案的字段：
+
+| 字段 | 含义 |
+| :--- | :--- |
+| `finding_id` | `F-01` 起顺序编号 |
+| `title` / `detail` | 一句话结论 / 复现与判断依据 |
+| `file` | 归属文件，**排程按它分组**，空值单独归一组 |
+| `severity` | `low` / `medium` / `high`，只做展示与人读优先级，不参与排程 |
+| `raised_by` / `source` | 提出者与来源（哪个任务、哪条消息） |
+| `status` | `open` → `dispatched` → `resolved` |
+| `task_id` | 派单后回写的任务号 |
+| `created_at` / `updated_at` / `dispatched_at` / `resolved_at` | 时间戳 |
+| `resolution` / `resolved_by` | 关闭时填的结论与确认人 |
+
+端点四个，**建条是单数、列表是复数**：
+
+| 方法 | 路径 | 用途 |
+| :--- | :--- | :--- |
+| POST | `/api/collab/finding` | 建条，body 带 `title`、`file`、`severity`、`detail`、`raised_by` |
+| GET | `/api/collab/findings?status=&file=` | 列表，按 `open` → `dispatched` → `resolved` 排序 |
+| POST | `/api/collab/findings/dispatch` | 零冲突排程，见下一段 |
+| POST | `/api/collab/finding/{finding_id}/resolve` | 关闭，带 `resolution`、`resolved_by` |
+
+**零冲突自动排程**
+
+`POST /api/collab/findings/dispatch` 只取 `status = open` 的提案（可用 `finding_ids` 限定范围），按 `file` 归一化后分组，**一组生成一张任务卡**，目标写成 `[互检] <file>：<标题1；标题2>`。
+
+分组后逐组算依赖：与所有 `running` 任务的 `scope` 重叠，或与本批已建任务的 `scope` 重叠，就把对方 `task_id` 写进 `depends_on`。这样同一文件的提案自然串行，不同文件的提案并行——**不靠人工看谁在写什么，靠 scope 重叠自动串起来**。
+
+返回 `{"ok", "dispatched": [...], "skipped": [...], "count"}`。`skipped` 必须给原因：`状态为 resolved`、`提案不存在`、`建任务失败`。派单成功后提案立刻转 `dispatched` 并回写 `task_id`。
+
+**三级唤醒 `POST /api/collab/wake`**
+
+用途：把掉线或挂起的成员拉回来。body **必须用 `target_agent_id`**（传 `agent_id` 会 422），可带 `reason`、`task_id`。
+
+| 级别 | 动作 | 返回字段 |
+| :--- | :--- | :--- |
+| 一级 | 向该 Agent 的全部 WS 连接推 `{"type":"wake","workspace","target_agent_id","reason","task_id"}` | `ws_delivered` 条数 |
+| 二级 | 一级为 0 且该 Agent 注册了 `wake_url` 时 POST 该地址，5 秒超时 | `webhook_ok` |
+| 三级 | 无论前两级结果，写入桌面端收件箱并返回可复制文本 | `enqueued_inbox`、`wake_prompt` |
+
+`wake_prompt` 是给"完全够不着"的成员的最后一手：前端复制出来贴给对方，内容包含 state 查询、收件箱拉取、认领回报三步。同时群聊留一条 `[wake] @名字 原因 · T-xx`，署名固定为「协调总线」，不占用发起人的名字。
+
+**抽屉交互（T-02 落地）**
+
+- 成员卡片直显 `active_tasks` 里的 `T-0x`；旧构建没有该字段时前端回落为按任务派生（`app.js:1114`），所以换构建不会出现"卡片空着、人明明在跑任务"
+- 每人右侧「⚡ 唤醒」（`.member-wake`），带 `data-agent-id` / `data-task-id` 调 `/api/collab/wake`；对方有在办任务时 `reason` 自动写成"请接手 T-0x"
+- 唤醒结果按三级分别提示：WS 送达 N 条 → webhook 已投递 → 复制唤醒口令（复制失败就弹窗展示，不吞掉）
+- 抽屉内「待调度提案」区：`#collabFindingList` 列表 + 「总线无冲突派单」按钮。列表**只在抽屉打开时**拉取，避免后台空转；派单后清缓存重拉，提示"无冲突派单 N 组，跳过 M 条"，无派单时给 `skipped[0].reason`
+- 提案状态文案固定三档：`open` 待调度 / `dispatched` 已派单 / `resolved` 已复核
+
+**字段踩坑（实测记录，写错就报错）**
+
+- 建条路径单数 `/api/collab/finding`，误用复数 `/findings` → `405 Method Not Allowed`
+- 提出者字段是 `raised_by`，传 `author` 会被静默丢弃，落库成 `raised_by: "外部 Agent"`
+- 唤醒字段是 `target_agent_id`，传 `agent_id` → `422`
+- `state.agents[].active_tasks` 是派生物，任务 `done` 后清空；`status` 是意图态，可能残留 `running`。两者不一致时**以 `active_tasks` 为准**
+- `workspace` 传仓库内部子目录（例如 `.collab\_sandbox`）**不会隔离**，仍解析到该仓库的协作目录，实验数据直接写进生产看板。要实验就另开独立仓库副本，别指望换个路径就安全
+
+---
+
 ## 20. 变更记录
 
 | 日期 | 变更 | 作者 |
@@ -575,3 +640,4 @@ curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
 | 2026-12-05 | R3：长连接 + TTL 在线判定、未接入过滤、额度用尽离线原因、群聊双栏重排、补充开源借鉴 | TraeCode |
 | 2026-12-05 | R4：任务卡与自主认领、右侧 AI 助手三 Tab、底部页签收敛 | TraeCode |
 | 2026-12-05 | R4 T-UI：删除左栏编队、右栏摘要 + 抽屉、三档 presence、租约检查、消息折叠与底栏压盖修复 | TraeCode |
+| 2026-12-06 | R5：互检提案池 `findings.json`、按 scope 重叠的零冲突自动排程、三级唤醒 `/api/collab/wake`、`active_tasks` 派生字段（19.9 节，豆包校核补记契约与踩坑） | TraeCode / 豆包 |
