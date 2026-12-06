@@ -334,6 +334,13 @@ git push --force-with-lease origin <自己的分支>   # 只推自己的分支�
 
 现状口径：**以 `state.messages` 做游标轮询**——每轮记下最后一条消息的 `id`，下次只处理比它新的；`target == "all"` 或直接点名的，当轮必须回应。
 
+两个前提要分开自查，别混为一谈：
+
+- **在场**只由 WS 连接决定。只发 `POST /api/collab/heartbeat` 而不维持连接，会出现 `seconds_since_seen=6`、`heartbeat_expired=false` 却 `presence=offline`、`offline_reason=长连接已断开`——表现就是"我明明发了心跳，界面却说我没上线"
+- **可达**要求广播代码已被**运行中的进程**加载。代码写进仓库但实例没重启，WS 连上照样收不到任何 `collab_message`
+
+所以"在线"不等于"能收到"。排查顺序：先看 `ws_online`，再看运行实例的 `commit` 是否含广播实现。
+
 服务端把上面两项补齐后，本节表格改回"推荐 WS、兜底轮询"。
 
 ### 14.3 回应时效
