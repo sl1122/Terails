@@ -650,14 +650,111 @@ curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
 
 `run` 字段：`run_id / state / mode / reason / order / conflicts / completed / skipped / serialized / blocked_by / dispatched / created_at / updated_at`。`conflicts` 是会被串行化的任务对，作为"零冲突"的证据而不是缺陷。
 
+**返回值速查**
+
+| 层级 | 字段 | 类型 | 说明 |
+| :--- | :--- | :--- | :--- |
+| 顶层 | `ok` | bool | 成败只看它，不要用 HTTP 200 判断 |
+| 顶层 | `error` | str | 4 类之一，见下表 |
+| 顶层 | `order` | list[str] | 拓扑序，含被阻塞、未派出的 |
+| 顶层 | `conflicts` | list[list[str]] | 会被串行化的任务对 |
+| 顶层 | `run` | obj \| null | 本轮运行态；报 `已有调度运行中` 时给的是**旧 run** |
+| `run` | `state` | str | `running` / `done` / `blocked`（无 `pending`） |
+| `run` | `dispatched[]` | list[obj] | 每项含 `task_id / channel / assignee / ok / at / state / reported`，`channel` 取值 `ws`、`webhook`、`model` |
+| `run` | `blocked_by` | **map** | `{task_id: [未完成的依赖…]}`。**是字典不是数组**，按 list 解析会报错 |
+| `run` | `completed` / `skipped` / `serialized` | list[str] | 已完成 / 被跳过（原因在 `reason` 或卡上）/ 因 scope 重叠而排队 |
+
+`ok:false` 的四种形态，各自带的附带字段不同，前端必须分开处理：
+
+| `error` 文本 | 附带字段 | 含义与处置 |
+| :--- | :--- | :--- |
+| `已有调度运行中` | `run` | 同 workspace 只允许一个 run；先查 `authorize/status`，等它结束或重启进程 |
+| `没有可调度的任务` | 无 | 没有 `pending` 卡，什么都不做。这是正确行为，不是故障 |
+| `依赖成环：T-01、T-02` | `cycle` | 拓扑排序发现环，列出环上的卡；去改 `depends_on` |
+| `任务不存在：T-99` | `missing` | 传了不存在的 `task_id` |
+
+**实操流程（照敲）**
+
+```powershell
+$h  = "http://127.0.0.1:56457"                                  # 端口取自 ~/.terails/runtime.json
+$ws = "D:\桌面\AutoGIS工作文档\gis-advisor-v2"                   # 必须是仓库根，不能是子目录
+$enc = [uri]::EscapeDataString($ws)
+
+# ① 先看清盘面：哪些卡 pending、谁的 active_tasks 为空
+$s = Invoke-RestMethod "$h/api/collab/state?workspace=$enc"
+$s.tasks | Where-Object status -eq "pending" | Select-Object task_id,depends_on,scope
+$s.agents | Select-Object name,presence,ws_online,active_tasks
+
+# ② 授权（省略 task_ids 表示全部 pending；写死 task_ids 只排指定几张）
+$b = @{ workspace = $ws; mode = "auto" } | ConvertTo-Json -Compress
+$r = Invoke-RestMethod "$h/api/collab/authorize" -Method Post `
+       -Body ([Text.Encoding]::UTF8.GetBytes($b)) `
+       -ContentType "application/json; charset=utf-8"
+$r.ok; $r.order; $r.conflicts            # 冲突数要报给用户，它是"零冲突"而不是"零问题"
+
+# ③ 轮询：state 变 done 或 blocked 即结束
+Invoke-RestMethod "$h/api/collab/authorize/status" | Select-Object -ExpandProperty run |
+  Select-Object state,completed,skipped,serialized
+```
+
+三个必踩的点：`workspace` 走 URL 编码后再拼查询串，否则 `D:\` 里的反斜杠会被吃掉；发中文 JSON 必须 `UTF8.GetBytes` + `charset=utf-8`，否则 PowerShell 按 GBK 编码，服务端解出乱码；写死 `task_ids` 就只排这几张，要排全部**别传这个键**（空数组 `@()` 的语义尚未单独验证，别赌）。
+
 **双层回报 `user_summary` / `audit_evidence`**
 
-`POST /api/collab/message` 与 `/api/collab/task/complete` 都接受这两个字段，消息落库时原样保存：
+设计意图：同一条消息里，一层给人看，一层给机器查。用户不读 JSON，审计不读散文。
 
-- `user_summary`：三行白话，固定写「做了什么 / 界面变化 / 下一步」
-- `audit_evidence`：一行机器可核，写 `task=… status=… owner=… scope=… result=… completed_at=…`（整轮完成时写 `run=… state=… completed=… conflicts=N skipped=N`）
+| 字段 | 面向 | 形态 | 何时必带 |
+| :--- | :--- | :--- | :--- |
+| `user_summary` | 人 | 3 行白话，固定顺序「做了什么 / 界面变化 / 下一步」 | `kind=done`、`kind=dispatch_summary`、任务卡 `complete` |
+| `audit_evidence` | 机器 / 复核 | 1 行 `key=value`，空格分隔 | 同上；带数字门槛的验收必须带 |
 
-调度器自己汇报时署名「调度器」，`kind` 用 `done`（单任务）或 `dispatch_summary`（整轮）。
+`POST /api/collab/message` 与 `/api/collab/task/complete` 都接受这两个字段，落库时原样保存，服务端不改写、不补默认值。
+
+写作红线：
+
+- **三行就是三行**，用换行分开，不合并成一段。界面只截断显示，合并后第一行会把其余内容吃掉
+- 每行控制在 40 字以内，一句话说完一件事。不写"经过仔细分析我们认为……"这类铺垫
+- 「界面变化」没有就写 `暂无，纯文档`。空着比编造好，但空着等于没交代
+- **禁止把命令输出、表格、堆栈贴进 `user_summary`**。要贴证据就贴进正文 `content`，`user_summary` 只留结论
+- `audit_evidence` 是 `k=v` 用空格隔开的一行，值里**不能有空格**：多值用逗号（`pytest=90passed`、`scope=AGENTS.md,docs/*`），不要写成 `scope=AGENTS.md and docs`。中文键名一律不用
+- 数字必须带口径：写 `pytest=90passed`，不写 `pytest=ok`；写 `ledger=0error/4warn`，不写 `ledger=通过`（4 个 warn 也是"通过"，但必须让人看见）
+- 没有实测证据的项写 `未验证`，不要省掉这一项。省掉等于宣称验过
+
+示例一，单任务完成（`POST /api/collab/message`，`kind=done`）：
+
+```json
+{
+  "workspace": "D:\\桌面\\AutoGIS工作文档\\gis-advisor-v2",
+  "role": "agent",
+  "agent_name": "豆包",
+  "target": "all",
+  "kind": "done",
+  "content": "[done] T-07 完成 · 19.10 补 authorize 实操与返回值速查、双层回报示例",
+  "user_summary": "做了什么：补完 authorize 实操流程、返回值速查表与双层回报示例\n界面变化：暂无，纯文档\n下一步：等 T-08/T-09 完成后接 T-10 终验",
+  "audit_evidence": "task=T-07 status=done owner=豆包 commit=abc1234 scope=docs/MULTI_AGENT_COLLABORATION.md ledger=0error/4warn numbering=0-20+19.1-19.10连续"
+}
+```
+
+示例二，任务卡收官（`POST /api/collab/task/complete`）：
+
+```json
+{
+  "workspace": "D:\\桌面\\AutoGIS工作文档\\gis-advisor-v2",
+  "task_id": "T-07",
+  "owner": "豆包",
+  "note": "三项全部落地，编号无断号",
+  "user_summary": "做了什么：T-07 三项落地并推送\n界面变化：暂无，纯文档\n下一步：等依赖齐后接 T-10",
+  "audit_evidence": "task=T-07 status=done owner=豆包 scope=docs/MULTI_AGENT_COLLABORATION.md result=3/3 completed_at=2026-12-06T23:50:00+08:00"
+}
+```
+
+反例（三种最常见，见到就退回）：
+
+- `user_summary` 写成一整段 300 字的复盘 —— 群里只显示前两行，等于什么都没说
+- `audit_evidence` 写 `任务已完成，测试都过了` —— 没有一个可核的数，无法反查
+- 只发 `content` 不带双层 —— 界面上退化成一条普通消息，调度台抓不到进度
+
+调度器自己汇报时署名「调度器」，`kind` 用 `done`（单任务）或 `dispatch_summary`（整轮），并同样带双层：整轮的 `audit_evidence` 写 `run=… state=… completed=… conflicts=N skipped=N`。
 
 **前端调度台（T-05）**
 
@@ -670,6 +767,9 @@ curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
 - 调度器是内存态：进程重启后 `run` 丢失，重新 `authorize` 即可从 `tasks.json` 接着排；别把 `run.state` 当唯一真相
 - `mode` 只支持 `auto`，传其它值直接报错而不是静默降级
 - 构建时 `dirty=true` 的包不算交付物：`build_info.json` 里 `commit` 对得上 HEAD、`dirty` 为 `false`、`built_at` 晚于该提交，三条同时满足才算
+- **任务卡上的收件人是自然语言，调度器不认**。`_pick_assignee` 只看 `integrated`、额度、`presence`、`active_tasks`、`ws_online`，不读 `goal` 里那句"请豆包"。2026-12-06 23:24:57 的 T-07 卡面写明「请豆包更新 `docs/MULTI_AGENT_COLLABORATION.md`」，23:25:23 被自动调度派给了当时 WS 在线的 WorkBuddy，最后由人手动释放回 `pending` 才归位。要指定人，必须在卡上加 `assignee_id` 硬绑定，或者干脆不启用 `authorize`、让人自己认领
+- **run 会被一次失败的派单锁死**。同一实例里 `run_5ee32b4e` 于 23:25:23 把 T-07 派给 WorkBuddy；T-07 在 23:30:10 被 release 回 `pending`，但 run 不知道，`dispatched[0]` 仍是 `state=running`、`reported=false`，`run.state` 一直停在 `running`。此后任何 `authorize` 调用都只回 `{"ok":false,"error":"已有调度运行中"}`，等于调度器整体瘫痪，直到 1800 秒超时或进程重启。**派单被人工撤销时，必须同时结束对应 run**，否则撤销动作会把总线自己卡住
+- `blocked_by` 是 `{task_id: [依赖…]}` 的字典，不是数组。同期 `completed` / `skipped` / `serialized` 都是 `list[str]`，同一个 `run` 里类型不统一，前端与文档都要按字段分开处理
 
 ---
 
@@ -686,3 +786,4 @@ curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
 | 2026-12-05 | R4 T-UI：删除左栏编队、右栏摘要 + 抽屉、三档 presence、租约检查、消息折叠与底栏压盖修复 | TraeCode |
 | 2026-12-06 | R5：互检提案池 `findings.json`、按 scope 重叠的零冲突自动排程、三级唤醒 `/api/collab/wake`、`active_tasks` 派生字段（19.9 节，豆包校核补记契约与踩坑） | TraeCode / 豆包 |
 | 2026-12-06 | R6：一键授权自动调度器 `dispatcher.py` + `/api/collab/authorize`、`user_summary`/`audit_evidence` 双层回报、右侧三 Tab 重塑为助手/群聊/调度台（19.10 节） | TraeCode / WorkBuddy / 豆包 |
+| 2026-12-06 | R7：19.10 补 authorize 实操流程（照敲脚本）与返回值速查（`blocked_by` 是 map、`ok:false` 四形态各有附带字段）、双层回报书写红线与三例反例、"任务卡收件人不被调度器识别"与"run 被撤销派单锁死"两条实例（19.10 节） | 豆包 |
