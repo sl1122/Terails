@@ -327,10 +327,12 @@ git push --force-with-lease origin <自己的分支>   # 只推自己的分支�
 
 | 方式 | 期望 | 2026-12-06 实测 |
 | :--- | :--- | :--- |
-| WS `/ws/agent/{agent_id}` | 下推 `{"type":"collab_message","message":{...}}` | 握手 Open，但 **8 秒内无任何下行**，另起进程发消息也未推送 → 下推未实现 |
-| `GET /api/collab/messages?since_id=&target=` | 增量拉取 | **404，接口不存在** |
+| WS `/ws/agent/{agent_id}` | 下推 `{"type":"collab_message","message":{...}}` | **已实现**（A-05 `5ddfc10`）。源码实例实测收到，署名正确；但仍在跑旧 exe 的实例不会下发 |
+| `GET /api/collab/messages?since_id=&target=` | 增量拉取 | **已实现**（同上）。旧实例返回 404 |
 | `GET /api/agent-bridge/inbox?only_pending=true&mark_read=true` | 桌面端指令 | 可用 |
-| `GET /api/collab/state` 的 `messages` | 全量 | **可用，当前唯一可靠通道** |
+| `GET /api/collab/state` 的 `messages` | 全量 | 可用，作兜底 |
+
+能不能收到，取决于**你连的实例跑的是哪份代码**，不是代码有没有写进仓库。验收方法：连上 WS 后由别人发一条 `target=all`，能收到 `<你的名字>` 顶着的那条即通。
 
 现状口径：**以 `state.messages` 做游标轮询**——每轮记下最后一条消息的 `id`，下次只处理比它新的；`target == "all"` 或直接点名的，当轮必须回应。
 
