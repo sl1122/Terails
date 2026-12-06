@@ -760,37 +760,104 @@ textarea:focus {
   height: 100%;
 }
 
+/* 工具条占了顶部居中位置，横幅整体下移，两者叠成一条垂直的信息轴 */
 .live-banner {
   position: absolute;
-  top: 14px;
+  top: 62px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 15;
-  padding: 6px 14px;
+  padding: 5px 13px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--bg-1) 96%, transparent);
-  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-1) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--wg-accent, var(--fg-0)) 20%, var(--border-strong));
+  backdrop-filter: blur(16px) saturate(1.6);
+  -webkit-backdrop-filter: blur(16px) saturate(1.6);
   font-size: 12px;
   color: var(--fg-0);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 10px 26px -14px rgba(0, 0, 0, 0.5);
+  transition: background-color 240ms ease, border-color 240ms ease;
 }
 
+/* 底图 / 明暗材质切换的过渡层：240ms 淡入盖住旧瓦片，换完再 240ms 淡出，
+   避免 Maplibre setStyle 瞬间的白闪（fadeDuration 已设 0，不盖就是硬切）。 */
+.map-mat-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  background: var(--bg-0);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 240ms ease;
+}
+
+/* 换材质的那 240ms 里，把外壳与玻璃件的颜色也带上过渡，整屏一起走而不是各自闪 */
+html.theme-blend body,
+html.theme-blend .floating-dock,
+html.theme-blend .live-banner,
+html.theme-blend .maplibregl-ctrl-scale,
+html.theme-blend .collab-msg,
+html.theme-blend .app-toast,
+html.theme-blend #copilotPane,
+html.theme-blend .collab-drawer,
+html.theme-blend .inspector,
+html.theme-blend .statusbar {
+  transition: background-color 240ms ease, border-color 240ms ease, color 240ms ease !important;
+}
+
+/* 工具条上移到画布顶部居中，做成毛玻璃胶囊：左下角彻底让给比例尺与署名 */
 .floating-dock {
   position: absolute;
-  bottom: 26px;
-  left: 12px;
-  right: 24px;
+  top: 10px;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translateX(-50%);
+  max-width: calc(100% - 220px);
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
-  padding: 6px 8px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--bg-1) 95%, transparent);
-  border: 1px solid var(--border-strong);
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.26);
+  padding: 4px 6px 4px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-1) 62%, transparent);
+  border: 1px solid color-mix(in srgb, var(--fg-0) 12%, transparent);
+  box-shadow:
+    0 14px 34px -16px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 color-mix(in srgb, #fff 12%, transparent);
+  backdrop-filter: blur(18px) saturate(1.7);
+  -webkit-backdrop-filter: blur(18px) saturate(1.7);
   white-space: nowrap;
-  z-index: 10;
+  overflow-x: auto;
+  scrollbar-width: none;
+  z-index: 12;
+  transition: background-color 240ms ease, border-color 240ms ease, box-shadow 240ms ease;
+}
+
+.floating-dock::-webkit-scrollbar {
+  display: none;
+}
+
+/* 窄窗（右侧面板展开时画布只剩 500px 出头）：把胶囊压薄，
+   让「导出科研图」尽量还看得见；真放不下就横向滚动，别去挤导航按钮 */
+@media (max-width: 1200px) {
+  .floating-dock {
+    max-width: calc(100% - 132px);
+    gap: 4px;
+    padding: 3px 5px 3px 6px;
+  }
+
+  .floating-dock .dock-btn {
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+
+  .floating-dock .dock-select {
+    min-width: 96px;
+    max-width: 132px;
+    height: 24px;
+    font-size: 11.5px;
+  }
 }
 
 .dock-spacer {
@@ -805,6 +872,55 @@ textarea:focus {
 .maplibregl-ctrl-attrib {
   margin: 0 !important;
   font-size: 12px;
+}
+
+/* 测绘比例尺：Maplibre 默认是一条白底黑框的裸条，在深色画布上很脏。
+   改成自适应明暗的毛玻璃胶囊 —— 数字走等宽 tabular，下方压一条黑白交替的分划杆。 */
+.maplibregl-ctrl-bottom-left {
+  left: 12px !important;
+  bottom: 8px !important;
+  z-index: 11;
+}
+
+.maplibregl-ctrl-scale {
+  position: relative;
+  height: auto !important;
+  min-height: 0;
+  margin: 0 !important;
+  padding: 3px 9px 9px;
+  border: 1px solid color-mix(in srgb, var(--fg-0) 14%, transparent) !important;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-1) 66%, transparent) !important;
+  backdrop-filter: blur(16px) saturate(1.6);
+  -webkit-backdrop-filter: blur(16px) saturate(1.6);
+  box-shadow:
+    0 10px 24px -14px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 color-mix(in srgb, #fff 10%, transparent);
+  color: var(--fg-0) !important;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.2 !important;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  transition: background-color 240ms ease, border-color 240ms ease, color 240ms ease;
+}
+
+/* 交替分划杆：四段黑白相间，正好是测绘图上那种 0—25—50—75—100 的杆 */
+.maplibregl-ctrl-scale::after {
+  content: "";
+  position: absolute;
+  left: 9px;
+  right: 9px;
+  bottom: 4px;
+  height: 3px;
+  border-radius: 1px;
+  background: repeating-linear-gradient(
+    90deg,
+    currentColor 0 25%,
+    transparent 25% 50%
+  );
+  opacity: 0.5;
 }
 
 /* 按钮与导航即按即应微交互，消除点击延迟感 */
@@ -827,29 +943,39 @@ button:active:not(:disabled),
   min-width: 118px;
   max-width: 175px;
   flex-shrink: 1;
-  background: var(--bg-2);
-  border-color: var(--border);
+  height: 26px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--fg-0) 10%, transparent);
+  background: color-mix(in srgb, var(--fg-0) 6%, transparent);
+  color: var(--fg-0);
   font-size: 12px;
-  padding: 4px 8px;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .dock-btn {
-  background: var(--bg-2);
+  background: color-mix(in srgb, var(--fg-0) 6%, transparent);
   color: var(--fg-0);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--fg-0) 10%, transparent);
+  border-radius: 999px;
+  padding: 5px 11px;
   font-family: var(--font-sans);
   font-size: 12px;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 80ms ease;
+}
+
+.dock-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fg-0) 12%, transparent);
+  border-color: color-mix(in srgb, var(--fg-0) 18%, transparent);
 }
 
 .dock-btn.accent {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
-  border-color: var(--btn-primary-bg);
+  border-color: color-mix(in srgb, var(--btn-primary-bg) 70%, transparent);
   font-weight: 500;
 }
 
@@ -3108,6 +3234,8 @@ table.attr-table th {
 .dispatch-ready { color: var(--ok); }
 
 /* 诉求占整行，占用文件与按钮同排：避免两个半宽输入 + 按钮被挤到第三行 */
+/* 两列网格：诉求独占首行；第二行「涉及文件 + 发布」；第三行「指名执行人 + 允许回落」。
+   调度台栏宽只有 300px 出头，四件塞一行必然挤掉发布按钮，所以分成三行。 */
 .dispatch-publish {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -3117,6 +3245,27 @@ table.attr-table th {
 
 .dispatch-publish #collabTaskGoal {
   grid-column: 1 / -1;
+}
+
+.dispatch-publish #collabTaskScope {
+  grid-column: 1;
+}
+
+.dispatch-publish #btnCreateTask {
+  grid-column: 2;
+  grid-row: 2;
+  justify-self: end;
+}
+
+.dispatch-publish #collabTaskPreferred {
+  grid-column: 1;
+  grid-row: 3;
+}
+
+.dispatch-publish .dispatch-fallback {
+  grid-column: 2;
+  grid-row: 3;
+  justify-self: end;
 }
 
 .dispatch-publish input {
@@ -3134,6 +3283,71 @@ table.attr-table th {
 .dispatch-publish input:focus {
   outline: none;
   border-color: color-mix(in srgb, var(--ok) 55%, var(--border));
+}
+
+/* 指名执行人：窄栏里宽度被 scope 让出来，长名字用省略号，别把发布按钮挤下去 */
+.dispatch-preferred {
+  min-width: 0;
+  max-width: 116px;
+  height: 26px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-1);
+  color: var(--fg-0);
+  font-family: inherit;
+  font-size: 11.5px;
+}
+
+.dispatch-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-1);
+  color: var(--fg-1);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.dispatch-fallback input {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--ok);
+}
+
+.dispatch-fallback:has(input:checked) {
+  color: var(--fg-0);
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  background: color-mix(in srgb, var(--ok) 8%, var(--bg-1));
+}
+
+/* 任务卡上的指名徽标：automatic=不加字，指名=琥珀小胶囊，可回落=虚线描边 */
+.task-pref-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border));
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  color: color-mix(in srgb, var(--warn) 78%, var(--fg-0));
+  font-size: 10px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.task-pref-tag.no-fallback {
+  border-style: dashed;
+  background: transparent;
+  color: var(--fg-1);
 }
 
 .dispatch-actions {
@@ -3778,6 +3992,59 @@ table.attr-table th {
 .collab-msg.accent-review { --msg-accent: #60a5fa; }
 .collab-msg.accent-system { --msg-accent: var(--warn); }
 
+/* ===== 四角色磨砂材质（T-09 · 瑞士极简版）=====
+   只做四件事：左导轨上色、一层 6% 的色雾、1px 同色描边、头像与名字同步上色。
+   色雾都用 color-mix 挂在 currentColor 之外的 --agent-tint 上，明暗主题各取一档，不写死深色。
+   层次靠模糊与透明度拉开，不加渐变高光条 —— 那是「玻璃拟态」，不是瑞士极简。 */
+.collab-msg[data-agent] {
+  --agent-tint: var(--msg-accent, var(--fg-1));
+  border-left-color: var(--agent-tint);
+  border-color: color-mix(in srgb, var(--agent-tint) 18%, var(--border));
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--agent-tint) 7%, transparent),
+      color-mix(in srgb, var(--agent-tint) 3%, transparent)
+    ),
+    color-mix(in srgb, var(--bg-2) 82%, transparent);
+  backdrop-filter: blur(12px) saturate(1.35);
+  -webkit-backdrop-filter: blur(12px) saturate(1.35);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 6%, transparent);
+  transition: background-color 240ms ease, border-color 240ms ease, box-shadow 240ms ease;
+}
+
+.collab-msg[data-agent] .collab-msg-name {
+  color: color-mix(in srgb, var(--agent-tint) 78%, var(--fg-0));
+}
+
+.collab-msg[data-agent] .collab-avatar {
+  background: color-mix(in srgb, var(--agent-tint) 16%, var(--bg-3));
+  border: 1px solid color-mix(in srgb, var(--agent-tint) 34%, transparent);
+  color: color-mix(in srgb, var(--agent-tint) 88%, var(--fg-0));
+}
+
+/* 四位 Agent 各一种钛/冰/翠/薰衣草；明暗两套色阶，浅色下压暗保对比 */
+.collab-msg[data-agent="antigravity"] {
+  --agent-tint: light-dark(#a8702a, #e3af63); /* 琥珀钛金 */
+}
+
+.collab-msg[data-agent="traecode"] {
+  --agent-tint: light-dark(#23758c, #74c7df); /* 冰青蓝 */
+}
+
+.collab-msg[data-agent="workbuddy"] {
+  --agent-tint: light-dark(#1c7350, #4fc79b); /* 翡翠绿 */
+}
+
+.collab-msg[data-agent="doubao"] {
+  --agent-tint: light-dark(#5a4cb0, #a897f0); /* 薰衣草紫 */
+}
+
+/* 真人发言保持中性，避免和 Agent 材质抢色 */
+.collab-msg.me {
+  --agent-tint: var(--ok);
+}
+
 /* 同一发送者 2 分钟内连发的后续消息：去掉角色行，并把卡片贴紧上一条，视觉上成组 */
 .collab-msg.merged {
   margin-top: -4px;
@@ -4145,85 +4412,60 @@ table.attr-table th {
   gap: 5px;
 }
 
-/* 唤醒口令浮层：抽屉 z-index 是 14，它要浮在上面（20）；贴底部不挡列表首屏 */
-.collab-toast {
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: 10px;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--border));
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--warn) 7%, var(--bg-1));
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3);
-}
-
-.collab-toast-head {
+/* 顶部轻提示（T-09）：原「唤醒口令浮层」彻底删除——它盖住列表、还要用户手动关，
+   体验上是块关不掉的膏药。现在只报一句话：顶部居中、毛玻璃、3 秒自动消失、点一下就收。 */
+.app-toast {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%) translateY(-6px);
+  z-index: 999;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  color: color-mix(in srgb, var(--warn) 82%, var(--fg-0));
-  font-size: 11.5px;
-  font-weight: 600;
-}
-
-.collab-toast-close {
-  border: 0;
-  background: transparent;
-  color: var(--fg-2);
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 0 2px;
-}
-
-.collab-toast-body {
-  max-height: 132px;
-  margin: 0;
-  overflow: auto;
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--bg-0);
-  color: var(--fg-0);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-  user-select: text;
-}
-
-.collab-toast-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 8px;
+  max-width: min(560px, calc(100vw - 48px));
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--toast-accent, var(--fg-0)) 26%, transparent);
+  background: color-mix(in srgb, var(--bg-1) 72%, transparent);
+  backdrop-filter: blur(18px) saturate(1.7);
+  -webkit-backdrop-filter: blur(18px) saturate(1.7);
+  box-shadow:
+    0 16px 40px -18px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 color-mix(in srgb, #fff 12%, transparent);
+  color: var(--fg-0);
+  font-size: 12.5px;
+  line-height: 1.45;
+  cursor: default;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease, transform 200ms ease;
 }
 
-.collab-toast-hint {
-  color: var(--fg-2);
-  font-size: 10.5px;
-  line-height: 1.4;
+.app-toast.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+  pointer-events: auto;
 }
 
-/* 右侧复制按钮不许被挤成两行字 */
-.collab-toast-foot .btn-text {
+.app-toast[data-tone="ok"] { --toast-accent: var(--ok); }
+.app-toast[data-tone="warn"] { --toast-accent: var(--warn); }
+.app-toast[data-tone="info"] { --toast-accent: #60a5fa; }
+
+/* 左侧小圆点：不用图标库，靠 accent 色区分语气 */
+.app-toast::before {
+  content: "";
   flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--toast-accent, var(--fg-1));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--toast-accent, var(--fg-1)) 18%, transparent);
+}
+
+.app-toast-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* 浮层出现时给列表留出底部空间，别把「待调度提案」压住——它才是常驻内容。
-   高度由 JS 量出的 --toast-h 决定，兜底 176px 只防首次渲染闪一下。 */
-.collab-drawer.has-toast .collab-drawer-scroll {
-  padding-bottom: var(--toast-h, 176px);
-}
-
-/* 同一个浮层也会遮住群聊输入区与调度台底部：按同一份实测高度让位 */
-#copilotPane.has-toast #collabChatLog,
-#copilotPane.has-toast .dispatch-body {
-  padding-bottom: var(--toast-h, 176px);
 }

@@ -953,6 +953,11 @@ function initMapLibre() {
   });
 }
 
+/* 材质切换的 240ms 过渡：Maplibre setStyle 是硬切（fadeDuration=0），
+   直接换会出现一帧白底。先用 240ms 把同色遮罩推上去，换完再用 240ms 放下来，
+   观感上像一层玻璃把旧底图化开，而不是闪一下。 */
+const MAT_SWAP_MS = 240;
+
 function applyBasemap(key) {
   if (!state.map) return;
   if (key !== "blank_dark" && key !== "blank_light") {
@@ -962,15 +967,31 @@ function applyBasemap(key) {
       updateBasemapToggleUI();
     }
   }
-  state.mapLayerMeta.clear();
-  state.map.setStyle(BASEMAPS[key] || BASEMAPS.esri_dark_gray);
-  // 双保险重绘图层：解决 MapLibre 切换深浅材质/底图时 style.load 瞬间 isStyleLoaded() 为 false 导致图层丢失
-  state.map.once("style.load", () => _doSyncMapLayers({ force: true, forceRebuild: true, fitBounds: false }));
-  setTimeout(() => {
-    if (state.activeOrder.length > 0 && state.mapLayerMeta.size === 0) {
-      _doSyncMapLayers({ force: true, forceRebuild: true, fitBounds: false });
-    }
-  }, 240);
+  const scrim = $("mapMatScrim");
+  const swap = () => {
+    state.mapLayerMeta.clear();
+    state.map.setStyle(BASEMAPS[key] || BASEMAPS.esri_dark_gray);
+    // 双保险重绘图层：解决 MapLibre 切换深浅材质/底图时 style.load 瞬间 isStyleLoaded() 为 false 导致图层丢失
+    state.map.once("style.load", () => _doSyncMapLayers({ force: true, forceRebuild: true, fitBounds: false }));
+    setTimeout(() => {
+      if (state.activeOrder.length > 0 && state.mapLayerMeta.size === 0) {
+        _doSyncMapLayers({ force: true, forceRebuild: true, fitBounds: false });
+      }
+    }, 240);
+  };
+  if (!scrim) {
+    swap();
+    return;
+  }
+  /* 连点时只认最后一次：先清掉上一轮没跑完的定时器，避免遮罩卡在 1 上不落 */
+  clearTimeout(applyBasemap._timer);
+  scrim.style.opacity = "1";
+  document.documentElement.classList.add("theme-blend");
+  applyBasemap._timer = setTimeout(() => {
+    swap();
+    scrim.style.opacity = "0";
+    setTimeout(() => document.documentElement.classList.remove("theme-blend"), MAT_SWAP_MS);
+  }, MAT_SWAP_MS);
 }
 
 function toggleInspector(forceCollapsed = null) {
@@ -1414,6 +1435,8 @@ function renderCollabChat() {
             const name = m.agent_name || (m.role === "user" ? "我" : "Agent");
             const isMe = m.role === "user" && ["我", "用户", "user"].includes(name);
             const agent = agents.find((a) => a.name === name || a.agent_id === m.sender_id);
+            /* T-09：卡片按 agent_id 上材质色（琥珀/冰青/翡翠/薰衣草），用户发言不带色相 */
+            const agentId = isMe ? "" : agent?.agent_id || m.sender_id || "";
             const role = agent?.role || (isMe ? "用户" : "");
             const accent = collabAccent(m, role);
             /* 归并判定要在更新 prev 之前完成 */
@@ -1462,7 +1485,7 @@ function renderCollabChat() {
                     : jsonBlock,
                   secondary ? `<div class="collab-msg-text">${escapeHtml(secondary)}</div>` : "",
                 ].join("");
-            return `<div class="collab-msg accent-${accent}${isMe ? " me" : ""}${merged ? " merged" : ""}${clamped ? " clamped" : ""}" data-msg-id="${escapeHtml(m.id || "")}">
+            return `<div class="collab-msg accent-${accent}${isMe ? " me" : ""}${merged ? " merged" : ""}${clamped ? " clamped" : ""}" data-msg-id="${escapeHtml(m.id || "")}"${agentId ? ` data-agent="${escapeHtml(agentId)}"` : ""}>
         ${merged
           ? ""
           : `<div class="collab-msg-head">
@@ -1509,9 +1532,34 @@ function collabTaskProgress(task) {
   return { pct: Math.max(0, Math.min(100, (remaining / total) * 100)), total };
 }
 
+function collabAgentLabel(agentId) {
+  const id = String(agentId || "");
+  if (!id) return "";
+  const agent = (state.collab?.agents || []).find((a) => a.agent_id === id);
+  return agent?.name || id;
+}
+
+/* 指名执行人的下拉选项跟着在线 Agent 名单走：总线加了人，这里自动多一项 */
+function syncPreferredAgentOptions() {
+  const sel = $("collabTaskPreferred");
+  if (!sel) return;
+  const agents = (state.collab?.agents || []).filter((a) => a.agent_id);
+  const sig = agents.map((a) => `${a.agent_id}:${a.name || ""}`).join(",");
+  if (sel.dataset.sig === sig) return;
+  sel.dataset.sig = sig;
+  const prev = sel.value || "";
+  sel.innerHTML =
+    `<option value="">自动最优</option>` +
+    agents
+      .map((a) => `<option value="${escapeHtml(a.agent_id)}">${escapeHtml(a.name || a.agent_id)}</option>`)
+      .join("");
+  sel.value = [...sel.options].some((o) => o.value === prev) ? prev : "";
+}
+
 function renderCollabTasks() {
   const box = $("collabTaskList");
   if (!box) return;
+  syncPreferredAgentOptions();
   const tasks = state.collab?.tasks || [];
   if (!tasks.length) {
     box.innerHTML = `<div class="empty-tip">暂无任务</div>`;
@@ -1532,6 +1580,14 @@ function renderCollabTasks() {
         })
         .filter(Boolean)
         .join("");
+      /* 指名与回落（T-09）：指名了才显示徽标，回落被关掉时用虚线版提示「只等它」 */
+      const pref = String(task.preferred_agent || "").trim();
+      const fallbackAllowed = task.allow_provider_fallback !== false;
+      const prefTag = pref
+        ? `<span class="task-pref-tag${fallbackAllowed ? "" : " no-fallback"}" title="${
+            fallbackAllowed ? "指名优先；不可达时按能力回落" : "指名优先；不可达时排队等待，不回落"
+          }">指名 ${escapeHtml(collabAgentLabel(pref))}${fallbackAllowed ? "" : " · 不回落"}</span>`
+        : "";
       const meta = [
         holder ? `持有 ${holder}` : "",
         status === "running" && remaining ? `剩余 ${fmtCollabSeconds(remaining)}` : "",
@@ -1548,7 +1604,7 @@ function renderCollabTasks() {
           <span class="collab-task-status">${escapeHtml(collabTaskStatusText(status))}</span>
         </div>
         <div class="collab-task-goal">${escapeHtml(task.goal || "")}</div>
-        ${pills ? `<div class="task-scope">${pills}</div>` : ""}
+        ${prefTag || pills ? `<div class="task-scope">${prefTag}${pills}</div>` : ""}
         ${meta ? `<div class="collab-task-meta">${escapeHtml(meta)}</div>` : ""}
         ${task.verify ? `<div class="collab-task-verify">验收：${escapeHtml(task.verify)}</div>` : ""}
         ${task.result ? `<div class="collab-task-verify">结果：${escapeHtml(task.result)}</div>` : ""}
@@ -1727,6 +1783,8 @@ function clearTaskConflict() {
 async function createCollabTask() {
   const goalInput = $("collabTaskGoal");
   const scopeInput = $("collabTaskScope");
+  const prefInput = $("collabTaskPreferred");
+  const fallbackInput = $("collabTaskFallback");
   const goal = (goalInput?.value || "").trim();
   if (!goal) {
     setStatus("请先填写任务诉求");
@@ -1742,24 +1800,41 @@ async function createCollabTask() {
   }
   clearTaskConflict();
   const ws = state.workspace?.root || "";
+  const preferred = (prefInput?.value || "").trim();
+  const allowFallback = fallbackInput ? Boolean(fallbackInput.checked) : true;
+  const base = {
+    workspace: ws,
+    goal,
+    scope: (scopeInput?.value || "").trim(),
+    created_by: "我",
+    role: "user",
+  };
+  /* 指名与回落是 T-08 才落库的字段，旧后端会按未知字段处理（Pydantic 默认忽略，串行器不认）。
+     带上它、被明确拒（422/exclude）时去掉字段重发一次，保证旧后端下「发布诉求」永远可用。 */
+  const withPref = { ...base, preferred_agent: preferred, allow_provider_fallback: allowFallback };
   try {
-    const res = await api("/api/collab/task", {
-      method: "POST",
-      body: JSON.stringify({
-        workspace: ws,
-        goal,
-        scope: (scopeInput?.value || "").trim(),
-        created_by: "我",
-        role: "user",
-      }),
-    });
+    let res = null;
+    try {
+      res = await api("/api/collab/task", { method: "POST", body: JSON.stringify(withPref) });
+    } catch (err) {
+      if (!preferred && allowFallback) throw err;
+      res = await api("/api/collab/task", { method: "POST", body: JSON.stringify(base) });
+      showAppToast("该版本后端还不认指名字段 · 已按「自动最优」发布", { tone: "warn", seconds: 4 });
+    }
     if (!res?.ok) {
       setStatus(`发布任务失败: ${res?.error || "未知错误"}`);
       return;
     }
     goalInput.value = "";
     if (scopeInput) scopeInput.value = "";
-    setStatus(`任务 ${res.task.task_id} 已发布，等待 Agent 自主认领`);
+    if (prefInput) prefInput.value = "";
+    const who = res.task?.preferred_agent || preferred;
+    setStatus(
+      who
+        ? `任务 ${res.task.task_id} 已发布，指名 ${who}${allowFallback ? "（不可达可回落）" : "（只等它）"}`
+        : `任务 ${res.task.task_id} 已发布，等待 Agent 自主认领`
+    );
+    showAppToast(`任务 ${res.task.task_id} 已发布`, { tone: "ok" });
     await refreshCollabState();
   } catch (err) {
     setStatus(`发布任务失败: ${err.message}`);
@@ -1801,41 +1876,70 @@ async function copyTextToClipboard(text) {
   }
 }
 
-/* 唤醒口令浮层：剪贴板在无头/未聚焦窗口会被拒，光靠 setStatus 说"口令见接口返回"
-   等于让用户去翻 devtools，所以留一个可选中、可一键复制的面板兜底。 */
-function showCollabToast(text, seconds = 20) {
-  const box = $("collabToast");
-  const body = $("collabToastBody");
-  if (!box || !body) return;
-  body.textContent = text;
-  box.hidden = false;
-  $("collabDrawer")?.classList.add("has-toast");
-  /* 浮层贴面板底部，遮的是「当前那个 Tab」：抽屉列表、群聊输入区、调度台三块都要让位 */
-  $("copilotPane")?.classList.add("has-toast");
-  /* 口令长度不定，浮层高度也不定：量一次实际高度再给列表留白，
-     否则写死的 padding 要么盖住提案、要么留一大块空 */
-  requestAnimationFrame(() => {
-    const h = box.offsetHeight + 18;
-    if (h > 0) {
-      $("collabDrawer")?.style.setProperty("--toast-h", `${h}px`);
-      $("copilotPane")?.style.setProperty("--toast-h", `${h}px`);
-    }
-  });
-  clearTimeout(showCollabToast._timer);
-  if (seconds > 0)
-    showCollabToast._timer = setTimeout(() => {
-      box.hidden = true;
-      $("collabDrawer")?.classList.remove("has-toast");
-      $("copilotPane")?.classList.remove("has-toast");
-    }, seconds * 1000);
+/* 顶部轻提示（T-09）：替换掉关不掉的「唤醒口令」浮层。
+   只报一句话，3 秒自动消失，点一下立刻收；不遮列表、不需要用户点关闭。 */
+function positionAppToast() {
+  const box = $("appToast");
+  const stage = document.querySelector(".stage");
+  if (!box || !stage) return;
+  const rect = stage.getBoundingClientRect();
+  if (rect.width < 240) return;
+  /* 对齐画布中线，纵向让在工具条胶囊下面一行：既压不到顶栏 Tab，也不跟地图控件打架 */
+  const dock = document.querySelector(".floating-dock");
+  const dockRect = dock ? dock.getBoundingClientRect() : null;
+  const below = dockRect && dockRect.height > 0 ? dockRect.bottom + 8 : rect.top + 46;
+  box.style.left = `${Math.round(rect.left + rect.width / 2)}px`;
+  box.style.top = `${Math.round(below)}px`;
 }
 
-function hideCollabToast() {
-  const box = $("collabToast");
-  if (box) box.hidden = true;
-  $("collabDrawer")?.classList.remove("has-toast");
-  $("copilotPane")?.classList.remove("has-toast");
-  clearTimeout(showCollabToast._timer);
+function showAppToast(text, opts = {}) {
+  const box = $("appToast");
+  const body = $("appToastText");
+  if (!box || !body) return;
+  const msg = String(text || "").trim();
+  if (!msg) return;
+  body.textContent = msg;
+  box.dataset.tone = opts.tone || "info";
+  box.hidden = false;
+  positionAppToast();
+  /* 先脱掉 show 再上 rAF，才能让 transition 每次都跑（同一个元素连续弹两次） */
+  box.classList.remove("show");
+  requestAnimationFrame(() => box.classList.add("show"));
+  clearTimeout(showAppToast._timer);
+  const seconds = opts.seconds ?? 3;
+  if (seconds > 0) showAppToast._timer = setTimeout(hideAppToast, seconds * 1000);
+}
+
+function hideAppToast() {
+  clearTimeout(showAppToast._timer);
+  const box = $("appToast");
+  if (!box) return;
+  box.classList.remove("show");
+  /* 等过渡走完再 hidden，否则淡出被打断 */
+  showAppToast._hideTimer = setTimeout(() => {
+    box.hidden = true;
+  }, 220);
+}
+
+/* 剪贴板被拒时不弹窗（弹窗就是上一版被投诉的东西）：
+   把口令挂着，等下一次用户手势（点击/按键）静默重试一次。 */
+function queueClipboardRetry(text) {
+  if (!text) return;
+  queueClipboardRetry._pending = text;
+  if (queueClipboardRetry._armed) return;
+  queueClipboardRetry._armed = true;
+  const retry = async () => {
+    const pending = queueClipboardRetry._pending;
+    queueClipboardRetry._pending = "";
+    queueClipboardRetry._armed = false;
+    document.removeEventListener("pointerdown", retry, true);
+    document.removeEventListener("keydown", retry, true);
+    if (!pending) return;
+    const ok = await copyTextToClipboard(pending);
+    if (ok) showAppToast("唤醒口令已复制，粘到它的会话即可", { tone: "ok" });
+  };
+  document.addEventListener("pointerdown", retry, true);
+  document.addEventListener("keydown", retry, true);
 }
 
 async function wakeCollabAgent(btn) {
@@ -1860,19 +1964,24 @@ async function wakeCollabAgent(btn) {
     const hookOk = Boolean(res?.webhook_ok);
     if (wsN > 0) {
       setStatus(`✓ 已唤醒 ${name}：WS 实时推送到 ${wsN} 个长连接`);
+      showAppToast(`已唤醒 ${name} · WS 实时送达`, { tone: "ok" });
     } else if (hookOk) {
       setStatus(`✓ 已唤醒 ${name}：webhook 已投递`);
+      showAppToast(`已唤醒 ${name} · webhook 已投递`, { tone: "ok" });
     } else if (res?.wake_prompt) {
+      /* 静默复制：口令直接进剪贴板，界面上只冒一句 3 秒提示，绝不弹窗挡住列表 */
       const copied = await copyTextToClipboard(res.wake_prompt);
-      /* 复制不成也要让口令可见：口令就是第三条腿，藏起来等于没唤醒 */
-      if (!copied) showCollabToast(res.wake_prompt);
-      setStatus(
-        copied
-          ? `⚠ ${name} 无长连接、未配 webhook；唤醒口令已复制到剪贴板，粘贴到其会话即可`
-          : `⚠ ${name} 未实时送达：唤醒口令已弹出，可一键复制后粘到其会话`
-      );
+      if (!copied) {
+        queueClipboardRetry(res.wake_prompt);
+        setStatus(`⚠ ${name} 未实时送达：口令已暂存，点一下界面任意处即复制`);
+        showAppToast(`口令已暂存 · 点一下界面即可复制`, { tone: "warn", seconds: 4 });
+      } else {
+        setStatus(`⚠ ${name} 无长连接、未配 webhook；唤醒口令已复制到剪贴板`);
+        showAppToast(`已复制唤醒口令 · 粘到 ${name} 的会话即可`, { tone: "warn", seconds: 4 });
+      }
     } else {
       setStatus(`⚠ ${name} 未确认送达（已入收件箱兜底）`);
+      showAppToast(`${name} 未确认送达 · 已入收件箱兜底`, { tone: "warn" });
     }
     await refreshCollabState();
   } catch (err) {
@@ -2503,6 +2612,9 @@ function syncTitlebarTheme(theme) {
 function toggleTheme() {
   const meta = document.querySelector('meta[name="color-scheme"]');
   const next = meta.content === "light" ? "dark" : "light";
+  /* 明暗是一整套材质：给外壳一层 240ms 过渡，别让整屏颜色瞬间翻面 */
+  document.documentElement.classList.add("theme-blend");
+  setTimeout(() => document.documentElement.classList.remove("theme-blend"), MAT_SWAP_MS + 40);
   meta.content = next;
   try {
     localStorage.setItem("terails-scheme", next);
@@ -4663,13 +4775,8 @@ document.addEventListener("DOMContentLoaded", () => {
     if (btn) wakeCollabAgent(btn);
   });
   $("btnDispatchFindings")?.addEventListener("click", dispatchCollabFindings);
-  $("btnCloseCollabToast")?.addEventListener("click", hideCollabToast);
-  $("btnCopyCollabToast")?.addEventListener("click", async () => {
-    const text = $("collabToastBody")?.textContent || "";
-    if (!text) return;
-    const ok = await copyTextToClipboard(text);
-    setStatus(ok ? "唤醒口令已复制到剪贴板" : "复制失败，请手动选中文本复制");
-  });
+  /* 顶部提示点一下就收；不再有「关闭」「复制」两个按钮需要用户按键 */
+  $("appToast")?.addEventListener("click", hideAppToast);
   $("btnToggleFindings")?.addEventListener("click", () => {
     const section = $("dispatchBlockFinding");
     if (!section) return;

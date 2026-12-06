@@ -257,6 +257,7 @@
         <section id="viewInteractive" class="view active">
           <div id="liveBanner" class="live-banner" hidden></div>
           <div id="maplibreCanvas" class="maplibre-canvas"></div>
+          <div id="mapMatScrim" class="map-mat-scrim" aria-hidden="true"></div>
           <div class="floating-dock">
             <button id="btnToggleBasemap" class="dock-btn" title="一键关闭/开启在线底图（关闭后进入零延迟纯色画布）">底图: 开</button>
             <select id="basemapSelect" class="dock-select" title="切换高速缓存学术底图">
@@ -547,6 +548,13 @@
                 <div class="dispatch-publish">
                   <input id="collabTaskGoal" type="text" placeholder="任务诉求" title="发布后进 ① 待授权，授权即自动执行" />
                   <input id="collabTaskScope" type="text" placeholder="涉及文件（可选）" title="多个文件用逗号分隔，总线按 scope 自动防冲突" />
+                  <select id="collabTaskPreferred" class="dispatch-preferred" title="指名执行人：优先派给它；无人可派时才按能力回落">
+                    <option value="">自动最优</option>
+                  </select>
+                  <label class="dispatch-fallback" title="指名 Agent 不可达时，允许内置模型 Worker 代跑（关掉则宁可排队等它）">
+                    <input id="collabTaskFallback" type="checkbox" checked />
+                    <span>可回落</span>
+                  </label>
                   <button id="btnCreateTask" class="btn-outline-xs" type="button">发布诉求</button>
                 </div>
                 <div id="collabTaskConflict" class="task-conflict" hidden></div>
@@ -641,18 +649,12 @@
             <kbd class="foot-key">Esc</kbd>
           </div>
         </div>
-        <div id="collabToast" class="collab-toast" hidden role="status" aria-live="polite">
-          <div class="collab-toast-head">
-            <span>唤醒口令</span>
-            <button id="btnCloseCollabToast" class="collab-toast-close" type="button" aria-label="关闭">×</button>
-          </div>
-          <pre id="collabToastBody" class="collab-toast-body"></pre>
-          <div class="collab-toast-foot">
-            <span class="collab-toast-hint">目标无长连接、未配 webhook：把口令粘到它的会话里即可叫醒</span>
-            <button id="btnCopyCollabToast" class="btn-text" type="button">复制</button>
-          </div>
-        </div>
       </aside>
+    </div>
+
+    <!-- 全局轻提示：顶部居中、3 秒自动消失、点一下即收。唤醒口令只在这里报一句，不再弹窗 -->
+    <div id="appToast" class="app-toast" hidden role="status" aria-live="polite">
+      <span id="appToastText" class="app-toast-text"></span>
     </div>
 
     <footer class="statusbar">
