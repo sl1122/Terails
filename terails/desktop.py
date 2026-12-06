@@ -345,6 +345,15 @@ def main(argv: list[str] | None = None) -> int:
             args=(win, port, url, splash, _reveal_once),
             debug=False,
         )
+    except Exception as exc:
+        print(f"[Terails] 桌面窗口启动失败，自动降级为浏览器打开 {url}：{exc}")
+        splash.close_now()
+        if _wait_for_port(port, timeout=15.0):
+            import webbrowser
+
+            webbrowser.open(url)
+        if backend_thread is not None:
+            backend_thread.join()
     finally:
         splash.close_now()
     return 0

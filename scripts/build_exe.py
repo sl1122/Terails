@@ -19,12 +19,19 @@ def main() -> int:
         "PyInstaller",
         "--noconfirm",
         "--clean",
+        "--noupx",
         "--windowed",
         "--onedir",
         "--name",
         "Terails",
         "--add-data",
         f"{web_src};terails/web",
+        "--collect-all",
+        "pythonnet",
+        "--collect-all",
+        "clr_loader",
+        "--collect-all",
+        "webview",
         "--hidden-import",
         "uvicorn.logging",
         "--hidden-import",
@@ -60,7 +67,23 @@ def main() -> int:
     print("[Terails Build] Running:", " ".join(cmd))
     res = subprocess.run(cmd, cwd=str(ROOT), check=False, timeout=600)
     if res.returncode == 0:
-        exe = ROOT / "dist" / "Terails" / "Terails.exe"
+        dist_dir = ROOT / "dist" / "Terails"
+        exe = dist_dir / "Terails.exe"
+        # 清理 dist/Terails 下残留的 tmp* 临时目录
+        import shutil
+
+        for item in dist_dir.glob("tmp*"):
+            if item.is_dir():
+                shutil.rmtree(item, ignore_errors=True)
+        # 自动写入可追溯构建戳（tools/stamp_build.py）
+        stamp_script = ROOT / "tools" / "stamp_build.py"
+        if stamp_script.exists():
+            subprocess.run(
+                [sys.executable, str(stamp_script), "--out", str(dist_dir / "build_info.json")],
+                cwd=str(ROOT),
+                check=False,
+                timeout=30,
+            )
         print(f"[Terails Build] 打包成功: {exe}")
     return res.returncode
 

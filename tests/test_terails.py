@@ -784,3 +784,33 @@ def test_desktop_single_instance_focus_and_webview_retry(monkeypatch):
     monkeypatch.setattr(importlib, "import_module", fake_import)
     assert desktop._import_webview_with_retry(retries=2, delay_s=0.01) is sentinel
     assert attempts["n"] == 2
+
+    # 3. webview.start() 内部延迟加载 pythonnet 失败时，静默关开屏并降级浏览器，绝不抛未处理异常
+    opened_urls = []
+    closed = []
+
+    class FakeSplash:
+        def set_progress(self, *a, **k):
+            pass
+
+        def close_now(self):
+            closed.append(True)
+
+    class FakeWebview:
+        def create_window(self, **kwargs):
+            return object()
+
+        def start(self, **kwargs):
+            raise RuntimeError("Failed to resolve Python.Runtime.Loader.Initialize")
+
+    import webbrowser
+
+    monkeypatch.setattr(desktop, "_focus_existing_window", lambda title="Terails": False)
+    monkeypatch.setattr(desktop, "enable_windows_dpi_awareness", lambda: None)
+    monkeypatch.setattr(desktop, "start_splash", lambda: FakeSplash())
+    monkeypatch.setattr(desktop, "_import_webview_with_retry", lambda **k: FakeWebview())
+    monkeypatch.setattr(desktop, "_wait_for_port", lambda port, timeout=15.0: True)
+    monkeypatch.setattr(webbrowser, "open", lambda u: (opened_urls.append(u) or True))
+    assert desktop.main(["--port", "8766"]) == 0
+    assert opened_urls == ["http://127.0.0.1:8766/"]
+    assert closed
