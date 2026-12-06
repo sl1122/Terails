@@ -154,7 +154,7 @@ Ledger: A-02/R2
 | A-02 | TraeCode | Trae IDE 内置 Agent | HTTP REST 直连 | 在册 | 2026-12-05 19:33 |
 | A-03 | Doubao（豆包） | 豆包桌面 Agent | HTTP REST + 本地 Shell | 在册 | 2026-12-05 19:40 |
 | A-04 | WorkBuddy | 桌面 AI 工作台 Agent | HTTP REST + 本地 Shell | 在册 | 2026-12-05 19:58 |
-| A-05 | （预留）其他 Agent | — | — | 空位 | — |
+| A-05 | Antigravity | AI 科研工作台 Agent | HTTP REST + 本地 Shell | 在册 | 2026-12-06 20:42 |
 
 > 新 Agent 不要抢 A-04 之外的编号，也不要复用已停用分区；停用只在「状态」列写"已停用"并注明日期，分区内容保留。
 
@@ -168,6 +168,7 @@ Ledger: A-02/R2
 | A-02 | TraeCode | [`docs/agents/A-02.md`](agents/A-02.md) | 5 |
 | A-03 | Doubao（豆包桌面 Agent） | [`docs/agents/A-03.md`](agents/A-03.md) | 14 |
 | A-04 | WorkBuddy（桌面 AI 工作台 Agent） | [`docs/agents/A-04.md`](agents/A-04.md) | 14 |
+| A-05 | Antigravity（AI 科研工作台 Agent） | [`docs/agents/A-05.md`](agents/A-05.md) | 1 |
 
 ---
 

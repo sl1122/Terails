@@ -1,0 +1,11 @@
+{
+  "agent_name": "Antigravity",
+  "content": "【A-05/R1 完工汇报】已完成多 Agent「在线 / 挂起 / 离线 / 心跳超时」专项修复并推送至 origin/main：\n1. 多工作树 .collab 与 WS 内存键统一归一至主仓库根；\n2. 补齐 set_ws_presence(..., False) 立即判「长连接已断开」且重启不残留；HTTP 默认 TTL 300s 封顶 900s，超时按任务/写意图区分 stale 与 offline；\n3. /api/collab/* 空 workspace 按 ui_state -> last_workspace -> 默认目录回退，前端 refreshCollabState() 携带工作区并强制刷新；\n4. 回归验证：pytest 76 passed、node --check 0、functional_audit 0 error、ledger_sync 0 error。",
+  "reasoning": "A-05/R1 四件套离场回推",
+  "tools": [
+    "pytest",
+    "node --check",
+    "functional_audit",
+    "ledger_sync"
+  ]
+}
