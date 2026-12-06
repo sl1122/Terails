@@ -753,3 +753,34 @@ def test_desktop_ensure_std_streams_fallback_on_permission_error(tmp_path, monke
     finally:
         if sys.stdout is not None:
             sys.stdout.close()
+
+
+def test_desktop_single_instance_focus_and_webview_retry(monkeypatch):
+    import importlib
+    from terails import desktop
+
+    # 1. 复用已有实例且已有主窗口时直接前置并返回 0，不再弹开屏或导入 webview
+    focused = []
+    splash_called = []
+    monkeypatch.setattr(desktop, "_ensure_std_streams", lambda: None)
+    monkeypatch.setattr(desktop, "_resolve_port", lambda preferred=8766: (preferred, True))
+    monkeypatch.setattr(desktop, "_focus_existing_window", lambda title="Terails": (focused.append(title) or True))
+    monkeypatch.setattr(desktop, "start_splash", lambda: splash_called.append(True))
+    assert desktop.main(["--port", "8766"]) == 0
+    assert focused == ["Terails"]
+    assert splash_called == []
+
+    # 2. webview 首次加载被瞬时锁住抛出 RuntimeError 时，自动重试并成功
+    attempts = {"n": 0}
+    sentinel = object()
+
+    def fake_import(name):
+        assert name == "webview"
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise RuntimeError("Failed to resolve Python.Runtime.Loader.Initialize")
+        return sentinel
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+    assert desktop._import_webview_with_retry(retries=2, delay_s=0.01) is sentinel
+    assert attempts["n"] == 2

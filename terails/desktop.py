@@ -226,6 +226,40 @@ def _wait_and_load_main(win, port: int, url: str, splash=None, reveal_cb=None) -
         )
 
 
+def _focus_existing_window(window_title: str = "Terails") -> bool:
+    """单实例护栏：若桌面端主窗口已存在，则直接还原并置顶前置，避免重复拉起第二个 pythonnet/webview 窗口。"""
+    if platform.system() != "Windows":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, window_title)
+        if not hwnd:
+            return False
+        SW_RESTORE = 9
+        user32.ShowWindow(hwnd, SW_RESTORE)
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:
+        return False
+
+
+def _import_webview_with_retry(retries: int = 2, delay_s: float = 0.6):
+    """导入 pywebview，遇到 Defender/杀毒瞬时锁住 Python.Runtime.dll 时自动重试。"""
+    import importlib
+
+    last_err: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            return importlib.import_module("webview")
+        except (RuntimeError, OSError, ImportError) as exc:
+            last_err = exc
+            print(f"[Terails] 加载桌面容器失败（第 {attempt + 1} 次）：{exc}")
+            if attempt + 1 < max(1, retries):
+                time.sleep(delay_s)
+    assert last_err is not None
+    raise last_err
+
+
 def main(argv: list[str] | None = None) -> int:
     _ensure_std_streams()
     parser = argparse.ArgumentParser(prog="terails", description="Terails Desktop GIS Studio")
@@ -247,18 +281,33 @@ def main(argv: list[str] | None = None) -> int:
             _start_backend(port)
         return 0
 
+    if reuse_existing and _focus_existing_window("Terails"):
+        return 0
+
     # 1. 主线程最优先开启 Per-Monitor DPI V2，再秒弹原生关键帧开屏动画
     enable_windows_dpi_awareness()
     splash = start_splash()
     splash.set_progress(0.18, "正在启动本地空间引擎...")
 
     # 2. 后台并发启动 FastAPI / Uvicorn 服务；复用已有实例时跳过
+    backend_thread: threading.Thread | None = None
     if not reuse_existing:
-        t = threading.Thread(target=_start_backend, args=(port, splash), daemon=True)
-        t.start()
+        backend_thread = threading.Thread(target=_start_backend, args=(port, splash), daemon=True)
+        backend_thread.start()
 
     splash.set_progress(0.45, "正在初始化桌面制图容器...")
-    import webview
+    try:
+        webview = _import_webview_with_retry(retries=2, delay_s=0.6)
+    except Exception as exc:
+        print(f"[Terails] 桌面容器初始化失败，降级为浏览器打开 {url}：{exc}")
+        splash.close_now()
+        if _wait_for_port(port, timeout=15.0):
+            import webbrowser
+
+            webbrowser.open(url)
+        if backend_thread is not None:
+            backend_thread.join()
+        return 0
 
     revealed = threading.Event()
     win_holder: list = []
