@@ -939,8 +939,11 @@ class CollabArtifactRequest(BaseModel):
 class CollabMessageRequest(BaseModel):
     workspace: str = ""
     content: str = Field(..., min_length=1)
-    role: str = "user"
-    agent_name: str = "我"
+    role: str = ""
+    agent_name: str = ""
+    sender: str = ""
+    agent_id: str = ""
+    from_agent: str = ""
     kind: str = "note"
     target: str = "all"
 
@@ -1221,13 +1224,83 @@ async def api_collab_artifact(req: CollabArtifactRequest) -> dict[str, Any]:
     return await asyncio.to_thread(collab_store.register_artifact, ws, payload)
 
 
+_agent_ws_clients: dict[str, set[WebSocket]] = {}
+
+
+async def _broadcast_collab_message(rec: dict[str, Any]) -> int:
+    """将群聊消息实时下推给匹配的在线长连接 Agent（target=all 推全员，否则精确推送）。"""
+    target = str(rec.get("target") or "all").strip().lower()
+    sender_id = str(rec.get("sender_id") or "").strip().lower()
+    sender_name = str(rec.get("agent_name") or "").strip().lower()
+    delivered = 0
+    payload = {"type": "collab_message", "message": rec}
+    for aid, sockets in list(_agent_ws_clients.items()):
+        if aid in {sender_id, sender_name}:
+            continue
+        if target != "all" and aid != target:
+            continue
+        stale: list[WebSocket] = []
+        for ws_conn in list(sockets):
+            try:
+                await ws_conn.send_json(payload)
+                delivered += 1
+            except Exception:
+                stale.append(ws_conn)
+        for ws_conn in stale:
+            sockets.discard(ws_conn)
+    return delivered
+
+
+@app.get("/api/collab/messages")
+async def api_collab_messages(
+    workspace: str = "",
+    since_id: str = "",
+    target: str = "",
+    limit: int = 30,
+) -> dict[str, Any]:
+    ws = _collab_workspace(workspace)
+    msgs = await asyncio.to_thread(collab_store.list_messages, ws, since_id, target, limit)
+    return {"ok": True, "workspace_resolved": ws, "count": len(msgs), "messages": msgs}
+
+
 @app.post("/api/collab/message")
 async def api_collab_message(req: CollabMessageRequest) -> dict[str, Any]:
     ws = _collab_workspace(req.workspace)
+    alias_sender = (req.sender or req.from_agent or "").strip()
+    alias_id = (req.agent_id or "").strip()
+    eff_name = (req.agent_name or alias_sender or alias_id).strip()
+    eff_role = (req.role or "").strip().lower()
+    if alias_sender or alias_id or (eff_name and eff_name not in {"我", "用户", "user"}):
+        eff_role = "agent"
+        if not eff_name:
+            eff_name = alias_sender or alias_id or "Agent"
+    else:
+        eff_role = eff_role or "user"
+        eff_name = eff_name or ("我" if eff_role == "user" else "Agent")
+
     rec = await asyncio.to_thread(
-        collab_store.add_message, ws, req.content, req.role, req.agent_name, req.kind, req.target
+        collab_store.add_message,
+        ws,
+        req.content,
+        eff_role,
+        eff_name,
+        req.kind,
+        req.target,
+        alias_id,
     )
-    return {"ok": True, "message": rec}
+    ws_delivered = await _broadcast_collab_message(rec)
+    enqueued_inbox = False
+    if rec.get("role") == "user":
+        target_hint = rec.get("target") or "all"
+        bridge_text = (
+            f"[群聊消息 @{target_hint}] {rec['content']}\n"
+            f"回复请调用: POST /api/collab/message "
+            f'{{"role":"agent","agent_name":"<你的名字>","target":"all","content":"<回复>"}}'
+        )
+        control_bus.enqueue_user_message(bridge_text, {"collab_message": rec, "workspace": ws})
+        enqueued_inbox = True
+    await control_bus.dispatch("collab_message", rec)
+    return {"ok": True, "message": rec, "ws_delivered": ws_delivered, "enqueued_inbox": enqueued_inbox}
 
 
 @app.post("/api/collab/task")
@@ -1316,6 +1389,8 @@ async def ws_agent_presence(websocket: WebSocket, agent_id: str) -> None:
     rec = await asyncio.to_thread(collab_store.heartbeat, workspace, meta, via_ws=True)
     resolved = rec["agent_id"]
     await asyncio.to_thread(collab_store.set_ws_presence, workspace, resolved, True, meta)
+    ws_bucket = _agent_ws_clients.setdefault(str(resolved).lower(), set())
+    ws_bucket.add(websocket)
     try:
         while True:
             text = await websocket.receive_text()
@@ -1327,6 +1402,9 @@ async def ws_agent_presence(websocket: WebSocket, agent_id: str) -> None:
     except WebSocketDisconnect:
         pass
     finally:
+        ws_bucket.discard(websocket)
+        if not ws_bucket:
+            _agent_ws_clients.pop(str(resolved).lower(), None)
         await asyncio.to_thread(collab_store.set_ws_presence, workspace, resolved, False)
 
 

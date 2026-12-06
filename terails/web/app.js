@@ -726,6 +726,8 @@ async function handleUiAction(action, payload = {}) {
     state.opsTrace = [];
     updateGlobalPlanAnchor();
     if (state.opsDrawerOpen) renderOpsDrawer();
+  } else if (action === "collab_message") {
+    refreshCollabState({ force: true });
   } else if (action === "open_folder" && p.folder) {
     $("folderInput").value = p.folder;
     await loadWorkspace(p.folder);
@@ -1353,8 +1355,8 @@ function renderCollabChat() {
       ? messages
           .map((m) => {
             const name = m.agent_name || (m.role === "user" ? "我" : "Agent");
-            const isMe = m.role === "user";
-            const agent = agents.find((a) => a.name === name);
+            const isMe = m.role === "user" && ["我", "用户", "user"].includes(name);
+            const agent = agents.find((a) => a.name === name || a.agent_id === m.sender_id);
             const role = agent?.role || (isMe ? "用户" : "");
             const accent = collabAccent(m, role);
             /* 归并判定要在更新 prev 之前完成 */
@@ -1579,16 +1581,31 @@ async function sendCollabMessage() {
   const content = (input?.value || "").trim();
   if (!content) return;
   const ws = state.workspace?.root || "";
-  const target = $("collabChatTarget")?.value || "all";
+  let target = $("collabChatTarget")?.value || "all";
   const kind = $("collabChatKind")?.value || "note";
+  // 支持输入开头 @Agent名 自动锁定目标
+  const mAt = content.match(/^@([^\s,，:：]+)\s*/);
+  if (mAt && target === "all") {
+    const token = mAt[1].toLowerCase();
+    const matched = (state.collab?.agents || []).find(
+      (a) => String(a.agent_id || "").toLowerCase() === token || String(a.name || "").toLowerCase() === token
+    );
+    if (matched) target = matched.agent_id;
+  }
   try {
-    await api("/api/collab/message", {
+    const res = await api("/api/collab/message", {
       method: "POST",
       body: JSON.stringify({ workspace: ws, content, role: "user", agent_name: "我", kind, target }),
     });
     input.value = "";
     autoGrowCollabInput();
-    await refreshCollabState();
+    await refreshCollabState({ force: true });
+    const wsCnt = Number(res?.ws_delivered || 0);
+    if (wsCnt > 0) {
+      setStatus(`✓ 群聊已实时推送给 ${wsCnt} 个在线长连接 Agent`);
+    } else if (res?.enqueued_inbox) {
+      setStatus("✓ 已写入协作收件箱（当前无长连接常驻监听，可在对应 Agent 会话中唤醒读取）");
+    }
   } catch (err) {
     setStatus(`发送协作消息失败: ${err.message}`);
   }

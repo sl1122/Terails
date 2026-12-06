@@ -619,11 +619,23 @@ class CollabStore:
         agent_name: str = "Agent",
         kind: str = "note",
         target: str = "all",
+        sender_id: str = "",
     ) -> dict[str, Any]:
+        norm_name = str(agent_name or "").strip()
+        norm_role = str(role or "agent").strip().lower()
+        # 防冒名兜底：只要发件人不是「我/用户/user」，或显式带了 sender_id，一律按 agent 归属
+        if sender_id or (norm_name and norm_name not in {"我", "用户", "user"}):
+            norm_role = "agent"
+            if not norm_name:
+                norm_name = str(sender_id).strip() or "Agent"
+        elif not norm_name:
+            norm_name = "我" if norm_role == "user" else "Agent"
+
         rec = {
             "id": f"msg_{uuid.uuid4().hex[:8]}",
-            "role": str(role or "agent"),
-            "agent_name": str(agent_name or "Agent"),
+            "role": norm_role,
+            "agent_name": norm_name,
+            "sender_id": str(sender_id or "").strip(),
             "kind": str(kind or "note"),
             "target": str(target or "all"),
             "content": str(content or ""),
@@ -632,8 +644,35 @@ class CollabStore:
         with self._lock:
             self._append_jsonl(self._base_dir(workspace) / "messages.jsonl", rec)
         if rec["role"] != "user":
-            self._touch_agent(workspace, rec["agent_name"])
+            self._touch_agent(workspace, rec["sender_id"] or rec["agent_name"])
         return rec
+
+    def list_messages(
+        self,
+        workspace: str,
+        since_id: str = "",
+        target: str = "",
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        """按 since_id 增量拉取群聊消息；指定 target 时返回 @all 与指向该 target 的消息。"""
+        with self._lock:
+            all_msgs = self._read_jsonl(self._base_dir(workspace) / "messages.jsonl", limit=200)
+        if since_id:
+            cut = -1
+            for idx, m in enumerate(all_msgs):
+                if str(m.get("id") or "") == since_id:
+                    cut = idx
+                    break
+            if cut >= 0:
+                all_msgs = all_msgs[cut + 1 :]
+        if target and target.lower() != "all":
+            tl = target.strip().lower()
+            all_msgs = [
+                m
+                for m in all_msgs
+                if str(m.get("target") or "all").strip().lower() in {"all", tl}
+            ]
+        return all_msgs[-max(1, min(limit, 100)) :]
 
     def create_escalation(self, workspace: str, payload: dict[str, Any]) -> dict[str, Any]:
         rec = {

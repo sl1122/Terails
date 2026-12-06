@@ -398,3 +398,54 @@ def test_write_intent_check_endpoint(tmp_path: Path):
 
     r = client.get("/api/collab/write-intents/check", params={"workspace": ws, "files": "terails/core/x.py"})
     assert r.json()["blocked"] is False
+
+
+def test_collab_message_sender_normalization_and_inbox_bridge(tmp_path: Path):
+    """Agent 传 sender/agent_id 别名不得冒充「我」；用户群聊自动入队 agent-bridge/inbox；支持 since_id 增量拉取。"""
+    ws = str(tmp_path)
+    # 1) 仅传 sender（未传 role / agent_name）必须归一为 role=agent, agent_name=TraeCode
+    r1 = client.post(
+        "/api/collab/message",
+        json={"workspace": ws, "sender": "TraeCode", "content": "TraeCode 已接入协作总线"},
+    )
+    assert r1.status_code == 200
+    m1 = r1.json()["message"]
+    assert m1["role"] == "agent" and m1["agent_name"] == "TraeCode"
+    assert r1.json()["enqueued_inbox"] is False
+
+    # 2) 用户发送群聊必须保留 role=user 且同步入队 agent-bridge/inbox
+    r2 = client.post(
+        "/api/collab/message",
+        json={"workspace": ws, "role": "user", "agent_name": "我", "target": "all", "content": "以后antigravity为总线"},
+    )
+    assert r2.status_code == 200
+    m2 = r2.json()["message"]
+    assert m2["role"] == "user" and m2["agent_name"] == "我"
+    assert r2.json()["enqueued_inbox"] is True
+
+    inbox = client.get("/api/agent-bridge/inbox", params={"only_pending": True, "mark_read": True}).json()
+    assert any("以后antigravity为总线" in (item.get("text") or "") for item in inbox["messages"])
+
+    # 3) GET /api/collab/messages 支持 since_id 增量拉取
+    r_inc = client.get("/api/collab/messages", params={"workspace": ws, "since_id": m1["id"]})
+    assert r_inc.status_code == 200
+    inc_ids = [m["id"] for m in r_inc.json()["messages"]]
+    assert inc_ids == [m2["id"]]
+
+
+def test_collab_message_ws_realtime_broadcast(tmp_path: Path):
+    """在线长连接 Agent 应实时收到用户发往 @all 或 @自己的群聊消息。"""
+    ws = str(tmp_path)
+    with client.websocket_connect(f"/ws/agent/antigravity?workspace={ws}&name=Antigravity") as sock:
+        sock.send_text("ping")
+        assert sock.receive_text() == "pong"
+        r = client.post(
+            "/api/collab/message",
+            json={"workspace": ws, "role": "user", "agent_name": "我", "target": "all", "content": "全员集结"},
+        )
+        assert r.status_code == 200
+        assert r.json()["ws_delivered"] >= 1
+        pushed = sock.receive_json()
+        assert pushed["type"] == "collab_message"
+        assert pushed["message"]["content"] == "全员集结"
+        assert pushed["message"]["role"] == "user"
