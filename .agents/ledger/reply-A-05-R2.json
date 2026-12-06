@@ -1,0 +1,11 @@
+{
+  "agent_name": "Antigravity",
+  "content": "【A-05/R2 完工汇报】已修复多 Agent 群聊发件人冒名成「我」与无人接收回复问题（提交 5ddfc10）：\n1. 兼容 sender/agent_id 别名并强制归一化，非用户消息一律归属 role=agent 与真实名字；\n2. 群聊新消息实时通过 WS /ws/agent/{agent_id} 下推，用户消息同步写入 /api/agent-bridge/inbox，新增 GET /api/collab/messages?since_id=... 增量拉取；\n3. 前端气泡归属加固、支持 @Agent 自动匹配目标并显示投递反馈；\n4. 回归验证：pytest 78 passed、node --check 0、functional_audit 0 error。",
+  "reasoning": "A-05/R2 群聊修复四件套回推",
+  "tools": [
+    "pytest",
+    "node --check",
+    "functional_audit",
+    "ledger_sync"
+  ]
+}
