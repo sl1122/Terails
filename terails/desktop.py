@@ -42,10 +42,27 @@ def _cleanup_runtime_info() -> None:
 
 
 def _ensure_std_streams() -> None:
-    """pythonw / windowed exe 无控制台时 stdout/stderr 为 None，重定向到本地日志文件防止 uvicorn 崩溃。"""
+    """pythonw / windowed exe 无控制台时 stdout/stderr 为 None，重定向到本地日志文件防止 uvicorn 崩溃。
+    当主日志文件被杀毒扫描或双开实例短暂占用时，按 desktop.log -> desktop_<pid>.log -> os.devnull 三层降级，绝不闪退。
+    """
     if sys.stdout is None or sys.stderr is None:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        log_file = open(STATE_DIR / "desktop.log", "a", encoding="utf-8")
+        log_file = None
+        candidates = [
+            STATE_DIR / "desktop.log",
+            STATE_DIR / f"desktop_{os.getpid()}.log",
+        ]
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            candidates = []
+        for path in candidates:
+            try:
+                log_file = open(path, "a", encoding="utf-8")
+                break
+            except OSError:
+                continue
+        if log_file is None:
+            log_file = open(os.devnull, "w", encoding="utf-8")
         if sys.stdout is None:
             sys.stdout = log_file
         if sys.stderr is None:

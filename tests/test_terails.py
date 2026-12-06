@@ -709,3 +709,47 @@ def test_mcp_carto_style_and_capabilities_fallback(monkeypatch) -> None:
     assert caps["ok"] is True
     assert "journal_styles" in caps["cartography"]
     assert caps["engines"], "本地兜底应带出引擎探测结果"
+
+
+def test_desktop_ensure_std_streams_fallback_on_permission_error(tmp_path, monkeypatch):
+    import builtins
+    import os
+    import sys
+    from terails import desktop
+
+    monkeypatch.setattr(desktop, "STATE_DIR", tmp_path)
+    real_open = builtins.open
+
+    # 场景 1：desktop.log 被锁报 PermissionError -> 自动降级到 desktop_<pid>.log
+    def open_lock_primary(path, *args, **kwargs):
+        if str(path).endswith("desktop.log"):
+            raise PermissionError("locked by defender")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", open_lock_primary)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    desktop._ensure_std_streams()
+    try:
+        assert sys.stdout is not None and sys.stderr is sys.stdout
+        assert sys.stdout.name.endswith(f"desktop_{os.getpid()}.log")
+    finally:
+        if sys.stdout is not None:
+            sys.stdout.close()
+
+    # 场景 2：全部日志文件均不可写 -> 兜底降级到 os.devnull，绝不崩溃
+    def open_lock_all_logs(path, *args, **kwargs):
+        if str(path).endswith(".log"):
+            raise PermissionError("all logs locked")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", open_lock_all_logs)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    desktop._ensure_std_streams()
+    try:
+        assert sys.stdout is not None and sys.stderr is sys.stdout
+        assert sys.stdout.name == os.devnull
+    finally:
+        if sys.stdout is not None:
+            sys.stdout.close()
