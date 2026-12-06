@@ -478,12 +478,12 @@
 
         <div class="copilot-tabbar">
           <div class="copilot-segmented" role="tablist" aria-label="AI 助手视图">
-            <button id="copilotTabChatBtn" class="copilot-tab active" type="button" role="tab" aria-selected="true">对话</button>
-            <button id="copilotTabGroupBtn" class="copilot-tab" type="button" role="tab" aria-selected="false">
+            <button id="copilotTabChatBtn" class="copilot-tab active" type="button" role="tab" aria-selected="true" title="内置模型一对一问答与工具调用">助手</button>
+            <button id="copilotTabGroupBtn" class="copilot-tab" type="button" role="tab" aria-selected="false" title="多 Agent 群聊：白话简报 + 可展开审核证据">
               群聊 <span id="collabChatBadge" class="tab-count" hidden>0</span>
             </button>
-            <button id="copilotTabDecisionBtn" class="copilot-tab" type="button" role="tab" aria-selected="false">
-              决策 <span id="collabDecisionBadge" class="tab-count" hidden>0</span>
+            <button id="copilotTabDecisionBtn" class="copilot-tab" type="button" role="tab" aria-selected="false" title="授权、派单与拍板：需要人动手的事都在这">
+              调度台 <span id="collabDecisionBadge" class="tab-count" hidden>0</span>
             </button>
           </div>
         </div>
@@ -491,7 +491,7 @@
         <div id="copilotTabChat" class="copilot-tab-pane">
           <div id="chatMessages" class="chat-scroll">
             <div class="msg assistant">
-              <div class="md-body">外部 Agent 模式。消息直达当前工作区。</div>
+              <div class="md-body">助手：内置模型（DeepSeek / Gemini 等）一对一问答，可直接调用工具读写当前工作区。多 Agent 协作请切到「群聊」，授权与派单请切到「调度台」。</div>
             </div>
           </div>
           <div class="chat-box">
@@ -530,16 +530,62 @@
           </div>
         </div>
 
+        <!-- 调度台：需要「人动手」的三件事都在这里，自上而下 = 授权 → 派单 → 拍板。
+             空态自动折叠（.is-empty），不占一屏黑。 -->
         <div id="copilotTabDecision" class="copilot-tab-pane" hidden>
-          <div class="collab-decision-body">
-            <div class="collab-side-head">升级与用户终裁</div>
-            <div class="collab-esc-form">
-              <input id="collabEscalationTopic" type="text" placeholder="需要终裁的问题" />
-              <button id="btnCollabEscalate" class="btn-primary-xs" type="button">发起升级</button>
-            </div>
-            <div id="collabDecisionList" class="collab-list">
-              <div class="empty-tip">暂无升级</div>
-            </div>
+          <div class="dispatch-body">
+            <section class="dispatch-block" id="dispatchBlockAuth">
+              <div class="dispatch-head">
+                <span class="dispatch-title"><span class="dispatch-step">①</span>待授权任务</span>
+                <span id="dispatchAuthCount" class="dispatch-count" hidden>0</span>
+                <button id="btnDispatchAuthFold" class="btn-text dispatch-fold" type="button" aria-expanded="true">收起</button>
+              </div>
+              <div class="dispatch-content">
+                <div id="dispatchAuthList" class="dispatch-list">
+                  <div class="empty-tip">暂无待授权任务</div>
+                </div>
+                <div class="dispatch-publish">
+                  <input id="collabTaskGoal" type="text" placeholder="任务诉求" title="发布后进 ① 待授权，授权即自动执行" />
+                  <input id="collabTaskScope" type="text" placeholder="涉及文件（可选）" title="多个文件用逗号分隔，总线按 scope 自动防冲突" />
+                  <button id="btnCreateTask" class="btn-outline-xs" type="button">发布诉求</button>
+                </div>
+                <div id="collabTaskConflict" class="task-conflict" hidden></div>
+                <div class="dispatch-actions">
+                  <button id="btnAuthorizeAll" class="btn-primary-xs" type="button" title="让总线按 scope 零冲突自动排程，派给空闲 Agent">✓ 一键授权自动执行</button>
+                  <span id="dispatchAuthHint" class="dispatch-hint">授权后由总线拓扑排序、按波次派单</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="dispatch-block" id="dispatchBlockFinding">
+              <div class="dispatch-head">
+                <span class="dispatch-title"><span class="dispatch-step">②</span>待调度互检提案</span>
+                <span id="dispatchFindingCount" class="dispatch-count" hidden>0</span>
+                <div class="dispatch-head-actions">
+                  <button id="btnToggleFindings" class="btn-text dispatch-fold" type="button" aria-expanded="true">收起</button>
+                  <button id="btnDispatchFindings" class="btn-outline-xs" type="button" title="按文件把 open 提案聚成任务；与在途 scope 重叠时自动挂 depends_on">无冲突派单</button>
+                </div>
+              </div>
+              <div class="dispatch-content">
+                <div id="collabFindingList" class="dispatch-list finding-list">
+                  <div class="empty-tip">暂无待调度提案</div>
+                </div>
+              </div>
+            </section>
+
+            <section class="dispatch-block" id="dispatchBlockDecision">
+              <div class="dispatch-head">
+                <span class="dispatch-title"><span class="dispatch-step">③</span>待你拍板</span>
+                <span id="dispatchDecisionCount" class="dispatch-count" hidden>0</span>
+                <button id="btnDispatchDecisionFold" class="btn-text dispatch-fold" type="button" aria-expanded="true">收起</button>
+              </div>
+              <div class="dispatch-content">
+                <div id="collabDecisionList" class="dispatch-list">
+                  <div class="empty-tip">暂无需要终裁的冲突</div>
+                </div>
+                <div class="dispatch-hint">只有 Agent 之间真出现 scope 冲突、且总线无法自动避让时，才会冒到这里。</div>
+              </div>
+            </section>
           </div>
         </div>
 
@@ -568,34 +614,18 @@
             <section class="drawer-section">
               <div class="drawer-section-head">
                 <span>任务看板</span>
-                <span class="section-hint">认领即占用</span>
+                <span class="section-hint">只读 · 认领即占用</span>
               </div>
-              <div class="collab-task-form">
-                <input id="collabTaskGoal" type="text" placeholder="任务诉求" />
-                <input id="collabTaskScope" type="text" placeholder="涉及文件（可选，自动防冲突）" />
-                <button id="btnCreateTask" class="btn-primary-xs" type="button">发布诉求</button>
-              </div>
-              <div id="collabTaskConflict" class="task-conflict" hidden></div>
               <div id="collabTaskList" class="collab-task-list">
                 <div class="empty-tip">暂无任务</div>
               </div>
-            </section>
-
-            <section class="drawer-section" id="drawerFindingsSection">
-              <div class="drawer-section-head">
-                <span>待调度提案</span>
-                <div class="drawer-section-actions">
-                  <button id="btnToggleFindings" class="btn-text" type="button" aria-expanded="true">收起</button>
-                  <button id="btnDispatchFindings" class="btn-text" type="button" title="按文件把 open 提案聚成任务；与在途 scope 重叠时自动挂 depends_on">总线无冲突派单</button>
-                </div>
-              </div>
-              <div id="collabFindingList" class="collab-list finding-list">
-                <div class="empty-tip">暂无待调度提案</div>
-              </div>
+              <div class="drawer-section-move">发布诉求 / 授权的行动入口在「调度台」</div>
             </section>
 
             <section class="drawer-section">
-              <div class="drawer-section-head"><span>黑板产物</span></div>
+              <div class="drawer-section-head">
+                <span>黑板产物</span>
+              </div>
               <div id="collabArtifactList" class="collab-list">
                 <div class="empty-tip">暂无产物</div>
               </div>

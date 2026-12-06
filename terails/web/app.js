@@ -62,6 +62,10 @@ const state = {
   collab: { agents: [], leases: [], write_intents: [], artifacts: [], tasks: [], messages: [], decisions: [], stats: {}, loaded: false },
   collabShowOffline: false,
   collabExpanded: new Set(),
+  collabAuthorize: null,
+  /* null=跟随内容自动折叠；true/false=用户在标题栏手动展开/收起，之后不再自动改 */
+  dispatchAuthOpen: null,
+  dispatchFindingOpen: null,
   copilotTab: "chat",
   ws: null,
   wsRetryMs: 1000,
@@ -1377,7 +1381,13 @@ function renderCollabChat() {
   /* 6s 轮询会反复进入。消息、presence 都没变时不重建 DOM，避免打断滚动与展开状态。 */
   const sig = [
     messages.length,
-    messages.length ? messages[messages.length - 1].id || messages[messages.length - 1].created_at || "" : "",
+    messages.length
+      ? `${
+          messages[messages.length - 1].id || messages[messages.length - 1].created_at || ""
+        }:${String(messages[messages.length - 1].user_summary || "").length}:${String(
+          messages[messages.length - 1].audit_evidence || ""
+        ).length}`
+      : "",
     agents.map((a) => `${a.agent_id}:${a.presence || (a.online ? "online" : "offline")}`).join(","),
     [...state.collabExpanded].join(","),
   ].join("|");
@@ -1414,12 +1424,18 @@ function renderCollabChat() {
                 ? agents.find((a) => a.agent_id === m.target)?.name || m.target
                 : "";
             const parts = collabMessageParts(m);
-            /* 折叠态只展示一段正文；内嵌 JSON 与 JSON 之后的补充文字都要等展开后才出现。
-               正文为空、只有 JSON 的消息不做折叠，否则会折叠出一张空卡片。 */
-            const primary = parts.before || parts.after;
-            const secondary = parts.before && parts.after ? parts.after : "";
+            /* 双层人话卡片（T-05）：消息带 user_summary 时，顶部就是三行白话简报（CSS 截断），
+               机器可核的东西（commit / pytest / 文件清单）折进 details，默认收起。
+               老消息没这两字段，退回原来的正文折叠逻辑。 */
+            const brief = String(m.user_summary || "").trim();
+            const evidence = String(m.audit_evidence || "").trim();
+            const primary = brief || parts.before || parts.after;
+            const secondary = brief ? "" : parts.before && parts.after ? parts.after : "";
             const expanded = state.collabExpanded.has(m.id);
-            const foldable = Boolean(primary) && (parts.json.length > 0 || primary.length + secondary.length > COLLAB_FOLD_CHARS);
+            const foldable =
+              !brief &&
+              Boolean(primary) &&
+              (parts.json.length > 0 || primary.length + secondary.length > COLLAB_FOLD_CHARS);
             const clamped = foldable && !expanded;
             /* 折叠态把篇幅写在入口上（spec：展开全文（N 字）），展开态只留「收起」 */
             const foldChars = (primary || "").length + (secondary || "").length;
@@ -1428,12 +1444,22 @@ function renderCollabChat() {
                 ? `展开全文（${foldChars} 字）`
                 : "展开全文"
               : "收起";
+            const jsonBlock = parts.json
+              ? `<pre class="collab-json"><code>${escapeHtml(parts.json)}</code><button class="json-copy" type="button">复制</button></pre>`
+              : "";
+            const evidenceInner = brief
+              ? [evidence ? `<pre class="msg-evidence-pre">${escapeHtml(evidence)}</pre>` : "", jsonBlock]
+                  .filter(Boolean)
+                  .join("")
+              : "";
             const extra = clamped
               ? ""
               : [
-                  parts.json
-                    ? `<pre class="collab-json"><code>${escapeHtml(parts.json)}</code><button class="json-copy" type="button">复制</button></pre>`
-                    : "",
+                  brief
+                    ? evidenceInner
+                      ? `<details class="msg-evidence"><summary>▸ 审核证据（点击展开）</summary>${evidenceInner}</details>`
+                      : ""
+                    : jsonBlock,
                   secondary ? `<div class="collab-msg-text">${escapeHtml(secondary)}</div>` : "",
                 ].join("");
             return `<div class="collab-msg accent-${accent}${isMe ? " me" : ""}${merged ? " merged" : ""}${clamped ? " clamped" : ""}" data-msg-id="${escapeHtml(m.id || "")}">
@@ -1448,7 +1474,7 @@ function renderCollabChat() {
         ${targetName ? `<div class="collab-msg-target">@${escapeHtml(targetName)}</div>` : ""}
         <div class="collab-msg-body">
           <span class="collab-kind-bar"></span>
-          ${primary ? `<div class="collab-msg-text">${escapeHtml(primary)}</div>` : ""}
+          ${primary ? `<div class="collab-msg-text${brief ? " msg-brief" : ""}">${escapeHtml(primary)}</div>` : ""}
           ${extra}
         </div>
         ${foldable ? `<button class="msg-expand" type="button">${foldLabel}</button>` : ""}
@@ -1534,13 +1560,11 @@ function renderCollabTasks() {
 
 function renderCollabDecisions() {
   const box = $("collabDecisionList");
-  const decisions = state.collab?.decisions || [];
-  const pending = decisions.filter((d) => (d.status || "pending") === "pending").length;
-  if ($("collabDecisionBadge")) {
-    $("collabDecisionBadge").textContent = String(pending);
-    $("collabDecisionBadge").hidden = !pending;
-  }
   if (!box) return;
+  /* ③ 只留「真需要你拍板」的：已裁决的历史在交付/决策记忆里查，不占调度台 */
+  const decisions = (state.collab?.decisions || []).filter(
+    (d) => String(d.status || "pending") === "pending"
+  );
   box.innerHTML = decisions.length
     ? decisions
         .slice()
@@ -1549,12 +1573,13 @@ function renderCollabDecisions() {
           (d) => `<div class="collab-row">
         <div class="collab-row-main">
           <div class="collab-row-title">${escapeHtml(d.topic || "")}</div>
-          <div class="collab-row-sub">${escapeHtml(d.raised_by || "")} · ${escapeHtml(d.status || "pending")}${d.recommend ? " · 建议 " + escapeHtml(d.recommend) : ""}</div>
+          <div class="collab-row-sub">${escapeHtml(d.raised_by || "")}${d.recommend ? " · 建议 " + escapeHtml(d.recommend) : ""}${d.deadline ? " · 截止 " + escapeHtml(d.deadline) : ""}</div>
         </div>
+        <div class="dispatch-side"><span class="dispatch-wait">待拍板</span></div>
       </div>`
         )
         .join("")
-    : `<div class="empty-tip">暂无升级</div>`;
+    : `<div class="empty-tip">暂无需要终裁的冲突</div>`;
 }
 
 function updateCollabSummary() {
@@ -1580,8 +1605,6 @@ function setCollabDrawer(open) {
   if (open) {
     renderCollabPane();
     renderCollabTasks();
-    /* 打开时强制拉一次提案：抽屉关着的期间可能有新的 F-0x 进池 */
-    refreshCollabFindings({ force: true });
   }
 }
 
@@ -1611,8 +1634,14 @@ async function refreshCollabState(opts = {}) {
     renderCollabDecisions();
     updateCollabSummary();
     renderAgentStatusBar(Boolean(opts.force));
-    /* 提案不在 /api/collab/state 快照里，得单独拉；只在抽屉打开时请求，避免空转 */
-    if (!$("collabDrawer")?.hidden) refreshCollabFindings();
+    /* 提案不在 /api/collab/state 快照里，授权状态也不在：只在调度台可见时单独拉，避免空转 */
+    const dispatchVisible = state.copilotTab === "decision" && !$("copilotTabDecision")?.hidden;
+    if (dispatchVisible) {
+      refreshCollabFindings();
+      refreshCollabAuthorize();
+    } else {
+      renderCollabDispatch();
+    }
   } catch (_) {}
 }
 
@@ -1781,20 +1810,31 @@ function showCollabToast(text, seconds = 20) {
   body.textContent = text;
   box.hidden = false;
   $("collabDrawer")?.classList.add("has-toast");
+  /* 浮层贴面板底部，遮的是「当前那个 Tab」：抽屉列表、群聊输入区、调度台三块都要让位 */
+  $("copilotPane")?.classList.add("has-toast");
   /* 口令长度不定，浮层高度也不定：量一次实际高度再给列表留白，
      否则写死的 padding 要么盖住提案、要么留一大块空 */
   requestAnimationFrame(() => {
     const h = box.offsetHeight + 18;
-    if (h > 0) $("collabDrawer")?.style.setProperty("--toast-h", `${h}px`);
+    if (h > 0) {
+      $("collabDrawer")?.style.setProperty("--toast-h", `${h}px`);
+      $("copilotPane")?.style.setProperty("--toast-h", `${h}px`);
+    }
   });
   clearTimeout(showCollabToast._timer);
-  if (seconds > 0) showCollabToast._timer = setTimeout(() => { box.hidden = true; $("collabDrawer")?.classList.remove("has-toast"); }, seconds * 1000);
+  if (seconds > 0)
+    showCollabToast._timer = setTimeout(() => {
+      box.hidden = true;
+      $("collabDrawer")?.classList.remove("has-toast");
+      $("copilotPane")?.classList.remove("has-toast");
+    }, seconds * 1000);
 }
 
 function hideCollabToast() {
   const box = $("collabToast");
   if (box) box.hidden = true;
   $("collabDrawer")?.classList.remove("has-toast");
+  $("copilotPane")?.classList.remove("has-toast");
   clearTimeout(showCollabToast._timer);
 }
 
@@ -1867,7 +1907,7 @@ function renderCollabFindings() {
   const btn = $("btnDispatchFindings");
   if (btn) {
     btn.disabled = open.length === 0;
-    btn.textContent = open.length ? `总线无冲突派单（${open.length}）` : "总线无冲突派单";
+    btn.textContent = open.length ? `无冲突派单（${open.length}）` : "无冲突派单";
   }
   if (!all.length) {
     box.innerHTML = `<div class="empty-tip">暂无待调度提案</div>`;
@@ -1899,11 +1939,15 @@ function renderCollabFindings() {
         </div>
         <div class="finding-side">
           <span class="finding-by" title="提议者">${escapeHtml(f.raised_by || "未知")}</span>
-          <span class="finding-status">${statusText[st] || escapeHtml(st)}</span>
+          <span class="finding-actions">
+            <span class="finding-status">${statusText[st] || escapeHtml(st)}</span>
+            <button class="finding-reject btn-text" type="button" data-finding-id="${escapeHtml(fid)}" title="驳回：不派单，标记为已裁决">驳回</button>
+          </span>
         </div>
       </div>`;
     })
     .join("");
+  renderCollabDispatch();
 }
 
 async function dispatchCollabFindings() {
@@ -1932,25 +1976,177 @@ async function dispatchCollabFindings() {
   }
 }
 
-async function createCollabEscalation() {
-  const input = $("collabEscalationTopic");
-  const topic = (input?.value || "").trim();
-  if (!topic) {
-    setStatus("请先填写需要用户终裁的矛盾");
-    return;
-  }
-  const ws = state.workspace?.root || "";
+/* ---------- 调度台（T-05）：授权 → 派单 → 拍板 ----------
+   角色分工：这里是「人动手」的地方（授权 / 派单 / 驳回 / 终裁）；
+   顶部协作详情浮层只做只读速览。原先那张倒置的「发起升级」输入框已移除——
+   升级只能由 Agent 之间真冲突时冒出来找你，用户不该被要求填报矛盾。 */
+
+/** 待授权 = 还没被认领的 pending 任务。依赖没到齐的也列出来，但标清在等谁。 */
+function collabPendingTasks() {
+  return (state.collab?.tasks || []).filter((t) => String(t.status || "") === "pending");
+}
+
+function collabTaskWaitText(task) {
+  const deps = (task.depends_on || []).filter(Boolean);
+  if (!deps.length) return "";
+  const tasks = state.collab?.tasks || [];
+  const waiting = deps.filter((d) => String(tasks.find((x) => x.task_id === d)?.status || "") !== "done");
+  return waiting.length ? `等 ${waiting.join("、")}` : "";
+}
+
+async function refreshCollabAuthorize(opts = {}) {
+  if (!$("dispatchAuthList")) return;
+  /* status 会把当前 run 的最新进展一并回（内部会推进一次），所以非 force 时也刷新；
+     但没有 run 且已经拉过，就不必每 6 秒打一次。 */
   try {
-    const res = await api("/api/collab/escalation", {
+    const res = await api(`/api/collab/authorize/status${collabWorkspaceQuery()}`, { cache: "no-store" });
+    state.collabAuthorize = res?.ok ? res : null;
+  } catch (_) {
+    state.collabAuthorize = null;
+  }
+  renderCollabAuth();
+  renderCollabDispatch();
+}
+
+function renderCollabAuth() {
+  const box = $("dispatchAuthList");
+  if (!box) return;
+  const tasks = collabPendingTasks();
+  const run = state.collabAuthorize?.run || null;
+  const rows = tasks.slice(0, 10).map((task) => {
+    const wait = collabTaskWaitText(task);
+    const pills = (task.scope || [])
+      .map((raw) => {
+        const text = String(raw || "").trim();
+        return text ? `<span class="scope-pill mono" title="${escapeHtml(text)}">${escapeHtml(collabBaseName(text))}</span>` : "";
+      })
+      .filter(Boolean)
+      .join("");
+    return `<div class="collab-row dispatch-row task-row">
+      <div class="collab-row-main">
+        <div class="collab-row-title">
+          <span class="collab-task-id mono">${escapeHtml(task.task_id || "")}</span>
+          <span class="dispatch-goal" title="${escapeHtml(task.goal || "")}">${escapeHtml(task.goal || "")}</span>
+        </div>
+        ${pills ? `<div class="task-scope">${pills}</div>` : ""}
+      </div>
+      <div class="dispatch-side">${wait ? `<span class="dispatch-wait">${escapeHtml(wait)}</span>` : `<span class="dispatch-ready">可执行</span>`}</div>
+    </div>`;
+  });
+  const runLine = run
+    ? `<div class="dispatch-run state-${escapeHtml(String(run.state || ""))}">
+        <span class="dispatch-run-id mono">${escapeHtml(run.run_id || "")}</span>
+        <span>${run.state === "running" ? "自动执行中" : run.state === "done" ? "本轮完成" : escapeHtml(String(run.state || ""))}</span>
+        <span class="mono-dim">派发 ${(run.dispatched || []).length} · 完成 ${(run.completed || []).length}${(run.serialized || []).length ? ` · 串行 ${(run.serialized || []).length}` : ""}</span>
+      </div>`
+    : "";
+  box.innerHTML = rows.length ? rows.join("") : `<div class="empty-tip">暂无待授权任务</div>`;
+  if (runLine) box.insertAdjacentHTML("afterbegin", runLine);
+  const btn = $("btnAuthorizeAll");
+  if (btn) {
+    const busy = String(run?.state || "") === "running";
+    btn.disabled = busy || tasks.length === 0;
+    btn.textContent = busy ? "自动执行中…" : "✓ 一键授权自动执行";
+    btn.title = tasks.length ? `授权 ${tasks.length} 项待办，由总线按 scope 零冲突排程` : "没有待授权的任务";
+  }
+}
+
+async function authorizeCollabTasks() {
+  const btn = $("btnAuthorizeAll");
+  const ids = collabPendingTasks().map((t) => t.task_id);
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/collab/authorize", {
       method: "POST",
-      body: JSON.stringify({ workspace: ws, raised_by: "我", topic, wait: false }),
+      body: JSON.stringify({ workspace: state.workspace?.root || "", task_ids: ids, mode: "auto" }),
     });
-    input.value = "";
-    setStatus(res?.decision?.decision_id ? "升级已推送，等待用户终裁" : "升级已记录");
-    await refreshCollabState();
-    switchTopTab("publication");
+    if (res?.ok) {
+      const order = (res.order || []).join(" → ");
+      setStatus(`✓ 已授权自动执行：${order || "无任务"}${(res.conflicts || []).length ? `（${res.conflicts.length} 处 scope 冲突已串行）` : ""}`);
+    } else {
+      setStatus(`授权未生效：${res?.error || "总线上没有可调度的任务"}`);
+    }
+    state.collabAuthorize = null;
+    await refreshCollabAuthorize({ force: true });
+    await refreshCollabState({ force: true });
   } catch (err) {
-    setStatus(`发起升级失败: ${err.message}`);
+    setStatus(`授权失败：${err.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function rejectCollabFinding(fid, btn) {
+  if (!fid) return;
+  if (btn) btn.disabled = true;
+  try {
+    await api(`/api/collab/finding/${encodeURIComponent(fid)}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ workspace: state.workspace?.root || "", resolution: "用户驳回", resolved_by: "我" }),
+    });
+    setStatus(`已驳回提案 ${fid}`);
+    state.collabFindings = null;
+    await refreshCollabFindings({ force: true });
+    await refreshCollabState();
+  } catch (err) {
+    setStatus(`驳回失败：${err.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/** 三个区块的空态折叠：没内容就收起来，别把一屏留给「暂无」。 */
+function foldDispatchBlock(sectionId, folded) {
+  const section = $(sectionId);
+  if (!section) return;
+  section.classList.toggle("is-folded", Boolean(folded));
+  const btn = section.querySelector(".dispatch-fold");
+  if (btn) {
+    btn.textContent = folded ? "展开" : "收起";
+    btn.setAttribute("aria-expanded", folded ? "false" : "true");
+  }
+}
+
+function renderCollabDispatch() {
+  const pendingN = collabPendingTasks().length;
+  const findingsAll = Array.isArray(state.collabFindings) ? state.collabFindings : [];
+  const openN = findingsAll.filter((f) => String(f.status || "") === "open").length;
+  const decisionN = (state.collab?.decisions || []).filter((d) => (d.status || "pending") === "pending").length;
+
+  const setCount = (id, n) => {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = String(n);
+    el.hidden = n === 0;
+  };
+  setCount("dispatchAuthCount", pendingN);
+  setCount("dispatchFindingCount", openN);
+  setCount("dispatchDecisionCount", decisionN);
+
+  const badge = $("collabDecisionBadge");
+  if (badge) {
+    const total = pendingN + openN + decisionN;
+    badge.textContent = String(total);
+    badge.hidden = total === 0;
+  }
+
+  /* 折叠判定：空态自动收起；有内容时自动展开，但用户在标题栏手动折叠过就尊重他 */
+  const wantFold = (count, manual) => (manual === true ? false : manual === false ? true : count === 0);
+  const auth = $("dispatchBlockAuth");
+  if (auth) {
+    auth.classList.toggle("is-empty", pendingN === 0);
+    foldDispatchBlock("dispatchBlockAuth", wantFold(pendingN, state.dispatchAuthOpen));
+  }
+  const finding = $("dispatchBlockFinding");
+  if (finding) {
+    finding.classList.toggle("is-empty", openN === 0);
+    foldDispatchBlock("dispatchBlockFinding", wantFold(openN, state.dispatchFindingOpen));
+  }
+  const decision = $("dispatchBlockDecision");
+  if (decision) {
+    /* ③ 真的没冲突时整块隐藏，不留空壳 */
+    decision.hidden = decisionN === 0;
+    decision.classList.toggle("is-empty", decisionN === 0);
   }
 }
 
@@ -2010,7 +2206,9 @@ function switchTopTab(name) {
 }
 
 function setCopilotTab(name) {
-  const valid = ["chat", "group", "decision"].includes(name) ? name : "chat";
+  /* 内部键仍是 decision（面板 id 不变），对外叫「调度台」；别处传 dispatch 也认 */
+  const asked = name === "dispatch" ? "decision" : name;
+  const valid = ["chat", "group", "decision"].includes(asked) ? asked : "chat";
   state.copilotTab = valid;
   const map = {
     chat: ["copilotTabChatBtn", "copilotTabChat"],
@@ -2029,6 +2227,10 @@ function setCopilotTab(name) {
     autoGrowCollabInput();
   } else if (valid === "decision") {
     renderCollabDecisions();
+    renderCollabDispatch();
+    /* 打开即拉最新：提案池与授权状态都不在 state 快照里 */
+    refreshCollabFindings({ force: true });
+    refreshCollabAuthorize({ force: true });
     refreshCollabState();
   }
 }
@@ -2046,7 +2248,7 @@ function setCollabMode(mode) {
   $("btnToggleCopilot").classList.toggle("active", open);
   $("chkAutoApprove").checked = mode === "auto";
   if (open) setCopilotTab(state.copilotTab);
-  setStatus(open ? "已展开 AI 助手（对话 / 群聊 / 决策）" : "已收起 AI 助手（纯手工模式）");
+  setStatus(open ? "已展开 AI 助手（助手 / 群聊 / 调度台）" : "已收起 AI 助手（纯手工模式）");
   if (state.map) setTimeout(() => state.map.resize(), 60);
   reportUiState();
 }
@@ -4469,16 +4671,28 @@ document.addEventListener("DOMContentLoaded", () => {
     setStatus(ok ? "唤醒口令已复制到剪贴板" : "复制失败，请手动选中文本复制");
   });
   $("btnToggleFindings")?.addEventListener("click", () => {
-    const box = $("collabFindingList");
-    const section = $("drawerFindingsSection");
-    if (!box || !section) return;
-    const folded = section.classList.toggle("is-folded");
-    box.hidden = folded;
-    const btn = $("btnToggleFindings");
-    if (btn) {
-      btn.textContent = folded ? "展开" : "收起";
-      btn.setAttribute("aria-expanded", String(!folded));
-    }
+    const section = $("dispatchBlockFinding");
+    if (!section) return;
+    const folded = !section.classList.contains("is-folded");
+    state.dispatchFindingOpen = !folded;
+    foldDispatchBlock("dispatchBlockFinding", folded);
+  });
+  $("btnDispatchAuthFold")?.addEventListener("click", () => {
+    const section = $("dispatchBlockAuth");
+    if (!section) return;
+    const folded = !section.classList.contains("is-folded");
+    state.dispatchAuthOpen = !folded;
+    foldDispatchBlock("dispatchBlockAuth", folded);
+  });
+  $("btnDispatchDecisionFold")?.addEventListener("click", () => {
+    const section = $("dispatchBlockDecision");
+    if (!section) return;
+    foldDispatchBlock("dispatchBlockDecision", !section.classList.contains("is-folded"));
+  });
+  $("btnAuthorizeAll")?.addEventListener("click", authorizeCollabTasks);
+  $("collabFindingList")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest(".finding-reject");
+    if (btn) rejectCollabFinding(btn.dataset.findingId || "", btn);
   });
   $("btnShowOffline")?.addEventListener("click", () => {
     state.collabShowOffline = !state.collabShowOffline;
@@ -4520,7 +4734,6 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("collabTaskGoal")?.addEventListener("input", clearTaskConflict);
   $("collabTaskScope")?.addEventListener("input", clearTaskConflict);
-  $("btnCollabEscalate")?.addEventListener("click", createCollabEscalation);
   $("btnCollabSend")?.addEventListener("click", sendCollabMessage);
   $("collabChatInput")?.addEventListener("input", autoGrowCollabInput);
   $("collabChatInput")?.addEventListener("keydown", (e) => {
