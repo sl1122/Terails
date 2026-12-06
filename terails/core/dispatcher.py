@@ -184,6 +184,7 @@ class AutoDispatcher:
             for entry in (run.get("dispatched") or {}).values()
             if not entry.get("reported")
         }
+        preferred = str(task.get("preferred_agent") or "").strip().lower()
         capability = str(task.get("capability") or "").lower()
         candidates: list[tuple[int, dict[str, Any]]] = []
         for agent in self._agents_fn(workspace) or []:
@@ -196,7 +197,10 @@ class AutoDispatcher:
             if agent.get("active_tasks"):
                 continue
             name = str(agent.get("name") or agent.get("agent_id") or "")
+            agent_id = str(agent.get("agent_id") or "")
             if not name or name in assigned:
+                continue
+            if preferred and preferred not in {name.lower(), agent_id.lower()}:
                 continue
             if agent.get("ws_online"):
                 candidates.append((0, agent))
@@ -215,6 +219,9 @@ class AutoDispatcher:
                 "agent_id": str(agent.get("agent_id") or ""),
                 "name": str(agent.get("name") or agent.get("agent_id") or ""),
             }
+        # 外部 Worker 不可达：只有显式允许时才回落到内置模型 Worker；指名任务绝不错派
+        if task.get("allow_provider_fallback", True) is False:
+            return None
         for provider in self._providers_fn() or []:
             if provider.get("has_key"):
                 pid = str(provider.get("id") or provider.get("name") or "provider")

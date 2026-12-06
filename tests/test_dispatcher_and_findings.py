@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -222,3 +223,182 @@ def test_authorize_http_blocked_without_worker(tmp_path: Path):
         assert status["run"]["run_id"] == body["run"]["run_id"]
     finally:
         server_mod.auto_dispatcher._providers_fn = original
+
+
+def test_preferred_agent_priority_and_no_misroute(tmp_path: Path):
+    async def scenario() -> None:
+        store = CollabStore()
+        ws = str(tmp_path)
+        store.heartbeat(ws, {"agent_id": "wb", "name": "WorkBuddy"})
+        store.heartbeat(ws, {"agent_id": "doubao", "name": "豆包"})
+        task = store.create_task(
+            ws,
+            {
+                "goal": "只给豆包",
+                "scope": "terails/web/app.js",
+                "preferred_agent": "豆包",
+                "allow_provider_fallback": False,
+            },
+        )["task"]
+        assert task["preferred_agent"] == "豆包"
+        assert task["allow_provider_fallback"] is False
+
+        agents = [
+            {"agent_id": "wb", "name": "WorkBuddy", "presence": "online", "ws_online": True},
+            {"agent_id": "doubao", "name": "豆包", "presence": "online", "ws_online": True},
+        ]
+        calls: list[str] = []
+
+        async def fake_dispatch(workspace: str, item: dict, assignee: dict) -> dict:
+            calls.append(assignee["name"])
+            store.claim_task(workspace, item["task_id"], assignee["name"], ttl_s=600)
+            return {"ok": True}
+
+        dispatcher = AutoDispatcher(
+            store,
+            agents_fn=lambda _ws: agents,
+            providers_fn=lambda: [{"id": "deepseek-chat", "has_key": True}],
+            dispatch_fn=fake_dispatch,
+            poll_s=60,
+        )
+        started = await dispatcher.start(ws, mode="auto")
+        assert started["ok"] is True
+        assert calls == ["豆包"], "指名任务不得错派给其他 Agent"
+
+    asyncio.run(scenario())
+
+
+def test_preferred_offline_respects_provider_switch(tmp_path: Path):
+    async def scenario() -> None:
+        store = CollabStore()
+        ws = str(tmp_path)
+        store.create_task(
+            ws,
+            {
+                "goal": "离线指名任务",
+                "scope": "terails/core/x.py",
+                "preferred_agent": "不在线",
+                "allow_provider_fallback": False,
+            },
+        )
+        calls: list[str] = []
+
+        async def fake_dispatch(workspace: str, item: dict, assignee: dict) -> dict:
+            calls.append(assignee["channel"])
+            return {"ok": True}
+
+        dispatcher = AutoDispatcher(
+            store,
+            agents_fn=lambda _ws: [
+                {"agent_id": "wb", "name": "WorkBuddy", "presence": "online", "ws_online": True}
+            ],
+            providers_fn=lambda: [{"id": "deepseek-chat", "has_key": True}],
+            dispatch_fn=fake_dispatch,
+            poll_s=60,
+        )
+        blocked = await dispatcher.start(ws, mode="auto")
+        assert blocked["ok"] is True and blocked["run"]["state"] == "blocked"
+        assert calls == [], "关闭回落时不得派给其他人或模型"
+
+        # 打开回落开关后重新授权（换一个 workspace，避免复用已阻塞的 run）
+        ws2 = str(tmp_path / "ws2")
+        store.create_task(
+            ws2,
+            {
+                "goal": "允许回落的指名任务",
+                "scope": "terails/core/x.py",
+                "preferred_agent": "不在线",
+                "allow_provider_fallback": True,
+            },
+        )
+        allowed = await dispatcher.start(ws2, mode="auto")
+        assert allowed["ok"] is True
+        assert calls == ["provider:deepseek-chat"]
+
+    asyncio.run(scenario())
+
+
+def test_snapshot_status_derived_from_active_tasks(tmp_path: Path):
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(ws, {"agent_id": "rr", "name": "Reviewer", "status": "running", "task": "空跑"})
+    agent = next(item for item in store.snapshot(ws)["agents"] if item["agent_id"] == "rr")
+    assert agent["status"] == "idle" and agent["declared_status"] == "running"
+    assert agent["active_tasks"] == []
+
+    tid = store.create_task(ws, {"goal": "真实任务", "scope": "a.py"})["task"]["task_id"]
+    store.claim_task(ws, tid, "Reviewer", ttl_s=600)
+    agent = next(item for item in store.snapshot(ws)["agents"] if item["agent_id"] == "rr")
+    assert agent["status"] == "running"
+    assert agent["active_tasks"][0]["task_id"] == tid
+
+
+def test_active_plan_isolated_by_workspace_and_stale_running_degraded(
+    tmp_path: Path, monkeypatch
+):
+    import terails.config as cfg_mod
+    from terails.core import recipes
+
+    monkeypatch.setattr(cfg_mod, "STATE_DIR", tmp_path / "state")
+    ws_a = str(tmp_path / "ws_a")
+    ws_b = str(tmp_path / "ws_b")
+    old = (datetime.now() - timedelta(hours=2)).isoformat(timespec="seconds")
+    recipes.set_interactive_plan(
+        [{"id": "s1", "title": "旧 running 步骤", "status": "running", "started_at": old}],
+        {"title": "A 方案"},
+        ws_a,
+    )
+
+    assert recipes.load_active_plan(workspace=ws_b)["steps"] == [], "B 工作区不得看到 A 的幽灵步骤"
+    steps = recipes.load_active_plan(workspace=ws_a)["steps"]
+    assert len(steps) == 1
+    assert steps[0]["status"] != "running"
+    assert "超时自动降级" in steps[0]["note"]
+
+    persisted = recipes.load_active_plan(workspace=ws_a)["steps"][0]
+    assert persisted["status"] != "running", "降级结果必须落盘，不能每次加载重新幽灵"
+
+
+def test_authorize_provider_calls_builtin_worker(tmp_path: Path, monkeypatch):
+    from terails import server as server_mod
+
+    ws = str(tmp_path)
+    client.post(
+        "/api/collab/task",
+        json={"workspace": ws, "goal": "模型兜底执行", "scope": "b.py"},
+    )
+    calls: list[str] = []
+    original_providers = server_mod.auto_dispatcher._providers_fn
+    original_agents = server_mod.auto_dispatcher._agents_fn
+
+    async def fake_worker(workspace: str, task: dict) -> dict:
+        calls.append(task["task_id"])
+        server_mod.collab_store.heartbeat(
+            workspace,
+            {
+                "agent_id": "builtin-worker",
+                "name": "内置模型 Worker",
+                "status": "running",
+                "task": task["task_id"],
+            },
+        )
+        server_mod.collab_store.claim_task(workspace, task["task_id"], "内置模型 Worker", 900)
+        server_mod.collab_store.complete_task(
+            workspace, task["task_id"], "内置模型 Worker", "模型已执行", ""
+        )
+        return {"ok": True}
+
+    server_mod.auto_dispatcher._providers_fn = lambda: [
+        {"id": "deepseek-chat", "has_key": True}
+    ]
+    server_mod.auto_dispatcher._agents_fn = lambda _ws: []
+    monkeypatch.setattr(server_mod, "_run_builtin_worker", fake_worker)
+    try:
+        body = client.post("/api/collab/authorize", json={"workspace": ws}).json()
+        assert body["ok"] is True
+        assert calls, "外部不可达且允许回落时应真正调用内置模型 Worker"
+        tasks = client.get("/api/collab/state", params={"workspace": ws}).json()["tasks"]
+        assert tasks[0]["status"] == "done"
+    finally:
+        server_mod.auto_dispatcher._providers_fn = original_providers
+        server_mod.auto_dispatcher._agents_fn = original_agents

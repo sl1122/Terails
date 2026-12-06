@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -24,12 +25,45 @@ def _state_dir() -> Path:
     return d
 
 
-def _pipeline_file() -> Path:
-    return _state_dir() / "pipeline_steps.json"
+# 旧 running 步骤超过该秒数视为调度中断，加载时自动降级，避免底部一直挂着幽灵进行中步骤
+STALE_RUNNING_S = 600
+
+# 最近一次被 UI/接口加载或写入的规划工作区；内部 recipe 追加步骤时镜像一份到该工作区，
+# 避免“按 workspace 隔离后，工具新产出的步骤在底部看不到”的回归。
+_LAST_PLAN_WORKSPACE = ""
 
 
-def _active_plan_file() -> Path:
-    return _state_dir() / "active_plan.json"
+def _remember_plan_workspace(workspace: str) -> None:
+    global _LAST_PLAN_WORKSPACE
+    raw = str(workspace or "").strip()
+    if raw:
+        _LAST_PLAN_WORKSPACE = raw
+
+
+def _workspace_key(workspace: str) -> str:
+    raw = str(workspace or "").strip()
+    if not raw:
+        return ""
+    norm = os.path.normcase(os.path.abspath(os.path.expanduser(raw)))
+    return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:12]
+
+
+def _plan_dir(workspace: str = "") -> Path:
+    """规划按 workspace 隔离；空 workspace 保持旧全局目录，兼容既有调用与测试。"""
+    key = _workspace_key(workspace)
+    if not key:
+        return _state_dir()
+    d = _state_dir() / "workspaces" / key
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _pipeline_file(workspace: str = "") -> Path:
+    return _plan_dir(workspace) / "pipeline_steps.json"
+
+
+def _active_plan_file(workspace: str = "") -> Path:
+    return _plan_dir(workspace) / "active_plan.json"
 
 
 def _plans_dir() -> Path:
@@ -125,11 +159,66 @@ def _append_pipeline_step(step: dict[str, Any]) -> dict[str, Any]:
     }
     steps.insert(0, record)
     _pipeline_file().write_text(json.dumps(steps[:80], ensure_ascii=False, indent=2), encoding="utf-8")
+    ws = _LAST_PLAN_WORKSPACE
+    if ws:
+        wf = _pipeline_file(ws)
+        wsteps: list[dict[str, Any]] = []
+        if wf.exists():
+            try:
+                loaded = json.loads(wf.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    wsteps = loaded
+            except (OSError, json.JSONDecodeError):
+                wsteps = []
+        wsteps.insert(0, record)
+        wf.write_text(json.dumps(wsteps[:80], ensure_ascii=False, indent=2), encoding="utf-8")
+        af = _active_plan_file(ws)
+        if af.exists():
+            try:
+                doc = json.loads(af.read_text(encoding="utf-8"))
+                if isinstance(doc, dict):
+                    doc["steps"] = wsteps[:80]
+                    af.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            except (OSError, json.JSONDecodeError):
+                pass
     return _enrich_step(record)
 
 
-def load_pipeline_steps(limit: int = 40) -> list[dict[str, Any]]:
-    pf = _pipeline_file()
+def _parse_plan_ts(raw: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(raw or "").replace("Z", "+00:00"))
+    except Exception:
+        return None
+
+
+def _degrade_stale_steps(steps: list[dict[str, Any]]) -> bool:
+    """旧 running 步骤超时自动降级为 pending，并留下可审计标记。"""
+    now = datetime.now().astimezone()
+    changed = False
+    for step in steps:
+        if str(step.get("status") or "") != "running":
+            continue
+        started = _parse_plan_ts(step.get("started_at") or step.get("timestamp"))
+        if started is None:
+            continue
+        if started.tzinfo is None:
+            started = started.astimezone()
+        age = int((now - started).total_seconds())
+        if age <= STALE_RUNNING_S:
+            continue
+        step["status"] = "pending"
+        step["degraded_at"] = now.isoformat(timespec="seconds")
+        step["stale_running_s"] = age
+        note = str(step.get("note") or "")
+        if "超时自动降级" not in note:
+            step["note"] = (f"{note}；超时自动降级".strip("；")) if note else "超时自动降级"
+        changed = True
+    return changed
+
+
+def load_pipeline_steps(limit: int = 40, workspace: str = "") -> list[dict[str, Any]]:
+    _remember_plan_workspace(workspace)
+    pf = _pipeline_file(workspace)
     if not pf.exists():
         return []
     try:
@@ -137,6 +226,17 @@ def load_pipeline_steps(limit: int = 40) -> list[dict[str, Any]]:
         if not isinstance(data, list):
             return []
         cleaned = [s for s in data if "pytest-of-" not in str(s.get("output") or "")]
+        if _degrade_stale_steps(cleaned):
+            pf.write_text(json.dumps(cleaned, ensure_ascii=False, indent=2), encoding="utf-8")
+            af = _active_plan_file(workspace)
+            if af.exists():
+                try:
+                    doc = json.loads(af.read_text(encoding="utf-8"))
+                    if isinstance(doc, dict):
+                        doc["steps"] = cleaned
+                        af.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
+                except (OSError, json.JSONDecodeError):
+                    pass
         return [_enrich_step(s) for s in cleaned[:limit]]
     except (OSError, json.JSONDecodeError):
         return []
@@ -157,7 +257,7 @@ def _save_plans_index(items: list[dict[str, Any]]) -> None:
     _plans_index_file().write_text(json.dumps(items[-30:], ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def activate_saved_plan(plan_id: str) -> dict[str, Any]:
+def activate_saved_plan(plan_id: str, workspace: str = "") -> dict[str, Any]:
     idx_f = _plans_index_file()
     if not idx_f.exists():
         return {"ok": False, "error": "无归档规划"}
@@ -167,8 +267,8 @@ def activate_saved_plan(plan_id: str) -> dict[str, Any]:
         return {"ok": False, "error": "未找到该归档规划"}
     meta = found.get("meta") or {}
     steps = found.get("steps") or []
-    _pipeline_file().write_text(json.dumps(steps, ensure_ascii=False, indent=2), encoding="utf-8")
-    _active_plan_file().write_text(json.dumps({"meta": meta, "steps": steps}, ensure_ascii=False, indent=2), encoding="utf-8")
+    _pipeline_file(workspace).write_text(json.dumps(steps, ensure_ascii=False, indent=2), encoding="utf-8")
+    _active_plan_file(workspace).write_text(json.dumps({"meta": meta, "steps": steps}, ensure_ascii=False, indent=2), encoding="utf-8")
     return {"ok": True, "meta": meta, "steps": [_enrich_step(s) for s in steps]}
 
 
@@ -196,10 +296,10 @@ def delete_saved_plan(plan_id: str) -> dict[str, Any]:
     return {"ok": True, "deleted_id": plan_id, "plans": list(reversed(kept))}
 
 
-def load_active_plan(limit: int = 40) -> dict[str, Any]:
+def load_active_plan(limit: int = 40, workspace: str = "") -> dict[str, Any]:
     """加载完整结构化执行规划（Plan Brief + Findings + 实时核验过的 Steps + 归档列表）。"""
     meta: dict[str, Any] = {}
-    af = _active_plan_file()
+    af = _active_plan_file(workspace)
     if af.exists():
         try:
             raw = json.loads(af.read_text(encoding="utf-8"))
@@ -209,15 +309,15 @@ def load_active_plan(limit: int = 40) -> dict[str, Any]:
             meta = {}
     return {
         "meta": meta,
-        "steps": load_pipeline_steps(limit=limit),
+        "steps": load_pipeline_steps(limit=limit, workspace=workspace),
         "plans": list_saved_plans(),
         "plans_dir": str(_plans_dir()),
     }
 
 
-def clear_pipeline_steps() -> dict[str, Any]:
-    _pipeline_file().write_text("[]", encoding="utf-8")
-    af = _active_plan_file()
+def clear_pipeline_steps(workspace: str = "") -> dict[str, Any]:
+    _pipeline_file(workspace).write_text("[]", encoding="utf-8")
+    af = _active_plan_file(workspace)
     if af.exists():
         af.unlink(missing_ok=True)
     return {"ok": True}
@@ -226,8 +326,11 @@ def clear_pipeline_steps() -> dict[str, Any]:
 def set_interactive_plan(
     plan_steps: list[dict[str, Any]],
     meta: dict[str, Any] | None = None,
+    workspace: str = "",
 ) -> list[dict[str, Any]]:
     """写入结构化执行规划并按关键词自动归档为独立 .md 文件（~/.terails/plans/）。"""
+    workspace = str(workspace or (meta or {}).get("workspace") or "").strip()
+    _remember_plan_workspace(workspace)
     normalized: list[dict[str, Any]] = []
     ts = datetime.now().isoformat(timespec="seconds")
     for idx, s in enumerate(plan_steps, start=1):
@@ -257,18 +360,18 @@ def set_interactive_plan(
                 }
             )
         )
-    _pipeline_file().write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
+    _pipeline_file(workspace).write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8")
     meta_dict = {
         "title": (meta or {}).get("title") or "",
         "scope": (meta or {}).get("scope") or "",
         "crs": (meta or {}).get("crs") or "",
-        "workspace": (meta or {}).get("workspace") or "",
+        "workspace": (meta or {}).get("workspace") or workspace,
         "proxy_warning": (meta or {}).get("proxy_warning") or "",
         "findings": (meta or {}).get("findings") or [],
         "updated_at": ts,
     }
     plan_doc = {"meta": meta_dict, "steps": normalized}
-    _active_plan_file().write_text(json.dumps(plan_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+    _active_plan_file(workspace).write_text(json.dumps(plan_doc, ensure_ascii=False, indent=2), encoding="utf-8")
 
     # 自动按关键词归档为独立 .md 文件
     try:
@@ -318,11 +421,10 @@ def update_pipeline_step(
     code_lang: str | None = None,
     log_line: str | None = None,
     tool_event: dict[str, Any] | None = None,
+    workspace: str = "",
 ) -> dict[str, Any]:
     """增量更新大局规划中的单个步骤（状态、工具调用链、实时运行代码、输出日志与产物）。"""
-    import os
-
-    plan = load_active_plan(limit=60)
+    plan = load_active_plan(limit=60, workspace=workspace)
     steps: list[dict[str, Any]] = plan.get("steps") or []
     meta: dict[str, Any] = plan.get("meta") or {}
     if not steps:
@@ -402,12 +504,12 @@ def update_pipeline_step(
     enriched_target = next((s for s in enriched_steps if s.get("id") == target.get("id")), _enrich_step(target))
     meta["updated_at"] = ts
 
-    pf = _pipeline_file()
+    pf = _pipeline_file(workspace)
     tmp_pf = pf.with_suffix(".json.tmp")
     tmp_pf.write_text(json.dumps(enriched_steps, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp_pf, pf)
 
-    af = _active_plan_file()
+    af = _active_plan_file(workspace)
     tmp_af = af.with_suffix(".json.tmp")
     tmp_af.write_text(json.dumps({"meta": meta, "steps": enriched_steps}, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(tmp_af, af)

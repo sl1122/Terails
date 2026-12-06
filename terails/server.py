@@ -253,6 +253,7 @@ class PermissionDecisionRequest(BaseModel):
 
 
 class PlanStepsRequest(BaseModel):
+    workspace: str = ""
     meta: dict[str, Any] = Field(default_factory=dict)
     steps: list[dict[str, Any]] = Field(default_factory=list)
 
@@ -820,8 +821,8 @@ async def api_launch_native(req: LaunchNativeRequest) -> dict[str, Any]:
 
 
 @app.get("/api/pipeline/steps")
-async def api_pipeline_steps() -> dict[str, Any]:
-    plan = await asyncio.to_thread(load_active_plan, 40)
+async def api_pipeline_steps(workspace: str = "") -> dict[str, Any]:
+    plan = await asyncio.to_thread(load_active_plan, 40, _collab_workspace(workspace))
     return {
         "ok": True,
         "meta": plan["meta"],
@@ -832,8 +833,8 @@ async def api_pipeline_steps() -> dict[str, Any]:
 
 
 @app.post("/api/pipeline/plans/{plan_id}/activate")
-async def api_pipeline_activate_plan(plan_id: str) -> dict[str, Any]:
-    res = await asyncio.to_thread(activate_saved_plan, plan_id)
+async def api_pipeline_activate_plan(plan_id: str, workspace: str = "") -> dict[str, Any]:
+    res = await asyncio.to_thread(activate_saved_plan, plan_id, _collab_workspace(workspace))
     if not res.get("ok"):
         raise HTTPException(status_code=404, detail=res.get("error", "未找到规划"))
     await control_bus.dispatch("refresh_pipeline", {})
@@ -849,11 +850,12 @@ async def api_pipeline_delete_plan(plan_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/pipeline/clear")
-async def api_pipeline_clear() -> dict[str, Any]:
-    return await asyncio.to_thread(clear_pipeline_steps)
+async def api_pipeline_clear(workspace: str = "") -> dict[str, Any]:
+    return await asyncio.to_thread(clear_pipeline_steps, _collab_workspace(workspace))
 
 
 class PipelineStepUpdateRequest(BaseModel):
+    workspace: str = ""
     step_id: str = Field(..., min_length=1)
     status: str | None = None
     engine: str | None = None
@@ -1009,6 +1011,8 @@ class CollabTaskCreateRequest(BaseModel):
     verify: str = ""
     capability: str = ""
     budget: str = ""
+    preferred_agent: str = ""
+    allow_provider_fallback: bool = True
     created_by: str = "我"
     role: str = "user"
 
@@ -1026,7 +1030,8 @@ class CollabTaskActionRequest(BaseModel):
 
 @app.post("/api/pipeline/plan")
 async def api_pipeline_set_plan(req: PlanStepsRequest) -> dict[str, Any]:
-    steps = await asyncio.to_thread(set_interactive_plan, req.steps, req.meta)
+    workspace = _collab_workspace(req.workspace or str((req.meta or {}).get("workspace") or ""))
+    steps = await asyncio.to_thread(set_interactive_plan, req.steps, req.meta, workspace)
     await control_bus.dispatch("refresh_pipeline", {"meta": req.meta, "steps": steps})
     return {"ok": True, "meta": req.meta, "steps": steps}
 
@@ -1047,6 +1052,7 @@ async def api_pipeline_update_step(req: PipelineStepUpdateRequest) -> dict[str, 
         code_lang=req.code_lang,
         log_line=req.log_line,
         tool_event=req.tool_event,
+        workspace=_collab_workspace(req.workspace),
     )
     if not res.get("ok"):
         raise HTTPException(status_code=404, detail=res.get("error", "更新步骤失败"))
@@ -1491,22 +1497,76 @@ def _providers_for_dispatch() -> list[dict[str, Any]]:
         return []
 
 
+async def _run_builtin_worker(workspace: str, task: dict[str, Any]) -> dict[str, Any]:
+    """外部 Worker 不可达且允许回落时，真正调用内置模型执行任务并回写结果。"""
+    task_id = str(task.get("task_id") or "")
+    worker_id = "builtin-worker"
+    worker_name = "内置模型 Worker"
+    await asyncio.to_thread(
+        collab_store.heartbeat,
+        workspace,
+        {
+            "agent_id": worker_id,
+            "name": worker_name,
+            "role": "内置模型 Worker",
+            "status": "running",
+            "task": task_id,
+            "presence_ttl_s": 600,
+        },
+    )
+    claim = await asyncio.to_thread(
+        collab_store.claim_task, workspace, task_id, worker_name, 900, "内置模型 Worker 自动执行"
+    )
+    if not claim.get("ok"):
+        return {"ok": False, "error": claim.get("error") or "认领失败"}
+    scope = "、".join(task.get("scope") or []) or "未限定"
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "你是 Terails 内置模型 Worker。请直接执行用户给出的任务，"
+                "输出可核验的结论与证据；不要向用户反问，不要请求确认。"
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"任务 {task_id}：{task.get('goal') or ''}\n"
+                f"scope：{scope}\n"
+                f"验收：{task.get('verify') or '未指定'}"
+            ),
+        },
+    ]
+    try:
+        result = await asyncio.to_thread(
+            chat_with_copilot, messages, {"workspace": workspace}
+        )
+        reply = str(result.get("reply") or "").strip()
+        if not reply:
+            raise RuntimeError("内置模型返回为空")
+        await asyncio.to_thread(
+            collab_store.complete_task, workspace, task_id, worker_name, reply[:4000], ""
+        )
+        return {"ok": True, "reply": reply[:400], "channel": f"provider:{worker_id}"}
+    except Exception as exc:
+        await asyncio.to_thread(
+            collab_store.release_task, workspace, task_id, worker_name, f"内置模型 Worker 失败：{exc}"
+        )
+        return {"ok": False, "error": str(exc)}
+
+
 async def _dispatch_assignment(
     workspace: str, task: dict[str, Any], assignee: dict[str, Any]
 ) -> dict[str, Any]:
-    """Worker 走认领 + 唤醒；模型 API 走收件箱提示，任务保持 pending 等执行者认领。"""
+    """Worker 走认领 + 唤醒；模型 API 回落则直接调用内置模型 Worker 执行。"""
     channel = str(assignee.get("channel") or "")
     task_id = str(task.get("task_id") or "")
     reason = f"自动调度派发 {task_id}：{task.get('goal') or ''}"
     if channel.startswith("provider:"):
-        prompt = (
-            f"【自动调度·{channel}】请执行 {task_id}：{task.get('goal') or ''}\n"
-            f"scope：{'、'.join(task.get('scope') or []) or '未限定'}\n"
-            f"验收：{task.get('verify') or '未指定'}\n"
-            "完成后 POST /api/collab/task/complete，并在群聊带 user_summary 与 audit_evidence 回报。"
-        )
-        control_bus.enqueue_user_message(prompt, {"task": task, "workspace": workspace, "channel": channel})
-        return {"ok": True, "channel": channel, "task_id": task_id}
+        result = await _run_builtin_worker(workspace, task)
+        if not result.get("ok"):
+            return {"ok": False, "error": result.get("error") or "内置模型 Worker 执行失败", "task_id": task_id}
+        return {"ok": True, "channel": channel, "task_id": task_id, "executed": True}
     owner = str(assignee.get("name") or assignee.get("agent_id") or "")
     claim = await asyncio.to_thread(
         collab_store.claim_task, workspace, task_id, owner, 900, "自动授权调度"

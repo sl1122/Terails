@@ -800,6 +800,8 @@ class CollabStore:
                 "verify": str(payload.get("verify") or ""),
                 "capability": str(payload.get("capability") or ""),
                 "budget": str(payload.get("budget") or ""),
+                "preferred_agent": str(payload.get("preferred_agent") or ""),
+                "allow_provider_fallback": bool(payload.get("allow_provider_fallback", True)),
                 "status": "pending",
                 "created_by": str(payload.get("created_by") or "我"),
                 "created_at": now,
@@ -1272,6 +1274,11 @@ class CollabStore:
                     & {str(task.get("claimed_by") or ""), str(task.get("claimed_by_id") or "")}
                 ]
                 busy = bool(busy_owners & owner_keys)
+                # D-01：status 由 active_tasks 派生，不再让“声明 running”单独成立
+                declared_status = str(rec.get("status") or "idle")
+                derived_status = (
+                    "running" if active_tasks else ("idle" if declared_status == "running" else declared_status)
+                )
                 expired = age is None or age > ttl
                 if quota == "exhausted":
                     presence, offline_reason, is_online = "offline", "额度用尽", False
@@ -1297,6 +1304,8 @@ class CollabStore:
                 item["has_task"] = bool(running_task_owners & owner_keys)
                 item["has_write_intent"] = bool(intent_owners & owner_keys)
                 item["active_tasks"] = active_tasks
+                item["status"] = derived_status
+                item["declared_status"] = declared_status
                 item["seconds_since_seen"] = age
                 item["ws_online"] = ws_on
                 item["ws_dropped"] = ws_dropped

@@ -10,6 +10,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.request
 from datetime import datetime
 
 from .config import STATE_DIR
@@ -83,13 +84,34 @@ def _apply_windows_dark_titlebar(window_title: str = "Terails") -> None:
     _set_windows_titlebar_theme("dark", window_title=window_title, bring_front=True)
 
 
+def _terails_alive(port: int, timeout: float = 0.6) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return bool(data.get("ok")) and data.get("app") == "Terails"
+    except Exception:
+        return False
+
+
+def _resolve_port(preferred: int = 8766) -> tuple[int, bool]:
+    """固定优先端口，避免重启后随机漂移断链。
+
+    返回 (port, reuse_existing)：
+    - 8766 空闲 → 自己启动；
+    - 8766 上已有 Terails → 复用现有实例；
+    - 被其他程序占用 → 按 8767.. 固定顺序探测，仍无可用则明确报错，不再随机挑端口。
+    """
+    for port in range(preferred, preferred + 5):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if s.connect_ex(("127.0.0.1", port)) != 0:
+                return port, False
+        if _terails_alive(port):
+            return port, True
+    raise RuntimeError(f"端口 {preferred}..{preferred + 4} 均被占用，请先关闭占用程序")
+
+
 def _find_free_port(preferred: int = 8766) -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        if s.connect_ex(("127.0.0.1", preferred)) != 0:
-            return preferred
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
+    return _resolve_port(preferred)[0]
 
 
 def _wait_for_port(port: int, timeout: float = 15.0) -> bool:
@@ -194,14 +216,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=8766)
     args = parser.parse_args(argv)
 
-    port = _find_free_port(args.port)
+    port, reuse_existing = _resolve_port(args.port)
     url = f"http://127.0.0.1:{port}/"
-    _write_runtime_info(port)
-    atexit.register(_cleanup_runtime_info)
+    if not reuse_existing:
+        _write_runtime_info(port)
+        atexit.register(_cleanup_runtime_info)
+    else:
+        print(f"复用已运行的 Terails 实例：{url}")
 
     if args.web_only:
         print(f"Terails running at {url}")
-        _start_backend(port)
+        if not reuse_existing:
+            _start_backend(port)
         return 0
 
     # 1. 主线程最优先开启 Per-Monitor DPI V2，再秒弹原生关键帧开屏动画
@@ -209,9 +235,10 @@ def main(argv: list[str] | None = None) -> int:
     splash = start_splash()
     splash.set_progress(0.18, "正在启动本地空间引擎...")
 
-    # 2. 后台并发启动 FastAPI / Uvicorn 服务
-    t = threading.Thread(target=_start_backend, args=(port, splash), daemon=True)
-    t.start()
+    # 2. 后台并发启动 FastAPI / Uvicorn 服务；复用已有实例时跳过
+    if not reuse_existing:
+        t = threading.Thread(target=_start_backend, args=(port, splash), daemon=True)
+        t.start()
 
     splash.set_progress(0.45, "正在初始化桌面制图容器...")
     import webview
