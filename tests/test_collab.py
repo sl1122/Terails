@@ -449,3 +449,127 @@ def test_collab_message_ws_realtime_broadcast(tmp_path: Path):
         assert pushed["type"] == "collab_message"
         assert pushed["message"]["content"] == "全员集结"
         assert pushed["message"]["role"] == "user"
+
+
+# ---------- T-01：互检提案池、三级唤醒、active_tasks ----------
+
+
+def test_findings_cluster_depends_on_inflight_and_resolve(tmp_path: Path):
+    """同文件提案聚成一个任务；与在途任务 scope 重叠时自动挂 depends_on。"""
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(ws, {"agent_id": "wb", "name": "WorkBuddy"})
+    running = store.create_task(ws, {"goal": "改前端", "scope": "terails/web/"})["task"]
+    assert store.claim_task(ws, running["task_id"], "WorkBuddy", ttl_s=600)["ok"] is True
+
+    store.create_finding(ws, {"title": "按钮缺 aria-label", "file": "./terails/web/app.js", "raised_by": "豆包"})
+    store.create_finding(ws, {"title": "样式横向溢出", "file": "TERAILS\\WEB\\APP.JS"})
+    store.create_finding(ws, {"title": "心跳字段被重置", "file": "terails/core/collab.py"})
+
+    res = store.dispatch_findings(ws)
+    assert res["ok"] is True and res["count"] == 2, res
+    web = next(item for item in res["dispatched"] if item["file"].endswith("app.js"))
+    core = next(item for item in res["dispatched"] if item["file"].endswith("collab.py"))
+    assert web["finding_ids"] == ["F-01", "F-02"]
+    assert web["depends_on"] == [running["task_id"]], "同文件在途任务必须串行"
+    assert core["depends_on"] == []
+
+    assert len(store.list_findings(ws, status="dispatched")) == 3
+    resolved = store.resolve_finding(ws, "F-01", {"resolution": "已补 aria-label", "resolved_by": "WorkBuddy"})
+    assert resolved["ok"] is True and resolved["finding"]["status"] == "resolved"
+    assert store.resolve_finding(ws, "F-99")["ok"] is False
+
+
+def test_findings_dispatch_serializes_same_batch_overlap(tmp_path: Path):
+    """同批派单里目录与前缀文件互相重叠时，后建任务也要挂 depends_on。"""
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.create_finding(ws, {"title": "目录级问题", "file": "terails/web"})
+    store.create_finding(ws, {"title": "单文件问题", "file": "terails/web/app.js"})
+
+    res = store.dispatch_findings(ws)
+    assert res["count"] == 2, res
+    by_file = {item["file"]: item for item in res["dispatched"]}
+    assert "terails/web" in by_file and "terails/web/app.js" in by_file
+    assert by_file["terails/web"]["depends_on"] == []
+    assert by_file["terails/web/app.js"]["depends_on"] == [by_file["terails/web"]["task_id"]]
+
+
+def test_findings_http_endpoints(tmp_path: Path):
+    ws = str(tmp_path)
+    r = client.post(
+        "/api/collab/finding",
+        json={"workspace": ws, "title": "重复图例", "file": "terails/web/app.js", "raised_by": "豆包"},
+    )
+    assert r.status_code == 200 and r.json()["ok"] is True
+    fid = r.json()["finding"]["finding_id"]
+
+    r = client.get("/api/collab/findings", params={"workspace": ws, "status": "open"})
+    assert r.status_code == 200 and r.json()["count"] == 1
+
+    r = client.post("/api/collab/findings/dispatch", json={"workspace": ws})
+    body = r.json()
+    assert r.status_code == 200 and body["ok"] is True and body["count"] == 1
+    tid = body["dispatched"][0]["task_id"]
+    assert body["dispatched"][0]["depends_on"] == []
+
+    tasks = client.get("/api/collab/state", params={"workspace": ws}).json()["tasks"]
+    assert any(task["task_id"] == tid for task in tasks)
+
+    r = client.post(
+        f"/api/collab/finding/{fid}/resolve",
+        json={"workspace": ws, "resolution": "已去重", "resolved_by": "豆包"},
+    )
+    assert r.status_code == 200 and r.json()["finding"]["status"] == "resolved"
+
+
+def test_snapshot_agent_active_tasks(tmp_path: Path):
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(ws, {"agent_id": "trae", "name": "TraeCode"})
+    tid = store.create_task(ws, {"goal": "实现 findings", "scope": "terails/core/collab.py"})["task"]["task_id"]
+    assert store.claim_task(ws, tid, "TraeCode", ttl_s=600)["ok"] is True
+
+    agent = next(item for item in store.snapshot(ws)["agents"] if item["agent_id"] == "trae")
+    assert agent["active_tasks"] == [
+        {"task_id": tid, "goal": "实现 findings", "scope": ["terails/core/collab.py"]}
+    ]
+
+    assert store.complete_task(ws, tid, "TraeCode", result="完成")["ok"] is True
+    agent = next(item for item in store.snapshot(ws)["agents"] if item["agent_id"] == "trae")
+    assert agent["active_tasks"] == []
+
+
+def test_wake_ws_delivery_and_inbox_fallback(tmp_path: Path):
+    ws = str(tmp_path)
+    with client.websocket_connect(f"/ws/agent/workbuddy?workspace={ws}&name=WorkBuddy") as sock:
+        sock.send_text("ping")
+        assert sock.receive_text() == "pong"
+        r = client.post(
+            "/api/collab/wake",
+            json={
+                "workspace": ws,
+                "target_agent_id": "workbuddy",
+                "reason": "接力 T-02 抽屉改造",
+                "task_id": "T-02",
+            },
+        )
+        body = r.json()
+        assert r.status_code == 200 and body["ok"] is True
+        assert body["ws_delivered"] >= 1 and body["enqueued_inbox"] is True
+        assert "接力 T-02 抽屉改造" in body["wake_prompt"] and "T-02" in body["wake_prompt"]
+        pushed = sock.receive_json()
+        assert pushed["type"] == "wake" and pushed["task_id"] == "T-02"
+
+    inbox = client.get("/api/agent-bridge/inbox", params={"only_pending": True, "mark_read": True}).json()
+    assert any("接力 T-02 抽屉改造" in (item.get("text") or "") for item in inbox["messages"])
+
+    msgs = client.get("/api/collab/messages", params={"workspace": ws, "target": "workbuddy"}).json()
+    assert any(m["kind"] == "wake" and "接力 T-02" in m["content"] for m in msgs["messages"])
+
+    ghost = client.post(
+        "/api/collab/wake",
+        json={"workspace": ws, "target_agent_id": "ghost", "reason": "无人应答复测"},
+    ).json()
+    assert ghost["ws_delivered"] == 0 and ghost["webhook_ok"] is False
+    assert ghost["enqueued_inbox"] is True

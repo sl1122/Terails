@@ -310,6 +310,7 @@ class CollabStore:
                 "status": str(keep("status") or "idle"),
                 "task": str(keep("task") or ""),
                 "tokens": int(keep("tokens", 0) or 0),
+                "wake_url": str(keep("wake_url") or ""),
                 "last_seen": _iso(),
                 "first_seen": prev.get("first_seen") or _iso(),
             }
@@ -720,6 +721,11 @@ class CollabStore:
                 return rec
         return None
 
+    def get_agent(self, workspace: str, owner: str) -> dict[str, Any] | None:
+        """按 agent_id 或显示名查注册记录；唤醒接口据此拿 wake_url 与真实名字。"""
+        with self._lock:
+            return self._agent_record(workspace, owner)
+
     def _purge_task_claims(self, data: dict[str, Any], workspace: str) -> list[dict[str, Any]]:
         """认领过期即回池，记录 attempted_by，换人执行。
 
@@ -1015,6 +1021,174 @@ class CollabStore:
             )
             return {"ok": True, "task": task}
 
+    # ---------- 互检提案池 ----------
+    # 提案只描述问题，不占写锁；派单时才按文件聚类成任务，并检查在途/同批 scope，
+    # 重叠就挂 depends_on 串行排队，避免“同一文件两个 Agent 同时改”。
+
+    def _findings_path(self, workspace: str) -> Path:
+        return self._base_dir(workspace) / "findings.json"
+
+    def _load_findings(self, workspace: str) -> dict[str, Any]:
+        data = self._read_json(self._findings_path(workspace), {"findings": {}, "next_id": 1})
+        data.setdefault("findings", {})
+        data.setdefault("next_id", 1)
+        return data
+
+    def create_finding(self, workspace: str, payload: dict[str, Any]) -> dict[str, Any]:
+        payload = payload or {}
+        title = str(payload.get("title") or payload.get("summary") or "").strip()
+        if not title:
+            return {"ok": False, "error": "title 不能为空"}
+        with self._lock:
+            data = self._load_findings(workspace)
+            findings = data["findings"]
+            seq = max(1, int(data.get("next_id") or 1))
+            while f"F-{seq:02d}" in findings:
+                seq += 1
+            fid = f"F-{seq:02d}"
+            data["next_id"] = seq + 1
+            now = _iso()
+            rec = {
+                "finding_id": fid,
+                "title": title,
+                "file": str(payload.get("file") or payload.get("path") or "").strip(),
+                "severity": str(payload.get("severity") or "info").strip().lower(),
+                "detail": str(payload.get("detail") or payload.get("content") or ""),
+                "raised_by": str(payload.get("raised_by") or "外部 Agent"),
+                "source": str(payload.get("source") or ""),
+                "status": "open",
+                "task_id": "",
+                "created_at": now,
+                "updated_at": now,
+                "dispatched_at": "",
+                "resolved_at": "",
+                "resolution": "",
+                "resolved_by": "",
+            }
+            findings[fid] = rec
+            self._write_json(self._findings_path(workspace), data)
+            return {"ok": True, "finding": rec}
+
+    def list_findings(self, workspace: str, status: str = "", file: str = "") -> list[dict[str, Any]]:
+        with self._lock:
+            data = self._load_findings(workspace)
+        items = list(data["findings"].values())
+        if status:
+            items = [item for item in items if str(item.get("status") or "") == status]
+        if file:
+            norm = _norm_scope(file)
+            items = [item for item in items if _norm_scope(item.get("file") or "") == norm]
+        order = {"open": 0, "dispatched": 1, "resolved": 2}
+        items.sort(key=lambda item: (order.get(str(item.get("status") or ""), 9), item.get("finding_id") or ""))
+        return items
+
+    def dispatch_findings(self, workspace: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """按文件把 open 提案聚成任务；与在途或同批任务 scope 重叠时自动挂 depends_on。"""
+        payload = payload or {}
+        wanted = {str(x).strip().upper() for x in _as_list(payload.get("finding_ids")) if str(x).strip()}
+        created_by = str(payload.get("created_by") or "协调总线")
+        verify = str(payload.get("verify") or "复核提案已修复，相关测试通过")
+        capability = str(payload.get("capability") or "fix")
+
+        with self._lock:
+            data = self._load_findings(workspace)
+            tasks_data = self._load_tasks(workspace)
+            running = {
+                str(task.get("task_id") or ""): _as_list(task.get("scope"))
+                for task in tasks_data.get("tasks", {}).values()
+                if task.get("status") == "running"
+            }
+            groups: dict[str, list[dict[str, Any]]] = {}
+            skipped: list[dict[str, Any]] = []
+            for fid, rec in data["findings"].items():
+                if wanted and fid not in wanted:
+                    continue
+                if str(rec.get("status") or "") != "open":
+                    skipped.append({"finding_id": fid, "reason": f"状态为 {rec.get('status')}"})
+                    continue
+                key = _norm_scope(rec.get("file") or "")
+                groups.setdefault(key, []).append(rec)
+            for fid in sorted(wanted - set(data["findings"].keys())):
+                skipped.append({"finding_id": fid, "reason": "提案不存在"})
+
+            dispatched: list[dict[str, Any]] = []
+            batch: list[tuple[str, list[str]]] = []
+            for key in sorted(groups.keys(), key=lambda item: (item == "", item)):
+                records = sorted(groups[key], key=lambda item: item.get("finding_id") or "")
+                file_value = str(records[0].get("file") or "").strip()
+                scope = [file_value] if file_value else []
+                depends_on: list[str] = []
+                for tid, other_scope in list(running.items()) + batch:
+                    if tid and tid not in depends_on and _scopes_overlap(scope, other_scope):
+                        depends_on.append(tid)
+                titles = "；".join(str(item.get("title") or "") for item in records)
+                goal = f"[互检] {file_value or '未指定文件'}：{titles}"
+                res = self.create_task(
+                    workspace,
+                    {
+                        "goal": goal,
+                        "scope": scope,
+                        "depends_on": depends_on,
+                        "verify": verify,
+                        "capability": capability,
+                        "created_by": created_by,
+                        "role": "agent",
+                    },
+                )
+                if not res.get("ok"):
+                    skipped.extend(
+                        {"finding_id": item["finding_id"], "reason": res.get("error") or "建任务失败"}
+                        for item in records
+                    )
+                    continue
+                task = res["task"]
+                now = _iso()
+                for item in records:
+                    item["status"] = "dispatched"
+                    item["task_id"] = task["task_id"]
+                    item["dispatched_at"] = now
+                    item["updated_at"] = now
+                batch.append((task["task_id"], scope))
+                dispatched.append(
+                    {
+                        "file": file_value,
+                        "task_id": task["task_id"],
+                        "goal": goal,
+                        "finding_ids": [item["finding_id"] for item in records],
+                        "depends_on": depends_on,
+                    }
+                )
+            if dispatched:
+                self._write_json(self._findings_path(workspace), data)
+            return {
+                "ok": True,
+                "dispatched": dispatched,
+                "skipped": skipped,
+                "count": len(dispatched),
+            }
+
+    def resolve_finding(
+        self,
+        workspace: str,
+        finding_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        payload = payload or {}
+        fid = str(finding_id or "").strip().upper()
+        with self._lock:
+            data = self._load_findings(workspace)
+            rec = data["findings"].get(fid)
+            if rec is None:
+                return {"ok": False, "error": f"提案 {fid} 不存在"}
+            now = _iso()
+            rec["status"] = "resolved"
+            rec["resolution"] = str(payload.get("resolution") or "")
+            rec["resolved_by"] = str(payload.get("resolved_by") or "")
+            rec["resolved_at"] = now
+            rec["updated_at"] = now
+            self._write_json(self._findings_path(workspace), data)
+            return {"ok": True, "finding": rec}
+
     # ---------- 汇总 ----------
 
     def snapshot(self, workspace: str, message_limit: int = 60) -> dict[str, Any]:
@@ -1076,6 +1250,17 @@ class CollabStore:
                 ws_dropped = (ws_key in self._ws_seen) and not ws_on
                 quota = str(rec.get("quota_status") or "ok")
                 owner_keys = {str(rec.get("agent_id") or ""), str(rec.get("name") or "")}
+                active_tasks = [
+                    {
+                        "task_id": str(task.get("task_id") or ""),
+                        "goal": str(task.get("goal") or ""),
+                        "scope": _as_list(task.get("scope")),
+                    }
+                    for task in tasks_data.get("tasks", {}).values()
+                    if task.get("status") == "running"
+                    and owner_keys
+                    & {str(task.get("claimed_by") or ""), str(task.get("claimed_by_id") or "")}
+                ]
                 busy = bool(busy_owners & owner_keys)
                 expired = age is None or age > ttl
                 if quota == "exhausted":
@@ -1101,6 +1286,7 @@ class CollabStore:
                 item["has_lease"] = bool(active_lease_owners & owner_keys)
                 item["has_task"] = bool(running_task_owners & owner_keys)
                 item["has_write_intent"] = bool(intent_owners & owner_keys)
+                item["active_tasks"] = active_tasks
                 item["seconds_since_seen"] = age
                 item["ws_online"] = ws_on
                 item["ws_dropped"] = ws_dropped

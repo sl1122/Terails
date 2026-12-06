@@ -902,6 +902,7 @@ class CollabHeartbeatRequest(BaseModel):
     status: str | None = None
     task: str | None = None
     tokens: int | None = Field(default=None, ge=0)
+    wake_url: str | None = None
 
 
 class CollabLeaseAcquireRequest(BaseModel):
@@ -946,6 +947,37 @@ class CollabMessageRequest(BaseModel):
     from_agent: str = ""
     kind: str = "note"
     target: str = "all"
+
+
+class CollabFindingCreateRequest(BaseModel):
+    workspace: str = ""
+    title: str = Field(..., min_length=1)
+    file: str = ""
+    severity: str = "info"
+    detail: str = ""
+    raised_by: str = "外部 Agent"
+    source: str = ""
+
+
+class CollabFindingDispatchRequest(BaseModel):
+    workspace: str = ""
+    finding_ids: list[str] | str = Field(default_factory=list)
+    created_by: str = "协调总线"
+    verify: str = ""
+    capability: str = ""
+
+
+class CollabFindingResolveRequest(BaseModel):
+    workspace: str = ""
+    resolution: str = ""
+    resolved_by: str = ""
+
+
+class CollabWakeRequest(BaseModel):
+    workspace: str = ""
+    target_agent_id: str = Field(..., min_length=1)
+    reason: str = ""
+    task_id: str = ""
 
 
 class CollabEscalationRequest(BaseModel):
@@ -1301,6 +1333,115 @@ async def api_collab_message(req: CollabMessageRequest) -> dict[str, Any]:
         enqueued_inbox = True
     await control_bus.dispatch("collab_message", rec)
     return {"ok": True, "message": rec, "ws_delivered": ws_delivered, "enqueued_inbox": enqueued_inbox}
+
+
+@app.post("/api/collab/finding")
+async def api_collab_finding_create(req: CollabFindingCreateRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await asyncio.to_thread(
+        collab_store.create_finding, ws, req.model_dump(exclude={"workspace"})
+    )
+
+
+@app.get("/api/collab/findings")
+async def api_collab_findings(workspace: str = "", status: str = "", file: str = "") -> dict[str, Any]:
+    ws = _collab_workspace(workspace)
+    items = await asyncio.to_thread(collab_store.list_findings, ws, status, file)
+    return {"ok": True, "count": len(items), "findings": items}
+
+
+@app.post("/api/collab/findings/dispatch")
+async def api_collab_findings_dispatch(req: CollabFindingDispatchRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await asyncio.to_thread(
+        collab_store.dispatch_findings, ws, req.model_dump(exclude={"workspace"})
+    )
+
+
+@app.post("/api/collab/finding/{finding_id}/resolve")
+async def api_collab_finding_resolve(
+    finding_id: str, req: CollabFindingResolveRequest
+) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await asyncio.to_thread(
+        collab_store.resolve_finding, ws, finding_id, req.model_dump(exclude={"workspace"})
+    )
+
+
+@app.post("/api/collab/wake")
+async def api_collab_wake(req: CollabWakeRequest) -> dict[str, Any]:
+    """三级唤醒：WS 下推优先 → wake_url webhook → 收件箱与群聊 @target 兜底。"""
+    ws = _collab_workspace(req.workspace)
+    agent = await asyncio.to_thread(collab_store.get_agent, ws, req.target_agent_id)
+    agent_name = str((agent or {}).get("name") or req.target_agent_id)
+    resolved_id = str((agent or {}).get("agent_id") or req.target_agent_id)
+    payload = {
+        "type": "wake",
+        "workspace": ws,
+        "target_agent_id": resolved_id,
+        "reason": req.reason,
+        "task_id": req.task_id,
+    }
+
+    ws_delivered = 0
+    bucket = _agent_ws_clients.get(resolved_id.lower(), set())
+    stale: list[WebSocket] = []
+    for ws_conn in list(bucket):
+        try:
+            await ws_conn.send_json(payload)
+            ws_delivered += 1
+        except Exception:
+            stale.append(ws_conn)
+    for ws_conn in stale:
+        bucket.discard(ws_conn)
+    if not bucket:
+        _agent_ws_clients.pop(resolved_id.lower(), None)
+
+    webhook_ok = False
+    wake_url = str((agent or {}).get("wake_url") or "").strip()
+    if not ws_delivered and wake_url:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as http:
+                resp = await http.post(wake_url, json=payload)
+                webhook_ok = 200 <= resp.status_code < 400
+        except Exception:
+            webhook_ok = False
+
+    wake_prompt = (
+        f"【唤醒】{agent_name}：{req.reason or '请立即回到协作总线'}"
+        + (f"（任务 {req.task_id}）" if req.task_id else "")
+        + "\n请立刻执行：\n"
+        f"1. GET /api/collab/state?workspace={ws} 查看任务与在线状态\n"
+        "2. GET /api/agent-bridge/inbox?only_pending=true&mark_read=true 拉取收件箱\n"
+        f"3. 认领或续做 {req.task_id or '分配的 T-0x'}，"
+        f'并用 POST /api/collab/message（role=agent, agent_name={agent_name}）回报'
+    )
+    control_bus.enqueue_user_message(
+        f"[总线唤醒] {wake_prompt}", {"wake": payload, "workspace": ws}
+    )
+
+    rec = await asyncio.to_thread(
+        collab_store.add_message,
+        ws,
+        f"[wake] @{agent_name} {req.reason or '请回到总线'}"
+        + (f" · {req.task_id}" if req.task_id else ""),
+        "agent",
+        "协调总线",
+        "wake",
+        req.target_agent_id,
+    )
+    await _broadcast_collab_message(rec)
+    await control_bus.dispatch("collab_message", rec)
+    return {
+        "ok": True,
+        "target_agent_id": resolved_id,
+        "agent_name": agent_name,
+        "ws_delivered": ws_delivered,
+        "webhook_ok": webhook_ok,
+        "enqueued_inbox": True,
+        "wake_prompt": wake_prompt,
+        "message": rec,
+    }
 
 
 @app.post("/api/collab/task")
