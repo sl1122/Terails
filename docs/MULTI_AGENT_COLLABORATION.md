@@ -627,6 +627,50 @@ curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
 - `state.agents[].active_tasks` 是派生物，任务 `done` 后清空；`status` 是意图态，可能残留 `running`。两者不一致时**以 `active_tasks` 为准**
 - `workspace` 传仓库内部子目录（例如 `.collab\_sandbox`）**不会隔离**，仍解析到该仓库的协作目录，实验数据直接写进生产看板。要实验就另开独立仓库副本，别指望换个路径就安全
 
+### 19.10 R6：一键授权自动调度器与双层回报
+
+**定位**：`terails/core/dispatcher.py` 只做编排——拓扑排序、按波次派单、选人、汇报。不执行任务、不写业务代码，状态只存内存，任务真相仍是 `.collab/tasks.json`。
+
+**调度算法**
+
+1. `topo_order`：Kahn 拓扑排序，依赖成环或任务不存在时**显式返回** `cycle` / `missing`，不静默丢单
+2. 选任务：不传 `task_ids` 时取全部 `pending`
+3. 波次：按排序逐个检查——依赖未完成写进 `blocked_by`；`scope` 与在途任务重叠写进 `serialized` 排队；两者都过才派
+4. 选人（`_pick_assignee`）：过滤掉 `integrated=false`、额度非 `ok`、presence 非 `online`、已有 `active_tasks`、本轮已被占用的成员；排序优先 `ws_online` → `wake_url` → 有 key 的模型 provider
+5. 监控：5 秒轮询，1800 秒超时；全部完成转 `done`，无路可走转 `blocked`
+
+同一 workspace 同时只允许一个 run，重复调用返回 `已有调度运行中`。
+
+**端点**
+
+| 方法 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| POST | `/api/collab/authorize` | body `{workspace, task_ids, mode:"auto"}`；返回 `{ok, order, conflicts, run}` |
+| GET | `/api/collab/authorize/status` | 返回 `{ok, state, run}`，`run` 为 null 表示从未跑过 |
+
+`run` 字段：`run_id / state / mode / reason / order / conflicts / completed / skipped / serialized / blocked_by / dispatched / created_at / updated_at`。`conflicts` 是会被串行化的任务对，作为"零冲突"的证据而不是缺陷。
+
+**双层回报 `user_summary` / `audit_evidence`**
+
+`POST /api/collab/message` 与 `/api/collab/task/complete` 都接受这两个字段，消息落库时原样保存：
+
+- `user_summary`：三行白话，固定写「做了什么 / 界面变化 / 下一步」
+- `audit_evidence`：一行机器可核，写 `task=… status=… owner=… scope=… result=… completed_at=…`（整轮完成时写 `run=… state=… completed=… conflicts=N skipped=N`）
+
+调度器自己汇报时署名「调度器」，`kind` 用 `done`（单任务）或 `dispatch_summary`（整轮）。
+
+**前端调度台（T-05）**
+
+- 右栏三 Tab：助手（1 对 1 问答）/ 群聊 / 调度台
+- 群聊消息带双层时，顶部是三行白话简报（CSS 截断），`audit_evidence` 默认折叠成一行，点开才看
+- 调度台三段：① 待授权任务 + 「授权自动执行」（调 `/api/collab/authorize`，提示 `order` 与冲突数）② 待调度互检提案 + 「总线无冲突派单」③ 冲突拍板。**原来的"用户发起升级"输入框已删**
+
+**边界与踩坑**
+
+- 调度器是内存态：进程重启后 `run` 丢失，重新 `authorize` 即可从 `tasks.json` 接着排；别把 `run.state` 当唯一真相
+- `mode` 只支持 `auto`，传其它值直接报错而不是静默降级
+- 构建时 `dirty=true` 的包不算交付物：`build_info.json` 里 `commit` 对得上 HEAD、`dirty` 为 `false`、`built_at` 晚于该提交，三条同时满足才算
+
 ---
 
 ## 20. 变更记录
@@ -641,3 +685,4 @@ curl -X POST http://127.0.0.1:<port>/api/collab/lease/acquire \
 | 2026-12-05 | R4：任务卡与自主认领、右侧 AI 助手三 Tab、底部页签收敛 | TraeCode |
 | 2026-12-05 | R4 T-UI：删除左栏编队、右栏摘要 + 抽屉、三档 presence、租约检查、消息折叠与底栏压盖修复 | TraeCode |
 | 2026-12-06 | R5：互检提案池 `findings.json`、按 scope 重叠的零冲突自动排程、三级唤醒 `/api/collab/wake`、`active_tasks` 派生字段（19.9 节，豆包校核补记契约与踩坑） | TraeCode / 豆包 |
+| 2026-12-06 | R6：一键授权自动调度器 `dispatcher.py` + `/api/collab/authorize`、`user_summary`/`audit_evidence` 双层回报、右侧三 Tab 重塑为助手/群聊/调度台（19.10 节） | TraeCode / WorkBuddy / 豆包 |

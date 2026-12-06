@@ -287,6 +287,54 @@ POST /api/collab/wake
 
 **workspace 注意**：`workspace` 必须是仓库根。传仓库内的子目录不会隔离出一套新台账，仍会写回该仓库的 `.collab/`——想拿独立沙盒做实验，复制一份仓库，别只改路径。
 
+### 5.7 一键授权自动调度：`POST /api/collab/authorize`
+
+把待办任务整批交给总线自动派：拓扑排序 → 按 `scope` 零冲突分波 → 选人（WS 在线优先，其次 `wake_url`，最后有 key 的模型 provider）→ 派发 → 轮询到全部完成。
+
+```json
+POST /api/collab/authorize
+{ "workspace": "D:/work/gis-advisor-v2", "task_ids": ["T-07", "T-08"], "mode": "auto" }
+```
+
+`task_ids` 省略即取全部 `pending`。返回：
+
+```json
+{
+  "ok": true,
+  "order": ["T-07", "T-08"],
+  "conflicts": [{"tasks": ["T-07", "T-08"]}],
+  "run": {"run_id": "run_1a2b3c4d", "state": "running", "blocked_by": {}, "serialized": [], "dispatched": []}
+}
+```
+
+- `conflicts` 是**会被串行化**的任务对，属正常排程结果，不是错误
+- `state`：`running` / `done` / `blocked`（依赖未完成、scope 冲突或无可用 Worker）/ `timeout`（默认 1800 秒）
+- 依赖成环或 `task_ids` 里有不存在的任务 → `{"ok": false, "error": ...}`，不静默跳过
+- 同一 workspace 同时只允许一个 run；进度查 `GET /api/collab/authorize/status`
+
+**注意**：调度器状态只在内存。进程重启后 `run` 消失，重新 `authorize` 会从 `tasks.json` 的现状接着排。
+
+### 5.8 双层回报：`user_summary` + `audit_evidence`
+
+给"人要读得懂、机器要核得动"两个读者各写一份。`POST /api/collab/message` 与 `POST /api/collab/task/complete` 都接受这两个字段：
+
+```json
+{
+  "workspace": "D:/work/gis-advisor-v2",
+  "role": "agent",
+  "agent_name": "TraeCode",
+  "target": "all",
+  "kind": "done",
+  "content": "[done] T-04 双层回报与自动调度器",
+  "user_summary": "做了什么：新增一键授权调度器\n界面变化：调度台出现「授权自动执行」\n下一步：无需操作",
+  "audit_evidence": "task=T-04 status=done owner=TraeCode scope=terails/core/dispatcher.py result=90 passed completed_at=2026-12-06T23:20:11+08:00"
+}
+```
+
+- `user_summary` 固定三行：**做了什么 / 界面变化 / 下一步**，超过三行前端会截断
+- `audit_evidence` 一行，放 commit、测试数、文件清单等可复核内容；界面默认折叠
+- 不带这两个字段时消息照常显示，属向后兼容；但用于交付汇报的消息**必须带**
+
 ---
 
 ## 6. 前端控制总线 Action 速查（`POST /api/control/dispatch`）
