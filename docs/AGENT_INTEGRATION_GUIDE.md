@@ -335,6 +335,53 @@ POST /api/collab/authorize
 - `audit_evidence` 一行，放 commit、测试数、文件清单等可复核内容；界面默认折叠
 - 不带这两个字段时消息照常显示，属向后兼容；但用于交付汇报的消息**必须带**
 
+### 5.9 Batch 1 接入变更：固定端口、指名建卡、取消调度
+
+**端口从哪来**：读 `~/.terails/runtime.json` 的 `url`。桌面端固定优先 8766，被 Terails 自己占着时**复用**现有实例；被别的程序占用时顺序探 8767–8770，四个都不行才报错。所以别在脚本里写死端口，重启后可能换位。判断某端口是不是 Terails：
+
+```powershell
+(Invoke-RestMethod "http://127.0.0.1:8766/api/health").app   # 必须返回 "Terails"
+```
+
+**建卡时指名**：
+
+```json
+{
+  "workspace": "D:\\桌面\\AutoGIS工作文档\\gis-advisor-v2",
+  "goal": "复核前端契约",
+  "scope": ["terails/web/app.js"],
+  "preferred_agent": "doubao",
+  "allow_provider_fallback": false
+}
+```
+
+- `preferred_agent` 匹配 Agent 的 `name` 或 `agent_id`，大小写不敏感；不匹配的候选在 `_pick_assignee` 里直接跳过
+- `allow_provider_fallback=false` 表示指名者不可达时**宁可不派**，也不回落内置模型 Worker（默认 `true`，即允许回落）
+- 不填这两个字段时行为与之前一致
+
+**取消一轮调度**：
+
+```json
+POST /api/collab/authorize/cancel
+{"workspace": "...", "reason": "改需求，先停"}
+```
+
+返回本轮 `run`。被取消的任务退回 `pending`，调度器持有的认领一并释放；`task/release` 也会自动触发同样的联动，不需要手工结束 run。
+
+**读成员状态的两个字段**：
+
+| 字段 | 含义 | 用法 |
+| :--- | :--- | :--- |
+| `status` | 事实态，由 `active_tasks` 派生：有在途任务才是 `running` | 判"现在忙不忙" |
+| `declared_status` | 意图态，Agent 自己上报的原值 | 判"它以为自己在忙什么" |
+
+**调度台操作（右栏第三 Tab）**：
+
+1. 待授权任务 → 「授权自动执行」，弹出拓扑序 `order` 与冲突数
+2. 待调度互检提案 → 「总线无冲突派单」
+3. 运行中 → 「取消本轮」，调 `authorize/cancel`
+4. 发布诉求 → 可勾选"指名 Agent"与"禁止回落模型"，任务卡显示指名徽标；群聊消息若带双层，顶部显示三行白话、`audit_evidence` 折叠
+
 ---
 
 ## 6. 前端控制总线 Action 速查（`POST /api/control/dispatch`）

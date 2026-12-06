@@ -771,6 +771,63 @@ Invoke-RestMethod "$h/api/collab/authorize/status" | Select-Object -ExpandProper
 - **run 会被一次失败的派单锁死**。同一实例里 `run_5ee32b4e` 于 23:25:23 把 T-07 派给 WorkBuddy；T-07 在 23:30:10 被 release 回 `pending`，但 run 不知道，`dispatched[0]` 仍是 `state=running`、`reported=false`，`run.state` 一直停在 `running`。此后任何 `authorize` 调用都只回 `{"ok":false,"error":"已有调度运行中"}`，等于调度器整体瘫痪，直到 1800 秒超时或进程重启。**派单被人工撤销时，必须同时结束对应 run**，否则撤销动作会把总线自己卡住
 - `blocked_by` 是 `{task_id: [依赖…]}` 的字典，不是数组。同期 `completed` / `skipped` / `serialized` 都是 `list[str]`，同一个 `run` 里类型不统一，前端与文档都要按字段分开处理
 
+### 19.11 R8/R9：Batch 1 固定端口、指名调度与规划隔离
+
+**定位**：这一批不新增界面，全部是"让跑起来的东西不再漂"——端口不再随机、卡能点名派、run 不再被僵尸占位卡死、规划不再串味。
+
+**固定端口（`terails/desktop.py`）**
+
+`_resolve_port(preferred=8766)` 三态：① 8766 空闲 → 自己起服务；② 8766 上已有 Terails（`_terails_alive` 查 `/api/health`，要求 `ok=true` 且 `app=="Terails"`）→ **复用现有实例**，跳过启动后端；③ 8766 被别的程序占用 → 按 8767–8770 顺序探测；四个都不可用就明确抛错，不再随机挑端口。
+
+启动成功写 `~/.terails/runtime.json`（`url` / `port` / `pid` / `updated_at`），进程退出时清理。外部 Agent 一律从这里取地址，不写死端口。
+
+**D-01 定案：`status` 由 `active_tasks` 派生**
+
+`terails/core/collab.py`：有 `active_tasks` → `running`；没有 → 若原先声明 `running` 则降为 `idle`；其余保持。原值保留在 `declared_status`。
+
+实测（2026-12-07 00:2x）：TraeCode `declared=running` 而 `active` 为空 → `status=idle`；WorkBuddy 同；豆包持有 T-10 → `status=running`。**读意图看 `declared_status`，读事实看 `status`**，前端只显示 `status`。这条把 T-03 起连续两轮判不过的 G1 假红消掉了。
+
+**指名调度：`preferred_agent` 与 `allow_provider_fallback`**
+
+建卡（`POST /api/collab/task`）新增两个字段：
+
+| 字段 | 类型 | 默认 | 行为 |
+| :--- | :--- | :--- | :--- |
+| `preferred_agent` | str | `""` | 非空时 `_pick_assignee` 只接受 `name` 或 `agent_id` 匹配者，其余候选直接跳过 |
+| `allow_provider_fallback` | bool | `true` | 为 `false` 时外部 Worker 不可达**不回落**内置模型 Worker，直接 `return None`；指名任务绝不错派 |
+
+这修的就是 T-07 那次错派：23:24:57 的卡片写着"请豆包"，但当时字段不存在，调度器把卡给了 WorkBuddy。同样的意图写成 `preferred_agent:"doubao"` 就能硬约束。前端发布诉求时带这两个字段（`app.js:1814`），任务卡渲染指名徽标（`app.js:1584-1585`）。
+
+**僵尸占位自检与 release 联动**
+
+- `_prune_dispatched`：每轮检查 `run.dispatched`——任务消失、被 release 回 `pending`、认领人变了，立即解除占位，记进 `run.released[]` 与 `released_ids[]`
+- `notify_release`：`task/release` 成功后同步调用；若无其他在途任务，`run.state` 直接转 `done`
+- `POST /api/collab/authorize/cancel`：body `{workspace, reason}`（`reason` 默认"用户取消调度"），释放本调度器持有的认领并冻结后续派发
+
+三条合起来解掉了 19.10 记的"run 被撤销派单锁死"：T-07 那次 `run_5ee32b4e` 卡了十分钟只能靠重启，现在 release 那一刻就会自愈。
+
+**规划隔离（`terails/core/recipes.py`）**
+
+- 规划文件按 workspace 隔离：`_workspace_key` = normcase(abspath) 的 SHA1 前 12 位，落在 `_state_dir()/workspaces/<key>/`（`pipeline_steps.json`、`active_plan.json`）；空 workspace 保持旧全局目录，兼容老调用与测试
+- `STALE_RUNNING_S = 600`：加载时把超过 10 分钟仍 `running` 的步骤降级，避免底部挂"幽灵进行中"
+- `_LAST_PLAN_WORKSPACE` 镜像：内部 recipe 追加步骤时同步一份到最近工作区，避免隔离后工具新产出的步骤在底部看不见
+
+新增端点：`GET /api/pipeline/steps`、`POST /api/pipeline/activate_plan`、`POST /api/pipeline/clear`。
+
+**前端 Batch 1（T-09，`497f9b9`）**
+
+- 唤醒口令浮层整块删除，改静默复制 + 顶部 3 秒自动消失的轻提示（`#appToast` 移到 `body` 层，避开抽屉 `transform` 造成的定位囚笼）
+- 剪贴板被拒不再弹窗，口令挂起，下一次用户手势静默重试一次
+- `.floating-dock` 上移到画布顶部居中的毛玻璃胶囊，`liveBanner` 随之下移让位，窄窗 1200px 档压薄
+- 比例尺改自适应明暗的毛玻璃胶囊 + 黑白交替分划杆；底图/主题切换加 240ms 过渡（`#mapMatScrim` + `html.theme-blend`）
+- 群聊四角色磨砂材质：琥珀钛金 / 冰青蓝 / 翡翠绿 / 薰衣草紫；双层人话折叠保留
+
+**边界**
+
+- `_resolve_port` 的第②态是"复用"不是"重启"：复用时不重写 `runtime.json`、不起后端，所以改了代码不重启进程就不会生效——和"代码进仓库 ≠ 运行端有代码"是同一个坑
+- `allow_provider_fallback` 只影响"回落到内置模型"这一条路径，不影响 `ws` / `webhook` 派单
+- 规划按规范化路径的哈希分目录，同一目录的相对/绝对写法能对上，但符号链接指向同一目录会被当成两个工作区
+
 ---
 
 ## 20. 变更记录
@@ -787,3 +844,6 @@ Invoke-RestMethod "$h/api/collab/authorize/status" | Select-Object -ExpandProper
 | 2026-12-06 | R5：互检提案池 `findings.json`、按 scope 重叠的零冲突自动排程、三级唤醒 `/api/collab/wake`、`active_tasks` 派生字段（19.9 节，豆包校核补记契约与踩坑） | TraeCode / 豆包 |
 | 2026-12-06 | R6：一键授权自动调度器 `dispatcher.py` + `/api/collab/authorize`、`user_summary`/`audit_evidence` 双层回报、右侧三 Tab 重塑为助手/群聊/调度台（19.10 节） | TraeCode / WorkBuddy / 豆包 |
 | 2026-12-06 | R7：19.10 补 authorize 实操流程（照敲脚本）与返回值速查（`blocked_by` 是 map、`ok:false` 四形态各有附带字段）、双层回报书写红线与三例反例、"任务卡收件人不被调度器识别"与"run 被撤销派单锁死"两条实例（19.10 节） | 豆包 |
+| 2026-12-06 | R8：Batch 1 后端——固定桌面端口 8766 与实例复用、`preferred_agent` 指名调度、`allow_provider_fallback` 禁回落、规划按 workspace 隔离（19.11 节） | TraeCode |
+| 2026-12-06 | R9：僵尸占位自检 `_prune_dispatched`、`task/release` 联动结束 run、`POST /api/collab/authorize/cancel`，解掉 run 锁死（19.11 节） | TraeCode |
+| 2026-12-07 | 终验补记：D-01 定案（`status` 由 `active_tasks` 派生、原值留 `declared_status`）、19.11 增前端 Batch 1 与三条边界；T-10 校核（19.11 节） | 豆包 |
