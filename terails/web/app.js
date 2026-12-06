@@ -1143,12 +1143,14 @@ function agentChipTitle(agent, info) {
   return lines.join("\n");
 }
 
-function renderAgentStatusBar() {
+function renderAgentStatusBar(force = false) {
   const bar = $("agentStatusBar");
   if (!bar) return;
   const agents = state.collab?.agents || [];
   const target = $("collabChatTarget")?.value || "all";
-  /* 6s 轮询会反复进来，签名没变就不重建 DOM */
+  /* 6s 轮询会反复进来，签名没变就不重建 DOM。
+     签名必须带上 offline_reason 与 ws_online：同一个 Agent 从「挂起」变「心跳超时」、
+     或长连接断开但 TTL 未到，presence 可能都是 offline，只看 presence 会漏掉原因变化 */
   const sig = [
     target,
     agents
@@ -1156,13 +1158,15 @@ function renderAgentStatusBar() {
         [
           a.agent_id,
           collabPresenceClass(a),
+          a.offline_reason || "",
+          a.ws_online ? "ws" : "",
           collabRunningTaskOf(a)?.task_id || "",
           collabWriteIntentOf(a)?.task_id || "",
         ].join(":")
       )
       .join(","),
   ].join("|");
-  if (renderAgentStatusBar._sig === sig) return;
+  if (!force && renderAgentStatusBar._sig === sig) return;
   renderAgentStatusBar._sig = sig;
 
   if (!agents.length) {
@@ -1535,10 +1539,18 @@ function toggleCollabDrawer() {
   setCollabDrawer(Boolean(drawer?.hidden));
 }
 
-async function refreshCollabState() {
+async function refreshCollabState(opts = {}) {
   try {
     const ws = state.workspace?.root || "";
-    const res = await api(`/api/collab/state?workspace=${encodeURIComponent(ws)}&_=${Date.now()}`, { cache: "no-store" });
+    /* 工作区为空时不要把 `workspace=` 空串塞给后端：让服务端按
+       ui_state → config.last_workspace → 默认目录 自己回退，否则会把两边
+       查到两个不同的 .collab 上，显示「0 人在线」而实际有人心跳 */
+    const qs = [`_=${Date.now()}`];
+    if (ws) qs.unshift(`workspace=${encodeURIComponent(ws)}`);
+    /* 切换工作区必须强刷：状态条靠签名去重，工作区一变签名可能撞上旧值 */
+    if (state.collabWorkspace !== ws) opts = { ...opts, force: true };
+    state.collabWorkspace = ws;
+    const res = await api(`/api/collab/state?${qs.join("&")}`, { cache: "no-store" });
     if (!res?.ok) return;
     state.collab = res;
     state.collab.loaded = true;
@@ -1547,7 +1559,7 @@ async function refreshCollabState() {
     renderCollabTasks();
     renderCollabDecisions();
     updateCollabSummary();
-    renderAgentStatusBar();
+    renderAgentStatusBar(Boolean(opts.force));
   } catch (_) {}
 }
 

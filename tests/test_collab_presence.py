@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -226,3 +227,171 @@ def test_active_writers_counts_non_web_leases(tmp_path: Path):
     assert stats["active_writers"] == 2
     # 老口径只数前端，保留但不再是摘要依据
     assert stats["web_writers"] == 1
+
+
+# ---------- 多工作树 / 默认 TTL / 重启残留 ----------
+
+
+def _make_worktree(tmp_path: Path) -> tuple[Path, Path]:
+    """造一个「主仓库 + linked worktree」的目录结构，不依赖 git 可执行文件。
+
+    git 在 linked worktree 里的做法就是：主树 `.git/` 是目录，工作树的 `.git` 是文本
+    文件（`gitdir: ...`），被指向的目录里有 `commondir` 指回主 `.git`。
+    """
+    main = tmp_path / "mainrepo"
+    main.mkdir()
+    (main / ".git").mkdir()
+    admin = main / ".git" / "worktrees" / "wt-A01"
+    admin.mkdir(parents=True)
+    (admin / "commondir").write_text("../..", encoding="utf-8")
+    wtree = tmp_path / "wt-A01"
+    wtree.mkdir()
+    (wtree / ".git").write_text(f"gitdir: {admin}", encoding="utf-8")
+    return main, wtree
+
+
+def test_worktree_shares_one_collab_dir(tmp_path: Path):
+    """主树、子目录、linked worktree 三处必须落到同一个 `.collab`。"""
+    main, wtree = _make_worktree(tmp_path)
+    store = CollabStore()
+
+    assert store._base_dir(str(main)) == main / ".collab"
+    assert store._base_dir(str(main / "terails" / "web")) == main / ".collab"
+    assert store._base_dir(str(wtree)) == main / ".collab"
+    assert store._base_dir(str(wtree / "terails" / "core")) == main / ".collab"
+
+    # 在工作树里报心跳，主树查状态必须看得见
+    store.heartbeat(str(wtree / "terails"), {"agent_id": "wt-bird", "name": "工作树鸟"})
+    snap = store.snapshot(str(main))
+    assert [a["agent_id"] for a in snap["agents"]] == ["wt-bird"]
+    assert Path(snap["collab_dir"]) == main / ".collab"
+    assert Path(snap["workspace_resolved"]) == main
+
+
+def test_ws_key_normalizes_across_worktree(tmp_path: Path):
+    """同一 Agent 在主树连 WS、在工作树查 state，键必须相同，否则「连着却显示离线」。"""
+    main, wtree = _make_worktree(tmp_path)
+    store = CollabStore()
+    store.heartbeat(str(main), {"agent_id": "bridge", "name": "Bridge"})
+
+    assert store._ws_key(str(main), "bridge") == store._ws_key(str(wtree), "bridge")
+
+    store.set_ws_presence(str(wtree), "bridge", True)
+    assert store.snapshot(str(main))["agents"][0]["ws_online"] is True
+
+    # 从另一侧断开也要落到同一条记录上
+    store.set_ws_presence(str(main), "bridge", False)
+    dropped = store.snapshot(str(wtree))["agents"][0]
+    assert dropped["presence"] == "offline"
+    assert dropped["offline_reason"] == "长连接已断开"
+
+
+def test_default_presence_ttl_is_300_with_capped_judgement(tmp_path: Path):
+    """默认 TTL 收敛到 300；客户端报 3600 时记录照存但判定按 900 封顶。"""
+    store = CollabStore()
+    ws = str(tmp_path)
+
+    fresh = store.heartbeat(ws, {"agent_id": "fresh", "name": "Fresh"})
+    assert fresh["presence_ttl_s"] == 300
+
+    legacy = store.heartbeat(ws, {"agent_id": "legacy", "name": "Legacy", "presence_ttl_s": 3600})
+    assert legacy["presence_ttl_s"] == 3600
+
+    _set_last_seen(ws, "fresh", _past_iso(400))
+    _set_last_seen(ws, "legacy", _past_iso(1000))
+
+    snap = store.snapshot(ws)
+    expired = _agent(snap, "Fresh")
+    assert expired["presence"] == "offline" and expired["offline_reason"] == "心跳超时"
+    assert expired["presence_ttl_effective_s"] == 300
+
+    capped = _agent(snap, "Legacy")
+    assert capped["presence"] == "offline", "报 3600 也不能真的在线一小时"
+    assert capped["presence_ttl_s"] == 3600
+    assert capped["presence_ttl_effective_s"] == 900
+
+
+def test_ws_online_cleared_on_restart(tmp_path: Path):
+    """长连接在场只存内存：进程重启后不得残留成「永远在线 / 永远已断开」。"""
+    ws = str(tmp_path)
+    first = CollabStore()
+    first.heartbeat(ws, {"agent_id": "trae", "name": "TraeCode"})
+    first.set_ws_presence(ws, "trae", True)
+    assert first.snapshot(ws)["agents"][0]["ws_online"] is True
+
+    # 模拟重启：新 Store 的内存集合是空的，只剩磁盘上的 last_seen
+    second = CollabStore()
+    agent = second.snapshot(ws)["agents"][0]
+    assert agent["ws_online"] is False
+    assert agent["ws_dropped"] is False
+    assert agent["presence"] == "online", "仍在 TTL 内，应按时间戳判在线"
+    raw = json.loads((Path(ws) / ".collab" / "agents.json").read_text(encoding="utf-8"))
+    assert "ws_connected" not in raw["agents"]["trae"], "在场状态不该落盘"
+
+    # 断开后再重启：也不能一直挂着「长连接已断开」
+    second.set_ws_presence(ws, "trae", False)
+    assert second.snapshot(ws)["agents"][0]["offline_reason"] == "长连接已断开"
+    third = CollabStore()
+    assert third.snapshot(ws)["agents"][0]["offline_reason"] == ""
+
+
+def test_stale_needs_task_or_lease_after_ttl(tmp_path: Path):
+    """超时后仍有进行中任务 = 挂起（不是离线），任务结束才变离线。"""
+    store = CollabStore()
+    ws = str(tmp_path)
+    store.heartbeat(ws, {"agent_id": "worker", "name": "Worker"})
+    task = store.create_task(ws, {"goal": "改前端", "scope": ["terails/web/"]})
+    tid = task["task"]["task_id"] if "task" in task else task["task_id"]
+    store.claim_task(ws, tid, "Worker", 600)
+    _set_last_seen(ws, "worker", _past_iso(1200))
+
+    agent = _agent(store.snapshot(ws), "Worker")
+    assert agent["presence"] == "stale"
+    assert agent["offline_reason"] == ""
+    assert agent["has_write_intent"] is True
+
+    store.complete_task(ws, tid, "Worker", result="done")
+    _set_last_seen(ws, "worker", _past_iso(1200))
+    assert _agent(store.snapshot(ws), "Worker")["presence"] == "offline"
+
+
+def test_empty_workspace_uses_fallback_chain(monkeypatch, tmp_path: Path):
+    """/api/collab/* 不带 workspace 时按 ui_state → last_workspace 回退，不能落到空目录。"""
+    from types import SimpleNamespace
+
+    import terails.server as srv
+
+    live = tmp_path / "live-proj"
+    last = tmp_path / "last-proj"
+    live.mkdir()
+    last.mkdir()
+
+    monkeypatch.setitem(srv.control_bus.ui_state, "workspace", "")
+    monkeypatch.setattr(srv, "load_config", lambda: SimpleNamespace(last_workspace=str(last)))
+
+    assert srv._collab_workspace("") == str(last)
+    # ui_state 有值时优先，且显式参数永远最高
+    monkeypatch.setitem(srv.control_bus.ui_state, "workspace", str(live))
+    assert srv._collab_workspace("") == str(live)
+    assert srv._collab_workspace("  ") == str(live)
+    assert srv._collab_workspace(str(last)) == str(last)
+
+
+def test_http_heartbeat_without_workspace_lands_in_fallback(monkeypatch, tmp_path: Path):
+    """不带 workspace 的心跳与查询必须命中同一份状态，否则界面显示 0 人在线。"""
+    from types import SimpleNamespace
+
+    import terails.server as srv
+
+    ws = tmp_path / "proj"
+    ws.mkdir()
+    monkeypatch.setitem(srv.control_bus.ui_state, "workspace", "")
+    monkeypatch.setattr(srv, "load_config", lambda: SimpleNamespace(last_workspace=str(ws)))
+
+    r = client.post("/api/collab/heartbeat", json={"agent_id": "cfg", "name": "ConfigOnly"})
+    assert r.status_code == 200
+
+    state = client.get("/api/collab/state").json()
+    assert os.path.normcase(state["workspace_resolved"]) == os.path.normcase(str(ws))
+    assert [a["agent_id"] for a in state["agents"]] == ["cfg"]
+    assert state["stats"]["online_agents"] == 1

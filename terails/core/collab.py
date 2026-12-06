@@ -24,7 +24,12 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_LEASE_TTL_S = 900
-DEFAULT_PRESENCE_TTL_S = 600
+# 在场有效期：300 秒 ≈ 10 个 30s 心跳窗口，够容忍两次丢包；再长就会出现
+# 「进程已被杀、界面还显示在线一小时」的假象。
+DEFAULT_PRESENCE_TTL_S = 300
+# 客户端自带 TTL 时给个上限：老版本客户端报 3600，判定时按 900 截断（记录仍原样保存，
+# 便于排查「它到底以为自己多久没心跳」）。
+MAX_PRESENCE_TTL_S = 900
 
 
 def _now() -> datetime:
@@ -192,8 +197,23 @@ class CollabStore:
         return (shared or root) / ".collab"
 
     def _ws_key(self, workspace: str, agent_id: str) -> tuple[str, str]:
-        """长连接在场状态的键：工作区目录 + agent_id（Windows 下忽略大小写）。"""
+        """长连接在场状态的键：**归一化后的协作目录** + agent_id（忽略大小写）。
+
+        用 `_base_dir` 而不是原始 `workspace`：同一 Agent 在主树连 WS、在工作树查
+        `/api/collab/state` 时，两边必须算出同一个键，否则「连着却显示离线」。
+        """
         return (os.path.normcase(str(self._base_dir(workspace))), str(agent_id or "").lower())
+
+    def _prune_ws_memory(self, base: Path, agent_ids: set[str]) -> None:
+        """丢掉已不在册的 Agent 的内存在场标记。
+
+        `_ws_seen` 只增不减的话，长跑进程里每换一批 `agt_<uuid>` 就漏一点；这里按
+        当前 agents.json 收敛。agents.json 读空时**不**修剪，否则一次瞬时读失败会把
+        仍然活着的长连接标记清掉、全体误判离线且再也回不来。
+        """
+        prefix = os.path.normcase(str(base))
+        self._ws_online = {k for k in self._ws_online if k[0] != prefix or k[1] in agent_ids}
+        self._ws_seen = {k for k in self._ws_seen if k[0] != prefix or k[1] in agent_ids}
 
     def _read_json(self, path: Path, default: dict[str, Any]) -> dict[str, Any]:
         if not path.exists():
@@ -331,7 +351,8 @@ class CollabStore:
                         rec[field] = str(meta[field])
             else:
                 self._ws_online.discard(key)
-                # 保留 _ws_seen：快照据此立刻判“长连接已断开”，不再等 TTL
+                self._ws_seen.add(key)
+                # 记录/保留 _ws_seen：快照据此立刻判“长连接已断开”，不再等 TTL
             self._write_json(path, data)
             return {"ok": True, "agent": rec}
 
@@ -978,6 +999,8 @@ class CollabStore:
                     )
             messages = self._read_jsonl(base / "messages.jsonl", limit=message_limit)
             decisions = self._read_jsonl(base / "decisions.jsonl", limit=30)
+            if agents_raw:
+                self._prune_ws_memory(base, {str(r.get("agent_id") or "").lower() for r in agents_raw.values()})
 
             now = _now()
             intents = [
@@ -1005,7 +1028,9 @@ class CollabStore:
                     continue
                 seen = _parse_iso(rec.get("last_seen", ""))
                 age = int((now - seen).total_seconds()) if seen else None
-                ttl = int(rec.get("presence_ttl_s") or DEFAULT_PRESENCE_TTL_S)
+                raw_ttl = int(rec.get("presence_ttl_s") or DEFAULT_PRESENCE_TTL_S)
+                # 判定用的有效期要封顶：客户端可以报 3600，但界面不能陪它一起假装在线一小时
+                ttl = max(30, min(raw_ttl, MAX_PRESENCE_TTL_S))
                 ws_key = self._ws_key(workspace, str(rec.get("agent_id") or ""))
                 ws_on = ws_key in self._ws_online
                 # 本进程内见过它的长连接、此刻却不在线 → 断开即离线，不给 TTL 宽限
@@ -1013,13 +1038,15 @@ class CollabStore:
                 quota = str(rec.get("quota_status") or "ok")
                 owner_keys = {str(rec.get("agent_id") or ""), str(rec.get("name") or "")}
                 busy = bool(busy_owners & owner_keys)
+                expired = age is None or age > ttl
                 if quota == "exhausted":
                     presence, offline_reason, is_online = "offline", "额度用尽", False
                 elif ws_on:
+                    # 长连接是比时间戳更强的信号：连着就在线，哪怕 last_seen 已经过期
                     presence, offline_reason, is_online = "online", "", True
                 elif ws_dropped:
                     presence, offline_reason, is_online = "offline", "长连接已断开", False
-                elif age is not None and age <= ttl:
+                elif not expired:
                     presence, offline_reason, is_online = "online", "", True
                 elif busy:
                     presence, offline_reason, is_online = "stale", "", False
@@ -1030,6 +1057,8 @@ class CollabStore:
                 item["presence"] = presence
                 item["presence_label"] = {"online": "在线", "stale": "挂起", "offline": "离线"}[presence]
                 item["offline_reason"] = offline_reason
+                item["presence_ttl_effective_s"] = ttl
+                item["heartbeat_expired"] = bool(expired) and not ws_on
                 item["has_lease"] = bool(active_lease_owners & owner_keys)
                 item["has_task"] = bool(running_task_owners & owner_keys)
                 item["has_write_intent"] = bool(intent_owners & owner_keys)
@@ -1083,6 +1112,9 @@ class CollabStore:
             return {
                 "ok": True,
                 "workspace": str(workspace or ""),
+                # 归一化后的落点：前端与排障脚本据此确认主树 / worktree 是否共用一份状态
+                "workspace_resolved": str(base.parent),
+                "collab_dir": str(base),
                 "agents": agents,
                 "leases": leases,
                 "write_intents": intents,

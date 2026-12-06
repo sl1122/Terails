@@ -1140,7 +1140,23 @@ async def api_agent_bridge_reply(req: AgentBridgeReplyRequest) -> dict[str, Any]
 
 
 def _collab_workspace(value: str = "") -> str:
-    return str(value or control_bus.ui_state.get("workspace") or "").strip()
+    """协作状态的工作区：显式参数 → 桌面端当前工作区 → 上次打开的工作区 → 默认目录。
+
+    只认 `control_bus.ui_state` 的时候，桌面端刚起来（还没点开目录）或纯 HTTP / MCP
+    会话拿到的都是空串，状态于是落到 `~/.terails/collab`，Agent 写进项目 `.collab` 的
+    心跳一条也看不见——“明明发了心跳却显示离线”多半是这里。返回空串表示用
+    `CollabStore._base_dir("")` 的默认目录。
+    """
+    raw = str(value or "").strip()
+    if raw:
+        return raw
+    live = str(control_bus.ui_state.get("workspace") or "").strip()
+    if live:
+        return live
+    try:
+        return str(load_config().last_workspace or "").strip()
+    except Exception:
+        return ""
 
 
 @app.get("/api/collab/state")
@@ -1286,15 +1302,17 @@ async def ws_agent_presence(websocket: WebSocket, agent_id: str) -> None:
     await websocket.accept()
     q = websocket.query_params
     workspace = _collab_workspace(q.get("workspace", ""))
-    meta: dict[str, Any] = {
-        "agent_id": agent_id,
-        "name": q.get("name", "") or agent_id,
-        "role": q.get("role", "") or "执行 Agent",
-        "model": q.get("model", ""),
-        "client": q.get("client", ""),
-        "status": "running",
-        "presence_ttl_s": int(q.get("presence_ttl_s", "180") or 180),
-    }
+    meta: dict[str, Any] = {"agent_id": agent_id}
+    # 只透传客户端显式给过的字段：缺省的由 heartbeat 沿用上一条记录，避免长连接
+    # 用默认值把 HTTP 侧注册的名字 / TTL 顶掉
+    for field in ("name", "role", "model", "client", "status"):
+        if q.get(field):
+            meta[field] = q[field]
+    if q.get("presence_ttl_s"):
+        try:
+            meta["presence_ttl_s"] = max(30, int(q["presence_ttl_s"]))
+        except ValueError:
+            pass
     rec = await asyncio.to_thread(collab_store.heartbeat, workspace, meta, via_ws=True)
     resolved = rec["agent_id"]
     await asyncio.to_thread(collab_store.set_ws_presence, workspace, resolved, True, meta)
