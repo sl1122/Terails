@@ -621,6 +621,8 @@ class CollabStore:
         kind: str = "note",
         target: str = "all",
         sender_id: str = "",
+        user_summary: str = "",
+        audit_evidence: str = "",
     ) -> dict[str, Any]:
         norm_name = str(agent_name or "").strip()
         norm_role = str(role or "agent").strip().lower()
@@ -640,6 +642,8 @@ class CollabStore:
             "kind": str(kind or "note"),
             "target": str(target or "all"),
             "content": str(content or ""),
+            "user_summary": str(user_summary or ""),
+            "audit_evidence": str(audit_evidence or ""),
             "created_at": _iso(),
         }
         with self._lock:
@@ -725,6 +729,12 @@ class CollabStore:
         """按 agent_id 或显示名查注册记录；唤醒接口据此拿 wake_url 与真实名字。"""
         with self._lock:
             return self._agent_record(workspace, owner)
+
+    def list_tasks(self, workspace: str) -> list[dict[str, Any]]:
+        """只读任务快照；自动调度器按它做拓扑排序与冲突判定。"""
+        with self._lock:
+            data = self._load_tasks(workspace)
+            return [dict(task) for task in data["tasks"].values()]
 
     def _purge_task_claims(self, data: dict[str, Any], workspace: str) -> list[dict[str, Any]]:
         """认领过期即回池，记录 attempted_by，换人执行。

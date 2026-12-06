@@ -22,6 +22,7 @@ from .config import (
 )
 from .core.capabilities import detect_toolchain
 from .core.collab import collab_store
+from .core.dispatcher import AutoDispatcher
 from .core.control_bus import control_bus
 from .core.copilot import (
     _run_python_sandbox,
@@ -947,6 +948,8 @@ class CollabMessageRequest(BaseModel):
     from_agent: str = ""
     kind: str = "note"
     target: str = "all"
+    user_summary: str = ""
+    audit_evidence: str = ""
 
 
 class CollabFindingCreateRequest(BaseModel):
@@ -978,6 +981,12 @@ class CollabWakeRequest(BaseModel):
     target_agent_id: str = Field(..., min_length=1)
     reason: str = ""
     task_id: str = ""
+
+
+class CollabAuthorizeRequest(BaseModel):
+    workspace: str = ""
+    task_ids: list[str] | str = Field(default_factory=list)
+    mode: str = "auto"
 
 
 class CollabEscalationRequest(BaseModel):
@@ -1319,6 +1328,8 @@ async def api_collab_message(req: CollabMessageRequest) -> dict[str, Any]:
         req.kind,
         req.target,
         alias_id,
+        req.user_summary,
+        req.audit_evidence,
     )
     ws_delivered = await _broadcast_collab_message(rec)
     enqueued_inbox = False
@@ -1368,19 +1379,45 @@ async def api_collab_finding_resolve(
     )
 
 
-@app.post("/api/collab/wake")
-async def api_collab_wake(req: CollabWakeRequest) -> dict[str, Any]:
+async def _emit_agent_message(
+    workspace: str,
+    content: str,
+    *,
+    agent_name: str = "调度器",
+    kind: str = "note",
+    target: str = "all",
+    user_summary: str = "",
+    audit_evidence: str = "",
+) -> dict[str, Any]:
+    """统一出口：群聊消息同时带给人看的三行简报与给总线审的硬证据。"""
+    rec = await asyncio.to_thread(
+        collab_store.add_message,
+        workspace,
+        content,
+        "agent",
+        agent_name,
+        kind,
+        target,
+        agent_name,
+        user_summary,
+        audit_evidence,
+    )
+    await _broadcast_collab_message(rec)
+    await control_bus.dispatch("collab_message", rec)
+    return rec
+
+
+async def _wake_agent(workspace: str, target: str, reason: str = "", task_id: str = "") -> dict[str, Any]:
     """三级唤醒：WS 下推优先 → wake_url webhook → 收件箱与群聊 @target 兜底。"""
-    ws = _collab_workspace(req.workspace)
-    agent = await asyncio.to_thread(collab_store.get_agent, ws, req.target_agent_id)
-    agent_name = str((agent or {}).get("name") or req.target_agent_id)
-    resolved_id = str((agent or {}).get("agent_id") or req.target_agent_id)
+    agent = await asyncio.to_thread(collab_store.get_agent, workspace, target)
+    agent_name = str((agent or {}).get("name") or target)
+    resolved_id = str((agent or {}).get("agent_id") or target)
     payload = {
         "type": "wake",
-        "workspace": ws,
+        "workspace": workspace,
         "target_agent_id": resolved_id,
-        "reason": req.reason,
-        "task_id": req.task_id,
+        "reason": reason,
+        "task_id": task_id,
     }
 
     ws_delivered = 0
@@ -1408,27 +1445,26 @@ async def api_collab_wake(req: CollabWakeRequest) -> dict[str, Any]:
             webhook_ok = False
 
     wake_prompt = (
-        f"【唤醒】{agent_name}：{req.reason or '请立即回到协作总线'}"
-        + (f"（任务 {req.task_id}）" if req.task_id else "")
+        f"【唤醒】{agent_name}：{reason or '请立即回到协作总线'}"
+        + (f"（任务 {task_id}）" if task_id else "")
         + "\n请立刻执行：\n"
-        f"1. GET /api/collab/state?workspace={ws} 查看任务与在线状态\n"
+        f"1. GET /api/collab/state?workspace={workspace} 查看任务与在线状态\n"
         "2. GET /api/agent-bridge/inbox?only_pending=true&mark_read=true 拉取收件箱\n"
-        f"3. 认领或续做 {req.task_id or '分配的 T-0x'}，"
+        f"3. 认领或续做 {task_id or '分配的 T-0x'}，"
         f'并用 POST /api/collab/message（role=agent, agent_name={agent_name}）回报'
     )
     control_bus.enqueue_user_message(
-        f"[总线唤醒] {wake_prompt}", {"wake": payload, "workspace": ws}
+        f"[总线唤醒] {wake_prompt}", {"wake": payload, "workspace": workspace}
     )
 
     rec = await asyncio.to_thread(
         collab_store.add_message,
-        ws,
-        f"[wake] @{agent_name} {req.reason or '请回到总线'}"
-        + (f" · {req.task_id}" if req.task_id else ""),
+        workspace,
+        f"[wake] @{agent_name} {reason or '请回到总线'}" + (f" · {task_id}" if task_id else ""),
         "agent",
         "协调总线",
         "wake",
-        req.target_agent_id,
+        target,
     )
     await _broadcast_collab_message(rec)
     await control_bus.dispatch("collab_message", rec)
@@ -1442,6 +1478,130 @@ async def api_collab_wake(req: CollabWakeRequest) -> dict[str, Any]:
         "wake_prompt": wake_prompt,
         "message": rec,
     }
+
+
+def _agents_for_dispatch(workspace: str) -> list[dict[str, Any]]:
+    return collab_store.snapshot(workspace).get("agents", [])
+
+
+def _providers_for_dispatch() -> list[dict[str, Any]]:
+    try:
+        return load_config().to_public_dict().get("providers", [])
+    except Exception:
+        return []
+
+
+async def _dispatch_assignment(
+    workspace: str, task: dict[str, Any], assignee: dict[str, Any]
+) -> dict[str, Any]:
+    """Worker 走认领 + 唤醒；模型 API 走收件箱提示，任务保持 pending 等执行者认领。"""
+    channel = str(assignee.get("channel") or "")
+    task_id = str(task.get("task_id") or "")
+    reason = f"自动调度派发 {task_id}：{task.get('goal') or ''}"
+    if channel.startswith("provider:"):
+        prompt = (
+            f"【自动调度·{channel}】请执行 {task_id}：{task.get('goal') or ''}\n"
+            f"scope：{'、'.join(task.get('scope') or []) or '未限定'}\n"
+            f"验收：{task.get('verify') or '未指定'}\n"
+            "完成后 POST /api/collab/task/complete，并在群聊带 user_summary 与 audit_evidence 回报。"
+        )
+        control_bus.enqueue_user_message(prompt, {"task": task, "workspace": workspace, "channel": channel})
+        return {"ok": True, "channel": channel, "task_id": task_id}
+    owner = str(assignee.get("name") or assignee.get("agent_id") or "")
+    claim = await asyncio.to_thread(
+        collab_store.claim_task, workspace, task_id, owner, 900, "自动授权调度"
+    )
+    if not claim.get("ok"):
+        return {"ok": False, "error": claim.get("error") or "认领失败", "task_id": task_id}
+    wake = await _wake_agent(
+        workspace, str(assignee.get("agent_id") or owner), reason, task_id
+    )
+    return {
+        "ok": True,
+        "channel": channel,
+        "task_id": task_id,
+        "owner": owner,
+        "ws_delivered": wake.get("ws_delivered"),
+    }
+
+
+async def _report_dispatch(
+    workspace: str,
+    task: dict[str, Any],
+    run: dict[str, Any],
+    kind: str,
+) -> None:
+    """双层回报：user_summary 三行白话，audit_evidence 放 commit/pytest/文件清单。"""
+    if kind == "task_done":
+        tid = str(task.get("task_id") or "")
+        scope = "、".join(task.get("scope") or []) or "未限定"
+        done = set(run.get("completed") or [])
+        remaining = [x for x in run.get("order") or [] if x not in done and x != tid]
+        user_summary = (
+            f"做了什么：{tid} {task.get('goal') or ''} 已完成\n"
+            f"界面变化：{scope} 已更新\n"
+            f"下一步：{'自动推进 ' + '、'.join(remaining) if remaining else '无需操作'}"
+        )
+        audit_evidence = (
+            f"task={tid} status=done owner={task.get('claimed_by') or '—'} "
+            f"scope={scope} result={task.get('result') or '—'} "
+            f"completed_at={task.get('completed_at') or '—'}"
+        )
+        await _emit_agent_message(
+            workspace,
+            f"[done] {tid} {task.get('goal') or ''}",
+            agent_name="调度器",
+            kind="done",
+            user_summary=user_summary,
+            audit_evidence=audit_evidence,
+        )
+        return
+    completed = run.get("completed") or []
+    user_summary = (
+        f"做了什么：自动调度完成 {len(completed)} 个任务\n"
+        f"界面变化：{'、'.join(completed) if completed else '无'} 已按波次推进\n"
+        "下一步：无需操作"
+    )
+    audit_evidence = (
+        f"run={run.get('run_id')} state={run.get('state')} "
+        f"completed={'、'.join(completed) or '无'} "
+        f"conflicts={len(run.get('conflicts') or [])} skipped={len(run.get('skipped') or [])}"
+    )
+    await _emit_agent_message(
+        workspace,
+        f"[调度完成] {run.get('run_id')} · {run.get('reason') or ''}",
+        agent_name="调度器",
+        kind="dispatch_summary",
+        user_summary=user_summary,
+        audit_evidence=audit_evidence,
+    )
+
+
+auto_dispatcher = AutoDispatcher(
+    collab_store,
+    agents_fn=_agents_for_dispatch,
+    providers_fn=_providers_for_dispatch,
+    dispatch_fn=_dispatch_assignment,
+    report_fn=_report_dispatch,
+)
+
+
+@app.post("/api/collab/wake")
+async def api_collab_wake(req: CollabWakeRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await _wake_agent(ws, req.target_agent_id, req.reason, req.task_id)
+
+
+@app.post("/api/collab/authorize")
+async def api_collab_authorize(req: CollabAuthorizeRequest) -> dict[str, Any]:
+    ws = _collab_workspace(req.workspace)
+    return await auto_dispatcher.start(ws, task_ids=req.task_ids, mode=req.mode)
+
+
+@app.get("/api/collab/authorize/status")
+async def api_collab_authorize_status(workspace: str = "") -> dict[str, Any]:
+    ws = _collab_workspace(workspace)
+    return await auto_dispatcher.status(ws)
 
 
 @app.post("/api/collab/task")
