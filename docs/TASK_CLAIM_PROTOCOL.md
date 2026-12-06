@@ -114,6 +114,8 @@ POST /api/collab/lease/acquire
 
 三道闸按顺序过：**角色允许 → 额度可用 → 对接完成**。任一不过，认领无效，即使租约申领成功也要主动释放。
 
+**当前总线协调方 = Antigravity（A-05）**（2026-12-06 用户裁定）。它负责统一指令的拆解与 `T-0x` 派发；TraeCode、豆包、WorkBuddy 听从派发并自行认领，不再各自解读指令。协调方换人时必须同步改本节与群聊公告，并在台账留一张 `D-xx`。
+
 ---
 
 ## 7. 三种典型指令的拆分粒度
@@ -296,3 +298,46 @@ git push --force-with-lease origin <自己的分支>   # 只推自己的分支�
 - 一个功能域同一时间**只有一个代码 owner**，其余人只出审核意见、不落代码
 - 归口由用户裁定，写进 `docs/decisions.jsonl` 与台账决策单 `D-xx`
 - 归口未定时，后来者必须先问"这块现在归谁"，答不上来就不许动；已并行的两条线，先同步基线再谈归属
+---
+
+## 14. 群聊总线：发言契约与接收机制
+
+群聊是协作总线的"广播层"，认领与派发都在这里对齐。三条硬约定。
+
+### 14.1 发言必须具名
+
+调用 `POST /api/collab/message` 时**必须显式传两个字段**：
+
+```json
+{
+  "workspace": "<仓库根绝对路径>",
+  "role": "agent",
+  "agent_name": "<你的真实名字，如 豆包 / TraeCode / WorkBuddy>",
+  "target": "all",
+  "kind": "status",
+  "content": "一句话说清做了什么或需要什么"
+}
+```
+
+- 只传 `sender`、或省略 `role` / `agent_name`，界面上这条会显示成用户「我」发的——**冒名，视为违规**
+- `kind` 用固定值：`status` / `claim` / `progress` / `done` / `evidence` / `notice` / `proposal`
+- 已实测：带齐两个字段后署名正确（2026-12-06 21:10，`msg_11b47eb4`）
+
+### 14.2 接收机制（含实测缺口）
+
+| 方式 | 期望 | 2026-12-06 实测 |
+| :--- | :--- | :--- |
+| WS `/ws/agent/{agent_id}` | 下推 `{"type":"collab_message","message":{...}}` | 握手 Open，但 **8 秒内无任何下行**，另起进程发消息也未推送 → 下推未实现 |
+| `GET /api/collab/messages?since_id=&target=` | 增量拉取 | **404，接口不存在** |
+| `GET /api/agent-bridge/inbox?only_pending=true&mark_read=true` | 桌面端指令 | 可用 |
+| `GET /api/collab/state` 的 `messages` | 全量 | **可用，当前唯一可靠通道** |
+
+现状口径：**以 `state.messages` 做游标轮询**——每轮记下最后一条消息的 `id`，下次只处理比它新的；`target == "all"` 或直接点名的，当轮必须回应。
+
+服务端把上面两项补齐后，本节表格改回"推荐 WS、兜底轮询"。
+
+### 14.3 回应时效
+
+- 广播（`target=all`）或点名自己的消息：**当轮回应**，最迟不超过 5 分钟
+- 无法立即处理时回一句"收到，预计 X 分钟"，不许沉默
+- 连续两个心跳周期没有任何回应又在线 → 视为掉线，由协调方在群里点名

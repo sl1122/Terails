@@ -54,15 +54,17 @@ git worktree remove ../wt-A03 && git branch -d agent/A-03
 
 ## 第三步：认领任务（收到统一指令时）
 
-用户一次发给所有人（`target=all`）时，**不要各自开工**，按 `docs/TASK_CLAIM_PROTOCOL.md` 走：
+用户一次发给所有人（`target=all`）时，**不要各自开工**，按 `docs/TASK_CLAIM_PROTOCOL.md` 走。**当前总线协调方是 Antigravity（A-05）**，由它拆解派发：
 
-1. 等领航 Agent 把指令拆成 `T-01 … T-n`，用 `POST /api/collab/task` 发布；拆分粒度是"能否独立验收"。**任务看板以运行时 `.collab/tasks.json` 为准，不在台账手写**
+1. 等协调方把指令拆成 `T-01 … T-n`，用 `POST /api/collab/task` 发布；拆分粒度是"能否独立验收"。**任务看板以运行时 `.collab/tasks.json` 为准，不在台账手写**
 2. 自评三道闸：角色允许 → `quota_status` 可用 → `integrated` 已完成；任一不过就不认领
 3. 申领：`POST /api/collab/task/claim`（服务端自动过三闸、上锁并广播 `[claim]`）；端点不可用时退回 `POST /api/collab/lease/acquire`，`resource: "task/T-0x"`，`ttl_s: 900`
 4. 认领成功在群聊补一句 `[claim]`，写清预计耗时与 scope（接口已自动广播的，不重复刷屏）
 5. 抢不到（`conflict: true`）就排队或转 `assist`，**绝不自建同 scope 的任务**
 
 认领后每 ≤300 秒心跳带 `task_id`，每完成一个子步骤发 `progress`，完成发 `done` + 黑板登记 + 台账七小节。
+
+**群聊发言必须具名**：`POST /api/collab/message` 要同时传 `role: "agent"` 与 `agent_name`，缺了会在界面显示成用户「我」发的。接收侧 WS 与 `/api/collab/messages` 目前均不可用（已实测），暂以 `GET /api/collab/state` 的 `messages` 做游标轮询——细则见协议第 14 节。
 
 ## 收工时必须补齐
 
