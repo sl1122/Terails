@@ -1109,8 +1109,29 @@ function collabRunningTaskOf(agent) {
   );
 }
 
-/** 该 Agent 生效的写意图（方案 A：由 running 任务派生；老数据回落到遗留租约）。 */
-function collabWriteIntentOf(agent) {
+/**
+ * 成员正在执行的任务清单（可能在办多张卡）。
+ * 首选服务端聚合的 `active_tasks`（T-01 契约），旧构建没有该字段时回落到按
+ * tasks 反查，避免前端在混版本部署下直接空掉。
+ */
+function collabActiveTasksOf(agent) {
+  if (!agent) return [];
+  const direct = Array.isArray(agent.active_tasks) ? agent.active_tasks : [];
+  const list = direct
+    .filter((t) => t && (t.task_id || t.goal))
+    .map((t) => ({
+      task_id: String(t.task_id || ""),
+      goal: String(t.goal || ""),
+      scope: Array.isArray(t.scope) ? t.scope : [],
+    }));
+  if (list.length) return list;
+  const legacy = collabRunningTaskOf(agent);
+  return legacy
+    ? [{ task_id: String(legacy.task_id || ""), goal: String(legacy.goal || ""), scope: legacy.scope || [] }]
+    : [];
+}
+
+/** 该 Agent 生效的写意图（方案 A：由 running 任务派生；老数据回落到遗留租约）。 */function collabWriteIntentOf(agent) {
   const keys = new Set([agent.agent_id, agent.name].filter(Boolean).map(String));
   const intent = (state.collab?.write_intents || []).find(
     (it) => keys.has(String(it.owner || "")) || keys.has(String(it.owner_id || ""))
@@ -1235,22 +1256,48 @@ function renderCollabPane() {
           .map((a) => {
             const cls = collabPresenceClass(a);
             const roleKey = collabRoleKey(a.role);
-            const running = collabRunningTaskOf(a);
+            const activeTasks = collabActiveTasksOf(a);
             const sub = [a.role || "执行 Agent"];
             if (a.task) sub.push(a.task);
             if (a.presence === "offline" && a.offline_reason) sub.push(a.offline_reason);
             else if (a.presence !== "online" && a.seconds_since_seen != null) sub.push(collabAgoText(a.seconds_since_seen));
             const name = a.name || a.agent_id || "Agent";
+            const aid = a.agent_id || "";
+            const shown = activeTasks.slice(0, 3);
+            const badges = shown
+              .map(
+                (t) =>
+                  `<span class="member-task mono" title="${escapeHtml(t.goal || t.task_id)}">${escapeHtml(t.task_id || "T-?")}</span>`
+              )
+              .join("");
+            const more =
+              activeTasks.length > shown.length
+                ? `<span class="member-task is-more" title="${escapeHtml(
+                    activeTasks.map((t) => `${t.task_id} ${t.goal}`).join(" / ")
+                  )}">+${activeTasks.length - shown.length}</span>`
+                : "";
+            /* 任务简述：一眼看清这人在干什么，比只看任务号有用；超长由 CSS 截断 */
+            const brief = activeTasks.length
+              ? `<div class="member-task-brief" title="${escapeHtml(
+                  activeTasks.map((t) => `${t.task_id} ${t.goal}`).join(" / ")
+                )}">${escapeHtml(activeTasks[0].goal || "在办中")}</div>`
+              : "";
             return `<div class="collab-row member-card role-${roleKey} is-${cls}">
         <span class="member-avatar" title="${escapeHtml(a.role || "执行 Agent")}">${escapeHtml(name.slice(0, 1))}</span>
         <div class="collab-row-main">
           <div class="collab-row-title">
             <span class="member-name">${escapeHtml(name)}</span>
-            ${running ? `<span class="member-task mono">${escapeHtml(running.task_id || "")}</span>` : ""}
+            ${badges}${more}
           </div>
+          ${brief}
           <div class="collab-row-sub" title="${escapeHtml(collabPresenceTitle(a))}">${escapeHtml(sub.join(" · "))}</div>
         </div>
-        <span class="collab-status ${cls}">${escapeHtml(collabPresenceText(a))}</span>
+        <div class="member-side">
+          <span class="collab-status ${cls}">${escapeHtml(collabPresenceText(a))}</span>
+          <button class="member-wake act-wake-agent" type="button" data-agent-id="${escapeHtml(aid)}" data-agent-name="${escapeHtml(
+            name
+          )}" data-task-id="${escapeHtml(activeTasks[0]?.task_id || "")}" title="三级唤醒：WS 下推 → webhook → 收件箱兜底">⚡ 唤醒</button>
+        </div>
       </div>`;
           })
           .join("")
@@ -1533,6 +1580,8 @@ function setCollabDrawer(open) {
   if (open) {
     renderCollabPane();
     renderCollabTasks();
+    /* 打开时强制拉一次提案：抽屉关着的期间可能有新的 F-0x 进池 */
+    refreshCollabFindings({ force: true });
   }
 }
 
@@ -1562,6 +1611,8 @@ async function refreshCollabState(opts = {}) {
     renderCollabDecisions();
     updateCollabSummary();
     renderAgentStatusBar(Boolean(opts.force));
+    /* 提案不在 /api/collab/state 快照里，得单独拉；只在抽屉打开时请求，避免空转 */
+    if (!$("collabDrawer")?.hidden) refreshCollabFindings();
   } catch (_) {}
 }
 
@@ -1683,6 +1734,201 @@ async function createCollabTask() {
     await refreshCollabState();
   } catch (err) {
     setStatus(`发布任务失败: ${err.message}`);
+  }
+}
+
+/* ===== T-02：一键唤醒与待调度提案 =====
+   唤醒是三级链路（WS 下推 → wake_url webhook → 收件箱/群聊兜底）。前两级都没成时，
+   前端不能只报"失败"——把服务端生成的 wake_prompt 复制到剪贴板，用户粘到对应
+   Agent 会话里就能把人叫醒，这是第三条腿在人手上的落点。 */
+
+function collabWorkspaceQuery() {
+  const ws = state.workspace?.root || "";
+  return ws ? `?workspace=${encodeURIComponent(ws)}` : "";
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (_) {
+    /* 非安全上下文（http 非 localhost）会拒绝，落到下面的兜底 */
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.top = "-1000px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch (_) {
+    return false;
+  }
+}
+
+/* 唤醒口令浮层：剪贴板在无头/未聚焦窗口会被拒，光靠 setStatus 说"口令见接口返回"
+   等于让用户去翻 devtools，所以留一个可选中、可一键复制的面板兜底。 */
+function showCollabToast(text, seconds = 20) {
+  const box = $("collabToast");
+  const body = $("collabToastBody");
+  if (!box || !body) return;
+  body.textContent = text;
+  box.hidden = false;
+  $("collabDrawer")?.classList.add("has-toast");
+  /* 口令长度不定，浮层高度也不定：量一次实际高度再给列表留白，
+     否则写死的 padding 要么盖住提案、要么留一大块空 */
+  requestAnimationFrame(() => {
+    const h = box.offsetHeight + 18;
+    if (h > 0) $("collabDrawer")?.style.setProperty("--toast-h", `${h}px`);
+  });
+  clearTimeout(showCollabToast._timer);
+  if (seconds > 0) showCollabToast._timer = setTimeout(() => { box.hidden = true; $("collabDrawer")?.classList.remove("has-toast"); }, seconds * 1000);
+}
+
+function hideCollabToast() {
+  const box = $("collabToast");
+  if (box) box.hidden = true;
+  $("collabDrawer")?.classList.remove("has-toast");
+  clearTimeout(showCollabToast._timer);
+}
+
+async function wakeCollabAgent(btn) {
+  const id = btn?.dataset.agentId || "";
+  const name = btn?.dataset.agentName || id;
+  const taskId = btn?.dataset.taskId || "";
+  if (!id) return;
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "唤醒中…";
+  try {
+    const res = await api("/api/collab/wake", {
+      method: "POST",
+      body: JSON.stringify({
+        workspace: state.workspace?.root || "",
+        target_agent_id: id,
+        reason: taskId ? `请接手 ${taskId}` : "请回到协作总线查看最新派单",
+        task_id: taskId,
+      }),
+    });
+    const wsN = Number(res?.ws_delivered || 0);
+    const hookOk = Boolean(res?.webhook_ok);
+    if (wsN > 0) {
+      setStatus(`✓ 已唤醒 ${name}：WS 实时推送到 ${wsN} 个长连接`);
+    } else if (hookOk) {
+      setStatus(`✓ 已唤醒 ${name}：webhook 已投递`);
+    } else if (res?.wake_prompt) {
+      const copied = await copyTextToClipboard(res.wake_prompt);
+      /* 复制不成也要让口令可见：口令就是第三条腿，藏起来等于没唤醒 */
+      if (!copied) showCollabToast(res.wake_prompt);
+      setStatus(
+        copied
+          ? `⚠ ${name} 无长连接、未配 webhook；唤醒口令已复制到剪贴板，粘贴到其会话即可`
+          : `⚠ ${name} 未实时送达：唤醒口令已弹出，可一键复制后粘到其会话`
+      );
+    } else {
+      setStatus(`⚠ ${name} 未确认送达（已入收件箱兜底）`);
+    }
+    await refreshCollabState();
+  } catch (err) {
+    setStatus(`唤醒 ${name} 失败：${err.message}`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label || "⚡ 唤醒";
+  }
+}
+
+async function refreshCollabFindings(opts = {}) {
+  const box = $("collabFindingList");
+  if (!box) return;
+  /* 快照里没有 findings（T-01 只做了独立读接口），所以单独拉一次；
+     无变更时由本函数缓存，force 才重新请求。 */
+  if (state.collabFindings && !opts.force) return;
+  try {
+    const res = await api(`/api/collab/findings${collabWorkspaceQuery()}`, { cache: "no-store" });
+    state.collabFindings = Array.isArray(res?.findings) ? res.findings : [];
+  } catch (_) {
+    return;
+  }
+  renderCollabFindings();
+}
+
+function renderCollabFindings() {
+  const box = $("collabFindingList");
+  if (!box) return;
+  const all = Array.isArray(state.collabFindings) ? state.collabFindings : [];
+  const open = all.filter((f) => String(f.status || "") === "open");
+  const dispatched = all.filter((f) => String(f.status || "") === "dispatched");
+  const btn = $("btnDispatchFindings");
+  if (btn) {
+    btn.disabled = open.length === 0;
+    btn.textContent = open.length ? `总线无冲突派单（${open.length}）` : "总线无冲突派单";
+  }
+  if (!all.length) {
+    box.innerHTML = `<div class="empty-tip">暂无待调度提案</div>`;
+    return;
+  }
+  if (!open.length) {
+    const done = all.filter((f) => String(f.status || "") === "resolved").length;
+    const bits = [];
+    if (dispatched.length) bits.push(`已派单 ${dispatched.length}`);
+    if (done) bits.push(`已复核 ${done}`);
+    box.innerHTML = `<div class="empty-tip">没有 open 提案${bits.length ? `（${bits.join(" · ")}）` : ""}</div>`;
+    return;
+  }
+  const statusText = { open: "待调度", dispatched: "已派单", resolved: "已复核" };
+  box.innerHTML = open
+    .map((f) => {
+      const fid = String(f.finding_id || "");
+      const st = String(f.status || "open");
+      const file = String(f.file || "未指定文件");
+      const rid = String(f.task_id || "");
+      const sev = String(f.severity || "info");
+      return `<div class="collab-row finding-card is-${st} sev-${escapeHtml(sev)}">
+        <div class="collab-row-main">
+          <div class="collab-row-title">
+            <span class="finding-id mono">${escapeHtml(fid)}</span>
+            <span class="finding-title" title="${escapeHtml(f.title || "")}">${escapeHtml(f.title || "(无标题)")}</span>
+          </div>
+          <div class="collab-row-sub mono" title="${escapeHtml(file)}">${escapeHtml(file)}${rid ? ` · → ${escapeHtml(rid)}` : ""}</div>
+        </div>
+        <div class="finding-side">
+          <span class="finding-by" title="提议者">${escapeHtml(f.raised_by || "未知")}</span>
+          <span class="finding-status">${statusText[st] || escapeHtml(st)}</span>
+        </div>
+      </div>`;
+    })
+    .join("");
+}
+
+async function dispatchCollabFindings() {
+  const btn = $("btnDispatchFindings");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api("/api/collab/findings/dispatch", {
+      method: "POST",
+      body: JSON.stringify({ workspace: state.workspace?.root || "", created_by: "协调总线" }),
+    });
+    const n = (res?.dispatched || []).length;
+    const skipped = res?.skipped || [];
+    if (n) {
+      setStatus(`✓ 无冲突派单 ${n} 组${skipped.length ? `，跳过 ${skipped.length} 条` : ""}`);
+    } else {
+      const why = skipped[0]?.reason ? `：${skipped[0].reason}` : "（无 open 提案）";
+      setStatus(`未派单${why}`);
+    }
+    state.collabFindings = null;
+    await refreshCollabFindings({ force: true });
+    await refreshCollabState();
+  } catch (err) {
+    setStatus(`派单失败：${err.message}`);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -4209,6 +4455,31 @@ document.addEventListener("DOMContentLoaded", () => {
     renderAgentStatusBar();
   });
   $("btnCloseCollabDrawer")?.addEventListener("click", () => setCollabDrawer(false));
+  /* 成员卡的 ⚡ 唤醒用事件委托：卡片每 6 秒整体重绘，逐张绑定会不断堆积监听器 */
+  $("collabAgentList")?.addEventListener("click", (ev) => {
+    const btn = ev.target.closest(".act-wake-agent");
+    if (btn) wakeCollabAgent(btn);
+  });
+  $("btnDispatchFindings")?.addEventListener("click", dispatchCollabFindings);
+  $("btnCloseCollabToast")?.addEventListener("click", hideCollabToast);
+  $("btnCopyCollabToast")?.addEventListener("click", async () => {
+    const text = $("collabToastBody")?.textContent || "";
+    if (!text) return;
+    const ok = await copyTextToClipboard(text);
+    setStatus(ok ? "唤醒口令已复制到剪贴板" : "复制失败，请手动选中文本复制");
+  });
+  $("btnToggleFindings")?.addEventListener("click", () => {
+    const box = $("collabFindingList");
+    const section = $("drawerFindingsSection");
+    if (!box || !section) return;
+    const folded = section.classList.toggle("is-folded");
+    box.hidden = folded;
+    const btn = $("btnToggleFindings");
+    if (btn) {
+      btn.textContent = folded ? "展开" : "收起";
+      btn.setAttribute("aria-expanded", String(!folded));
+    }
+  });
   $("btnShowOffline")?.addEventListener("click", () => {
     state.collabShowOffline = !state.collabShowOffline;
     renderCollabPane();

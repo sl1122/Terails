@@ -581,6 +581,19 @@
               </div>
             </section>
 
+            <section class="drawer-section" id="drawerFindingsSection">
+              <div class="drawer-section-head">
+                <span>待调度提案</span>
+                <div class="drawer-section-actions">
+                  <button id="btnToggleFindings" class="btn-text" type="button" aria-expanded="true">收起</button>
+                  <button id="btnDispatchFindings" class="btn-text" type="button" title="按文件把 open 提案聚成任务；与在途 scope 重叠时自动挂 depends_on">总线无冲突派单</button>
+                </div>
+              </div>
+              <div id="collabFindingList" class="collab-list finding-list">
+                <div class="empty-tip">暂无待调度提案</div>
+              </div>
+            </section>
+
             <section class="drawer-section">
               <div class="drawer-section-head"><span>黑板产物</span></div>
               <div id="collabArtifactList" class="collab-list">
@@ -596,6 +609,17 @@
           <div class="collab-drawer-foot">
             <span>每 6 秒自动刷新 · 数据来自工作区 .collab/</span>
             <kbd class="foot-key">Esc</kbd>
+          </div>
+        </div>
+        <div id="collabToast" class="collab-toast" hidden role="status" aria-live="polite">
+          <div class="collab-toast-head">
+            <span>唤醒口令</span>
+            <button id="btnCloseCollabToast" class="collab-toast-close" type="button" aria-label="关闭">×</button>
+          </div>
+          <pre id="collabToastBody" class="collab-toast-body"></pre>
+          <div class="collab-toast-foot">
+            <span class="collab-toast-hint">目标无长连接、未配 webhook：把口令粘到它的会话里即可叫醒</span>
+            <button id="btnCopyCollabToast" class="btn-text" type="button">复制</button>
           </div>
         </div>
       </aside>

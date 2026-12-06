@@ -3805,3 +3805,202 @@ table.attr-table th {
 .collab-task-form .btn-primary-xs {
   font-size: 12px;
 }
+
+/* ===== T-02：成员卡任务徽标 / ⚡ 唤醒 / 待调度提案 ===== */
+
+/* 长任务名不能把卡片撑宽：主列允许收缩，徽标与简述各自截断 */
+.member-card .collab-row-main { min-width: 0; }
+.member-card .collab-row-title {
+  flex-wrap: wrap;
+  gap: 4px;
+  row-gap: 2px;
+}
+
+.member-task {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 超过三张卡时用虚线徽标汇报剩余数量，不堆一排编号把行挤爆 */
+.member-task.is-more {
+  border-style: dashed;
+  background: transparent;
+  color: var(--fg-2);
+}
+
+/* 任务简述：单行截断，全量清单在 title 里 */
+.member-task-brief {
+  margin-top: 2px;
+  color: var(--fg-1);
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 右侧状态与唤醒按钮上下排：按钮比状态字宽，并排会把状态挤成两行 */
+.member-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+
+.member-wake {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-2);
+  color: var(--fg-1);
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+.member-wake:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--role, var(--ok)) 45%, var(--border));
+  background: color-mix(in srgb, var(--role, var(--ok)) 12%, var(--bg-2));
+  color: var(--fg-0);
+}
+
+.member-wake:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 区块头右侧的操作组（收起 / 派单） */
+.drawer-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 折叠后只留表头：用容器类控制，避免内联样式和重绘打架 */
+.drawer-section.is-folded .finding-list { display: none; }
+
+/* 提案卡：左侧 2px 状态条，复用产物卡的语言 */
+.finding-card {
+  position: relative;
+  padding: 6px 9px 6px 10px;
+  border: 0;
+  border-left: 2px solid var(--border-strong);
+  border-radius: 0 6px 6px 0;
+}
+
+.finding-card.is-open { border-left-color: var(--warn); }
+.finding-card.is-dispatched { border-left-color: var(--ok); }
+.finding-card .collab-row-main { min-width: 0; }
+
+.finding-id {
+  color: var(--fg-2);
+  font-size: 11px;
+}
+
+.finding-title {
+  margin-left: 6px;
+  color: var(--fg-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.finding-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.finding-by {
+  color: var(--fg-2);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.finding-status {
+  color: var(--fg-1);
+  font-size: 10.5px;
+}
+
+/* 唤醒口令浮层：抽屉 z-index 是 14，它要浮在上面（20）；贴底部不挡列表首屏 */
+.collab-toast {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--warn) 7%, var(--bg-1));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3);
+}
+
+.collab-toast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: color-mix(in srgb, var(--warn) 82%, var(--fg-0));
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.collab-toast-close {
+  border: 0;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+
+.collab-toast-body {
+  max-height: 132px;
+  margin: 0;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-0);
+  color: var(--fg-0);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.collab-toast-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.collab-toast-hint {
+  color: var(--fg-2);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+/* 右侧复制按钮不许被挤成两行字 */
+.collab-toast-foot .btn-text {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* 浮层出现时给列表留出底部空间，别把「待调度提案」压住——它才是常驻内容。
+   高度由 JS 量出的 --toast-h 决定，兜底 176px 只防首次渲染闪一下。 */
+.collab-drawer.has-toast .collab-drawer-scroll {
+  padding-bottom: var(--toast-h, 176px);
+}
