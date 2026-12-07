@@ -683,14 +683,20 @@ async function handleUiAction(action, payload = {}) {
       await syncMapLayers();
     }
     showLiveBanner(`+ 新增图层：${p.label || p.path.split(/[\\/]/).pop()}`);
-  } else if (action === "show_publication" && p.preview_url) {
+  } else if (action === "show_publication" && (p.preview_url || p.png_path || p.preview_png || p.png)) {
     if (p.title) $("mapTitle").value = p.title;
     switchTopTab("publication");
+    const pngPath = p.png_path || p.preview_png || p.png || "";
+    let rawUrl = String(p.preview_url || "").trim();
+    if ((!rawUrl || rawUrl.startsWith("/api/files/raw")) && pngPath) {
+      rawUrl = `/api/map/preview-file?path=${encodeURIComponent(pngPath)}`;
+    }
+    const sep = rawUrl.includes("?") ? "&" : "?";
     pushPubGalleryItem({
       title: p.title || $("mapTitle").value || "科研专题图",
       layoutMode: p.layout_mode || "1x1",
-      previewUrl: `${p.preview_url}?t=${Date.now()}`,
-      pngPath: p.png_path || p.preview_png || p.png || "",
+      previewUrl: `${rawUrl}${sep}t=${Date.now()}`,
+      pngPath,
       pdf: p.pdf || "",
     });
     showLiveBanner("✓ 600 DPI 科研成图已加入图幅队列");
@@ -3127,7 +3133,13 @@ async function loadWorkspace(folder) {
           restored = true;
         }
         if (Array.isArray(ss.pub_gallery) && ss.pub_gallery.length) {
-          state.pubGallery = ss.pub_gallery;
+          const seenTitles = new Map();
+          ss.pub_gallery.forEach((rawItem) => {
+            const fixed = healPubGalleryItem(rawItem);
+            const k = String(fixed.title || "").trim() || `__idx_${seenTitles.size}`;
+            seenTitles.set(k, fixed);
+          });
+          state.pubGallery = Array.from(seenTitles.values());
           showPubGalleryAt(state.pubGallery.length - 1);
         }
       }
@@ -3823,11 +3835,30 @@ async function runAutoLayoutAnalysis() {
   }
 }
 
+function healPubGalleryItem(item) {
+  const next = { ...(item || {}) };
+  const pngPath = String(next.pngPath || next.png_path || next.preview_png || "").trim();
+  let url = String(next.previewUrl || next.preview_url || "").trim();
+  if (pngPath && (!url || url.startsWith("/api/files/raw") || /\?t=/.test(url.split("?")[1] || ""))) {
+    url = `/api/map/preview-file?path=${encodeURIComponent(pngPath)}&t=${Date.now()}`;
+  }
+  next.pngPath = pngPath;
+  next.previewUrl = url;
+  return next;
+}
+
 function showPubGalleryAt(idx) {
   const item = state.pubGallery[idx];
   if (!item) return;
   state.activePubIdx = idx;
   const img = $("pubMapImg");
+  img.onerror = () => {
+    if (img.dataset.fallbackTried === "1" || !item.pngPath) return;
+    img.dataset.fallbackTried = "1";
+    item.previewUrl = `/api/map/preview-file?path=${encodeURIComponent(item.pngPath)}&t=${Date.now()}`;
+    img.src = item.previewUrl;
+  };
+  img.dataset.fallbackTried = "0";
   img.src = item.previewUrl;
   img.hidden = false;
   $("pubEmpty").hidden = true;
@@ -3861,18 +3892,16 @@ function resetPubStageEmpty() {
 }
 
 function pushPubGalleryItem(item) {
-  const keyTitle = String(item?.title || "").trim();
-  const keyMode = String(item?.layoutMode || "1x1").trim();
+  const healed = healPubGalleryItem(item);
+  const keyTitle = String(healed?.title || "").trim();
   const existIdx = keyTitle
-    ? state.pubGallery.findIndex(
-        (x) => String(x?.title || "").trim() === keyTitle && String(x?.layoutMode || "1x1").trim() === keyMode
-      )
+    ? state.pubGallery.findIndex((x) => String(x?.title || "").trim() === keyTitle)
     : -1;
   if (existIdx >= 0) {
-    state.pubGallery[existIdx] = { ...state.pubGallery[existIdx], ...item };
+    state.pubGallery[existIdx] = { ...state.pubGallery[existIdx], ...healed };
     showPubGalleryAt(existIdx);
   } else {
-    state.pubGallery.push(item);
+    state.pubGallery.push(healed);
     if (state.pubGallery.length > 12) state.pubGallery.shift();
     showPubGalleryAt(state.pubGallery.length - 1);
   }

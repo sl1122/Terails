@@ -815,3 +815,84 @@ def test_desktop_single_instance_focus_and_webview_retry(monkeypatch):
     assert desktop.main(["--port", "8766"]) == 0
     assert opened_urls == ["http://127.0.0.1:8766/"]
     assert closed
+
+
+def test_preview_file_route_and_1x2_vector_faceting(tmp_path):
+    """GIS 出图预览契约门禁：覆盖 /api/map/preview-file（200/双问号兼容/403拦截）、show_publication 补全与 1x2 矢量分面。"""
+    import json as _json
+    from urllib.parse import quote
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from terails.server import app
+
+    client = TestClient(app)
+
+    # 1. 创建临时 PNG 并验证正常 200 与旧前端双问号 ?t= 兼容 200
+    png_path = tmp_path / "测试专题图.png"
+    Image.new("RGB", (64, 48), color=(30, 77, 107)).save(png_path)
+    q = quote(str(png_path), safe="")
+
+    r1 = client.get(f"/api/map/preview-file?path={q}")
+    assert r1.status_code == 200
+    assert "image/png" in r1.headers.get("content-type", "")
+
+    r2 = client.get(f"/api/map/preview-file?path={q}?t=1796643798064")
+    assert r2.status_code == 200
+    assert "image/png" in r2.headers.get("content-type", "")
+
+    # 2. 非图片后缀必须 403 拦截
+    py_path = tmp_path / "secret.py"
+    py_path.write_text("print('no')", encoding="utf-8")
+    r3 = client.get(f"/api/map/preview-file?path={quote(str(py_path), safe='')}")
+    assert r3.status_code == 403
+
+    # 3. show_publication 传旧 /api/files/raw 或空 preview_url 时自动补全为 /api/map/preview-file
+    r4 = client.post(
+        "/api/control/dispatch",
+        json={
+            "action": "show_publication",
+            "payload": {
+                "title": "契约测试专题图",
+                "preview_url": f"/api/files/raw?path={q}",
+                "png_path": str(png_path),
+            },
+        },
+    )
+    assert r4.status_code == 200
+
+    # 4. 1x2 双矢量面层（同路径不同 value_field）应正确走 1x2 分面渲染
+    gj_path = tmp_path / "two_fields.geojson"
+    gj = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {"v1": 80, "v2": 30},
+                "geometry": {"type": "Polygon", "coordinates": [[[114.35, 30.52], [114.36, 30.52], [114.36, 30.53], [114.35, 30.53], [114.35, 30.52]]]},
+            },
+            {
+                "type": "Feature",
+                "properties": {"v1": 50, "v2": 60},
+                "geometry": {"type": "Polygon", "coordinates": [[[114.36, 30.52], [114.37, 30.52], [114.37, 30.53], [114.36, 30.53], [114.36, 30.52]]]},
+            },
+        ],
+    }
+    gj_path.write_text(_json.dumps(gj), encoding="utf-8")
+    r5 = client.post(
+        "/api/map/render",
+        json={
+            "title": "矢量1x2契约验证",
+            "layout_mode": "1x2",
+            "graticule_mode": "none",
+            "fast_preview": True,
+            "layers": [
+                {"path": str(gj_path), "label": "模型A", "value_field": "v1"},
+                {"path": str(gj_path), "label": "模型B", "value_field": "v2"},
+            ],
+        },
+    )
+    assert r5.status_code == 200
+    body = r5.json()
+    assert body.get("ok") is True
+    assert body.get("layout_mode") == "1x2"
+

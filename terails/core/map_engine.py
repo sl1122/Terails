@@ -928,10 +928,17 @@ def render_real_map(spec: MapRenderSpec, output_dir: Path | None = None) -> dict
         elif len(rasters) >= 2:
             panel_items = [(r, overlays) for r in rasters[:max_panels]]
         else:
-            base_bounds = [it for it in parsed_layers if it[2] == "Polygon" and it[0] == 0]
+            # 含显式分级字段或离散语义标签的矢量面属于专题层，不能误归为共用底图边界
+            base_bounds = [
+                it for it in parsed_layers
+                if it[2] == "Polygon" and it[0] == 0
+                and not (getattr(it[1], "value_field", "") or getattr(it[1], "discrete_labels", None))
+            ]
             thematic = [it for it in parsed_layers if it not in base_bounds]
             if len(thematic) >= 2:
                 panel_items = [(t, base_bounds) for t in thematic[:max_panels]]
+            elif len(parsed_layers) >= 2:
+                panel_items = [(lyr_item, []) for lyr_item in parsed_layers[:max_panels]]
             else:
                 panel_items = []
 

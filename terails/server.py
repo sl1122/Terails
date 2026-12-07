@@ -648,6 +648,31 @@ async def api_map_preview(filename: str) -> FileResponse:
     return FileResponse(target, media_type="image/png")
 
 
+_PREVIEW_IMAGE_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".svg": "image/svg+xml",
+}
+
+
+@app.get("/api/map/preview-file")
+async def api_map_preview_file(path: str = Query(..., description="本地只读图片绝对路径")) -> FileResponse:
+    """安全只读预览任意工作区下的科研专题图图片文件（仅白名单图片格式，兼容旧前端 ?t= 拼接）。"""
+    raw_path = str(path or "").split("?", 1)[0].strip()
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="缺少图片路径参数")
+    target = Path(raw_path).expanduser()
+    suffix = target.suffix.lower()
+    if suffix not in _PREVIEW_IMAGE_MIME:
+        raise HTTPException(status_code=403, detail=f"仅允许预览图片文件，拒绝后缀: {suffix or '无'}")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="指定预览图片不存在")
+    return FileResponse(target, media_type=_PREVIEW_IMAGE_MIME[suffix])
+
+
 @app.post("/api/toolbox/reproject")
 async def api_tool_reproject(req: ReprojectRequest) -> dict[str, Any]:
     try:
@@ -1168,7 +1193,15 @@ async def api_control_state() -> dict[str, Any]:
 
 @app.post("/api/control/dispatch")
 async def api_control_dispatch(req: ControlDispatchRequest) -> dict[str, Any]:
-    return await control_bus.dispatch(req.action, req.payload)
+    from urllib.parse import quote
+    payload = dict(req.payload or {})
+    if req.action == "show_publication":
+        png_path = str(payload.get("png_path") or payload.get("preview_png") or payload.get("png") or "").strip()
+        preview_url = str(payload.get("preview_url") or "").strip()
+        if png_path and Path(png_path).is_file():
+            if (not preview_url) or preview_url.startswith("/api/files/raw"):
+                payload["preview_url"] = f"/api/map/preview-file?path={quote(png_path, safe='')}"
+    return await control_bus.dispatch(req.action, payload)
 
 
 @app.post("/api/agent-bridge/send")
