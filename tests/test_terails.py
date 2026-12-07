@@ -806,6 +806,7 @@ def test_desktop_single_instance_focus_and_webview_retry(monkeypatch):
     import webbrowser
 
     monkeypatch.setattr(desktop, "_focus_existing_window", lambda title="Terails": False)
+    monkeypatch.setattr(desktop, "_ensure_wake_bridge_running", lambda port=8788: None)
     monkeypatch.setattr(desktop, "enable_windows_dpi_awareness", lambda: None)
     monkeypatch.setattr(desktop, "start_splash", lambda: FakeSplash())
     monkeypatch.setattr(desktop, "_import_webview_with_retry", lambda **k: FakeWebview())

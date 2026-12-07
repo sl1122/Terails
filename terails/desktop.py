@@ -227,13 +227,17 @@ def _wait_and_load_main(win, port: int, url: str, splash=None, reveal_cb=None) -
 
 
 def _focus_existing_window(window_title: str = "Terails") -> bool:
-    """单实例护栏：若桌面端主窗口已存在，则直接还原并置顶前置，避免重复拉起第二个 pythonnet/webview 窗口。"""
+    """单实例护栏：仅当桌面端主窗口确实可见或最小化存在时，才还原置顶并返回 True；
+    若后台只是无窗口/隐藏实例，必须返回 False 让新启动的桌面端正常拉起可见窗口。
+    """
     if platform.system() != "Windows":
         return False
     try:
         user32 = ctypes.windll.user32
         hwnd = user32.FindWindowW(None, window_title)
         if not hwnd:
+            return False
+        if not (user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd)):
             return False
         SW_RESTORE = 9
         user32.ShowWindow(hwnd, SW_RESTORE)
@@ -260,6 +264,29 @@ def _import_webview_with_retry(retries: int = 2, delay_s: float = 0.6):
     raise last_err
 
 
+def _ensure_wake_bridge_running(port: int = 8788) -> None:
+    """在真实交互桌面会话中自动伴随启动本地唤醒桥（tools/wake_bridge.py），
+    使点击「⚡ 唤醒」拉起的 GUI 程序继承用户前台桌面会话而真正弹出可见。
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        bridge = Path(__file__).resolve().parent.parent / "tools" / "wake_bridge.py"
+        if not bridge.exists():
+            return
+        import subprocess
+
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if platform.system() == "Windows" else 0
+        subprocess.Popen(
+            [sys.executable, str(bridge), "--port", str(port)],
+            cwd=str(bridge.parent.parent),
+            creationflags=flags,
+        )
+    except Exception:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     _ensure_std_streams()
     parser = argparse.ArgumentParser(prog="terails", description="Terails Desktop GIS Studio")
@@ -283,6 +310,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if reuse_existing and _focus_existing_window("Terails"):
         return 0
+
+    _ensure_wake_bridge_running()
 
     # 1. 主线程最优先开启 Per-Monitor DPI V2，再秒弹原生关键帧开屏动画
     enable_windows_dpi_awareness()
