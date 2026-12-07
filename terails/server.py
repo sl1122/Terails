@@ -1447,9 +1447,9 @@ async def _wake_agent(workspace: str, target: str, reason: str = "", task_id: st
 
     webhook_ok = False
     wake_url = str((agent or {}).get("wake_url") or "").strip()
-    if not ws_delivered and wake_url:
+    if wake_url:
         try:
-            async with httpx.AsyncClient(timeout=5.0) as http:
+            async with httpx.AsyncClient(timeout=5.0, trust_env=False) as http:
                 resp = await http.post(wake_url, json=payload)
                 webhook_ok = 200 <= resp.status_code < 400
         except Exception:

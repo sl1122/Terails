@@ -102,7 +102,7 @@ def _build_workbuddy_cmd(prompt: str, workspace: str) -> tuple[list[str], dict[s
     wb_ver = _find_latest_dir(Path("D:/workbuddy/versions"), "D:/workbuddy/versions/5.12.3")
     codebuddy_bin = os.environ.get(
         "TERAILS_CODEBUDDY_BIN",
-        str(wb_ver / "resources" / "app.asar.unpacked" / "cli" / "bin" / "codebuddy"),
+        str(wb_ver / "resources" / "app.asar.unpacked" / "cli" / "dist" / "codebuddy-lite-wb.mjs"),
     )
     cmd = [
         node_exe,
