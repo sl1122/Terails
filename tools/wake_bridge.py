@@ -34,7 +34,7 @@ STATE_DIR = Path.home() / ".terails"
 RUNTIME_FILE = STATE_DIR / "runtime.json"
 DEFAULT_BRIDGE_HOST = "127.0.0.1"
 DEFAULT_BRIDGE_PORT = 8788
-DEFAULT_TIMEOUT_S = 300
+DEFAULT_TIMEOUT_S = 900
 
 
 @dataclass
@@ -55,7 +55,7 @@ def _is_process_running(image_name: str) -> bool:
         return False
     try:
         res = subprocess.run(
-            ["tasklist", "/FI", f"IMAGENAME eq {image_name}", "/NH"],
+            ["tasklist", "/FI", f'IMAGENAME eq "{image_name}"', "/NH"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -68,48 +68,266 @@ def _is_process_running(image_name: str) -> bool:
         return False
 
 
-def _bring_window_front_by_keyword(keywords: tuple[str, ...]) -> bool:
-    if os.name != "nt" or not keywords:
+# ---- Win32 前台置顶 -------------------------------------------------------
+# 旧实现只按窗口标题关键词查找，且只调用一次 SetForegroundWindow：
+# 1) 标题关键词会误伤同名文档/浏览器标签，也会漏掉标题尚未加载或只留托盘图标的窗口；
+# 2) Windows Foreground Lock（前台锁）下，非前台进程调用 SetForegroundWindow 会被
+#    系统静默忽略（返回 FALSE），窗口最多被 SW_RESTORE 恢复但仍在其他窗口后面。
+# 新实现按目标进程镜像名精确定位主窗口 HWND，再用 AttachThreadInput +
+# BringWindowToTop + SetForegroundWindow + SetWindowPos TOPMOST/NOTOPMOST +
+# SwitchToThisWindow 的组合拳绕过前台锁，并轮询确认窗口真的到了最前面。
+
+_GWL_EXSTYLE = -20
+_WS_EX_TOOLWINDOW = 0x00000080
+_GW_OWNER = 4
+_SW_RESTORE = 9
+_SW_SHOW = 5
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_SHOWWINDOW = 0x0040
+_HWND_TOPMOST = -1
+_HWND_NOTOPMOST = -2
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
+def _process_image_name(pid: int) -> str:
+    """按 PID 取进程镜像文件名（如 Doubao.exe）；失败返回空串，绝不抛出。"""
+    if os.name != "nt" or not pid:
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(1024)
+            size = wintypes.DWORD(len(buf))
+            ok = kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size))
+            if ok:
+                return Path(buf.value).name
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return ""
+    return ""
+
+
+def _collect_window_candidates() -> list[dict[str, Any]]:
+    """枚举全部顶层窗口，带上 PID / 镜像名 / 标题 / 可见性 / 是否托盘隐藏。"""
+    if os.name != "nt":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        candidates: list[dict[str, Any]] = []
+        image_cache: dict[int, str] = {}
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _cb(hwnd: int, _lparam: int) -> bool:
+            try:
+                pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                pid_i = int(pid.value)
+                if pid_i not in image_cache:
+                    image_cache[pid_i] = _process_image_name(pid_i)
+                buf = ctypes.create_unicode_buffer(512)
+                user32.GetWindowTextW(hwnd, buf, 512)
+                ex_style = user32.GetWindowLongW(hwnd, _GWL_EXSTYLE)
+                candidates.append(
+                    {
+                        "hwnd": int(hwnd),
+                        "pid": pid_i,
+                        "image": image_cache[pid_i],
+                        "title": buf.value,
+                        "visible": bool(user32.IsWindowVisible(hwnd)),
+                        "iconic": bool(user32.IsIconic(hwnd)),
+                        "owned": bool(user32.GetWindow(hwnd, _GW_OWNER)),
+                        "tool_window": bool(ex_style & _WS_EX_TOOLWINDOW),
+                    }
+                )
+            except Exception:
+                pass
+            return True
+
+        user32.EnumWindows(_cb, 0)
+        return candidates
+    except Exception:
+        return []
+
+
+def _pick_main_window(
+    candidates: list[dict[str, Any]],
+    process_names: tuple[str, ...] = (),
+    keywords: tuple[str, ...] = (),
+) -> int:
+    """从候选窗口里挑主窗口 HWND（纯函数，便于单测）。
+
+    优先严格匹配进程镜像名；匹配不到进程名时（仅传关键词的兼容路径）才退回标题匹配。
+    评分偏好：有标题、可见、非工具窗口、非附属窗口、可在后台/最小化/托盘状态恢复。
+    """
+    procs = {str(p).strip().lower() for p in process_names if str(p or "").strip()}
+    kws = tuple(str(k).strip().lower() for k in keywords if str(k or "").strip())
+
+    def _score(c: dict[str, Any], title: str) -> int:
+        score = 0
+        if procs:
+            score += 40  # 已通过进程名硬过滤，命中即高优先
+        if kws and any(k in title.lower() for k in kws):
+            score += 15
+        if title:
+            score += 10
+        if c.get("visible"):
+            score += 6
+        if not c.get("tool_window"):
+            score += 4
+        if not c.get("owned"):
+            score += 3
+        if c.get("iconic"):
+            score += 1  # 最小化窗口也要能恢复
+        return score
+
+    best_hwnd = 0
+    best_score = -1
+    for c in candidates or []:
+        image = str(c.get("image") or "").strip().lower()
+        if procs and image not in procs:
+            continue
+        title = str(c.get("title") or "").strip()
+        if not procs and not (kws and title and any(k in title.lower() for k in kws)):
+            continue
+        score = _score(c, title)
+        hwnd = int(c.get("hwnd") or 0)
+        if hwnd and score > best_score:
+            best_hwnd, best_score = hwnd, score
+    return best_hwnd
+
+
+def _find_main_window_hwnd(
+    process_names: tuple[str, ...] = (),
+    keywords: tuple[str, ...] = (),
+) -> int:
+    if os.name != "nt" or (not process_names and not keywords):
+        return 0
+    return _pick_main_window(_collect_window_candidates(), process_names, keywords)
+
+
+def _force_foreground_window(hwnd: int) -> bool:
+    """把指定 HWND 真正顶到屏幕最前；返回前台是否已切到该窗口。"""
+    if os.name != "nt" or not hwnd:
         return False
     try:
         import ctypes
         from ctypes import wintypes
 
         user32 = ctypes.windll.user32
-        found: list[int] = []
+        kernel32 = ctypes.windll.kernel32
+        hwnd = int(hwnd)
 
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def _cb(hwnd: int, _lparam: int) -> bool:
-            if not user32.IsWindowVisible(hwnd):
-                return True
-            buf = ctypes.create_unicode_buffer(256)
-            user32.GetWindowTextW(hwnd, buf, 256)
-            title = buf.value.lower()
-            if title and any(k.lower() in title for k in keywords):
-                found.append(hwnd)
-                return False
-            return True
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
 
-        user32.EnumWindows(_cb, 0)
-        if found:
-            hwnd = found[0]
-            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        # 最小化 / 托盘隐藏的窗口先恢复显示，否则置顶无意义
+        if user32.IsIconic(hwnd) or not user32.IsWindowVisible(hwnd):
+            user32.ShowWindow(hwnd, _SW_RESTORE if user32.IsIconic(hwnd) else _SW_SHOW)
+
+        foreground = user32.GetForegroundWindow()
+        target_thread = int(user32.GetWindowThreadProcessId(hwnd, None) or 0)
+        current_thread = int(kernel32.GetCurrentThreadId() or 0)
+        foreground_thread = int(user32.GetWindowThreadProcessId(foreground, None) or 0) if foreground else 0
+
+        attached: list[int] = []
+        for tid in {foreground_thread, target_thread}:
+            if tid and tid != current_thread:
+                try:
+                    if user32.AttachThreadInput(current_thread, tid, True):
+                        attached.append(tid)
+                except Exception:
+                    pass
+        try:
+            user32.BringWindowToTop(hwnd)
             user32.SetForegroundWindow(hwnd)
-            return True
+            user32.SetFocus(hwnd)
+            user32.SetWindowPos(
+                hwnd, wintypes.HWND(_HWND_TOPMOST), 0, 0, 0, 0,
+                _SWP_NOMOVE | _SWP_NOSIZE | _SWP_SHOWWINDOW,
+            )
+            user32.SetWindowPos(
+                hwnd, wintypes.HWND(_HWND_NOTOPMOST), 0, 0, 0, 0,
+                _SWP_NOMOVE | _SWP_NOSIZE | _SWP_SHOWWINDOW,
+            )
+            try:
+                user32.SwitchToThisWindow(hwnd, True)
+            except Exception:
+                pass
+        finally:
+            for tid in attached:
+                try:
+                    user32.AttachThreadInput(current_thread, tid, False)
+                except Exception:
+                    pass
+        return int(user32.GetForegroundWindow() or 0) == hwnd
     except Exception:
         return False
-    return False
 
 
-def _launch_gui_foreground(exe: str, keywords: tuple[str, ...] = ()) -> None:
-    """用 Windows Shell 原生方式等价双击前台拉起 GUI 程序，并尝试置顶窗口。"""
+def _bring_window_front_by_process(
+    process_names: tuple[str, ...],
+    keywords: tuple[str, ...] = (),
+) -> bool:
+    hwnd = _find_main_window_hwnd(tuple(process_names or ()), tuple(keywords or ()))
+    return bool(hwnd) and _force_foreground_window(hwnd)
+
+
+def _bring_window_front_by_keyword(keywords: tuple[str, ...]) -> bool:
+    """兼容旧调用：仅按标题关键词找窗口并置顶。"""
+    return _bring_window_front_by_process((), tuple(keywords or ()))
+
+
+def _gui_process_names(spec: AgentSpec, exe: str) -> tuple[str, ...]:
+    configured = tuple(str(x) for x in (spec.meta.get("process_names") or ()))
+    if configured:
+        return configured
+    name = Path(exe).name if exe else ""
+    return (name,) if name else ()
+
+
+def _launch_gui_foreground(
+    exe: str,
+    keywords: tuple[str, ...] = (),
+    process_names: tuple[str, ...] = (),
+    foreground_timeout_s: float = 10.0,
+) -> bool:
+    """Shell 原生等价双击拉起 GUI，并轮询把目标进程主窗口顶到最前。
+
+    返回是否确认目标窗口已拿到前台；启动失败/超时返回 False（不抛出）。
+    """
     if os.name == "nt" and hasattr(os, "startfile"):
         os.startfile(exe)  # type: ignore[attr-defined]
     else:
         subprocess.Popen([exe])
-    if keywords:
-        time.sleep(0.8)
-        _bring_window_front_by_keyword(keywords)
+    if not keywords and not process_names:
+        return True
+    deadline = time.monotonic() + max(0.5, float(foreground_timeout_s))
+    while True:
+        hwnd = _find_main_window_hwnd(tuple(process_names or ()), tuple(keywords or ()))
+        if hwnd and _force_foreground_window(hwnd):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
 
 
 def _find_latest_dir(parent: Path, fallback: str) -> Path:
@@ -212,6 +430,7 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         fire_and_forget=False,
         prelaunch_exe=lambda: os.environ.get("TERAILS_CODEBUDDY_EXE", r"D:\workbuddy\CodeBuddy CN\CodeBuddy CN.exe"),
         prelaunch_wait_s=6.0,
+        meta={"window_keywords": ("codebuddy",), "process_names": ("CodeBuddy CN.exe",)},
     ),
     "traecode": AgentSpec(
         agent_id="traecode",
@@ -221,7 +440,7 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         fire_and_forget=True,
         prelaunch_exe=lambda: os.environ.get("TERAILS_TRAE_EXE", r"D:\进步\Trae CN\Trae CN.exe"),
         prelaunch_wait_s=2.0,
-        meta={"window_keywords": ("trae",)},
+        meta={"window_keywords": ("trae",), "process_names": ("Trae CN.exe", "Trae.exe")},
     ),
     "workbuddy": AgentSpec(
         agent_id="workbuddy",
@@ -230,7 +449,7 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         build_cmd=_build_workbuddy_app_cmd,
         fire_and_forget=True,
         launch_as_gui=True,
-        meta={"window_keywords": ("workbuddy",)},
+        meta={"window_keywords": ("workbuddy",), "process_names": ("WorkBuddy-app.exe",)},
     ),
     "doubao": AgentSpec(
         agent_id="doubao",
@@ -239,7 +458,7 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         build_cmd=_build_doubao_app_cmd,
         fire_and_forget=True,
         launch_as_gui=True,
-        meta={"window_keywords": ("豆包", "doubao")},
+        meta={"window_keywords": ("豆包", "doubao"), "process_names": ("Doubao.exe",)},
     ),
 }
 
@@ -433,27 +652,41 @@ class WakeBridge:
         if spec.fire_and_forget and self._runner is None:
             try:
                 keywords = tuple(spec.meta.get("window_keywords") or ())
+                proc_names = _gui_process_names(spec, cmd[0])
+                raised = False
                 if spec.launch_as_gui:
-                    _launch_gui_foreground(cmd[0], keywords)
+                    raised = _launch_gui_foreground(cmd[0], keywords, proc_names)
                 else:
                     if spec.prelaunch_exe is not None:
                         host_exe = spec.prelaunch_exe()
                         if host_exe and Path(host_exe).exists() and not _is_process_running(Path(host_exe).name):
-                            _launch_gui_foreground(host_exe, keywords)
+                            _launch_gui_foreground(
+                                host_exe, keywords, _gui_process_names(spec, host_exe)
+                            )
                             time.sleep(max(0.5, spec.prelaunch_wait_s))
                     subprocess.Popen(cmd, cwd=ws, env=env)
-                    if keywords:
-                        time.sleep(0.8)
-                        _bring_window_front_by_keyword(keywords)
+                    if keywords or proc_names:
+                        for _ in range(25):
+                            if _bring_window_front_by_process(proc_names, keywords):
+                                raised = True
+                                break
+                            time.sleep(0.2)
                 self._state[spec.agent_id].update(
-                    {"last_status": "launched", "last_summary": f"已前台打开 {spec.name} 客户端"}
+                    {
+                        "last_status": "launched",
+                        "last_summary": f"已前台打开 {spec.name} 客户端"
+                        + ("" if raised else "（窗口置顶未确认）"),
+                    }
                 )
                 self._report(
                     base,
                     ws,
                     spec,
                     user_summary=f"已为你打开 {spec.name} 桌面客户端窗口。",
-                    audit_evidence=f"mode=gui_foreground | cmd={cmd[0]}",
+                    audit_evidence=(
+                        f"mode=gui_foreground | cmd={cmd[0]} | "
+                        f"process={'/'.join(proc_names) or '-'} | foreground_confirmed={str(raised).lower()}"
+                    ),
                 )
             except Exception as exc:
                 self._state[spec.agent_id].update({"last_status": "error", "last_summary": str(exc)})
@@ -471,7 +704,11 @@ class WakeBridge:
             try:
                 host_exe = spec.prelaunch_exe()
                 if host_exe and Path(host_exe).exists() and not _is_process_running(Path(host_exe).name):
-                    _launch_gui_foreground(host_exe)
+                    _launch_gui_foreground(
+                        host_exe,
+                        tuple(spec.meta.get("window_keywords") or ()),
+                        _gui_process_names(spec, host_exe),
+                    )
                     time.sleep(max(1.0, spec.prelaunch_wait_s))
             except Exception:
                 pass

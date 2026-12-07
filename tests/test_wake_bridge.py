@@ -122,3 +122,153 @@ def test_wake_bridge_codebuddy_json_extract_and_app_launch_specs(tmp_path):
     wb_cmd, _ = bridge.specs["workbuddy"].build_cmd("hi", str(tmp_path))
     assert db_cmd[0].endswith("Doubao.exe")
     assert wb_cmd[0].endswith("WorkBuddy-app.exe")
+
+
+def test_pick_main_window_prefers_target_process_and_ignores_title_lookalikes():
+    candidates = [
+        {
+            "hwnd": 11,
+            "pid": 111,
+            "image": "chrome.exe",
+            "title": "WorkBuddy 使用文档",
+            "visible": True,
+            "iconic": False,
+            "owned": False,
+            "tool_window": False,
+        },
+        {
+            "hwnd": 22,
+            "pid": 222,
+            "image": "WorkBuddy-app.exe",
+            "title": "",
+            "visible": False,  # 收进托盘后不可见
+            "iconic": False,
+            "owned": False,
+            "tool_window": False,
+        },
+        {
+            "hwnd": 33,
+            "pid": 222,
+            "image": "WorkBuddy-app.exe",
+            "title": "WorkBuddy",
+            "visible": True,
+            "iconic": False,
+            "owned": False,
+            "tool_window": False,
+        },
+    ]
+    assert wb._pick_main_window(candidates, ("WorkBuddy-app.exe",), ("workbuddy",)) == 33
+    # 只剩托盘隐藏窗口（不可见、无标题）时也必须能选中并恢复
+    assert wb._pick_main_window([candidates[1]], ("WorkBuddy-app.exe",)) == 22
+    # 进程名不匹配时不得退回关键词误伤浏览器
+    assert wb._pick_main_window(candidates, ("Doubao.exe",), ("workbuddy",)) == 0
+    # 仅关键词的兼容路径仍可用
+    assert wb._pick_main_window(candidates, (), ("workbuddy",)) == 11
+    # 进程名匹配优先于标题命中
+    assert wb._pick_main_window(candidates, ("WorkBuddy-app.exe",), ("使用文档",)) == 33
+
+
+def test_launch_gui_foreground_retries_until_foreground(monkeypatch):
+    launched: list[str] = []
+    finder_calls: list[tuple] = []
+    hwnds = [0, 0, 4242]
+
+    def fake_finder(process_names=(), keywords=()):
+        finder_calls.append((process_names, keywords))
+        return hwnds.pop(0) if hwnds else 0
+
+    monkeypatch.setattr(wb.os, "startfile", lambda path: launched.append(path), raising=False)
+    monkeypatch.setattr(wb, "_find_main_window_hwnd", fake_finder)
+    monkeypatch.setattr(wb, "_force_foreground_window", lambda hwnd: int(hwnd) == 4242)
+    monkeypatch.setattr(wb.time, "sleep", lambda _s: None)
+
+    ok = wb._launch_gui_foreground(
+        r"C:\fake\WorkBuddy-app.exe",
+        ("workbuddy",),
+        ("WorkBuddy-app.exe",),
+        foreground_timeout_s=5.0,
+    )
+    assert ok is True
+    assert launched == [r"C:\fake\WorkBuddy-app.exe"]
+    assert finder_calls == [
+        (("WorkBuddy-app.exe",), ("workbuddy",)),
+        (("WorkBuddy-app.exe",), ("workbuddy",)),
+        (("WorkBuddy-app.exe",), ("workbuddy",)),
+    ]
+
+
+def test_launch_gui_foreground_gives_up_after_timeout(monkeypatch):
+    clock = {"t": 0.0}
+
+    def fake_monotonic():
+        clock["t"] += 0.25
+        return clock["t"]
+
+    calls = {"n": 0}
+
+    def never_found(process_names=(), keywords=()):
+        calls["n"] += 1
+        return 0
+
+    monkeypatch.setattr(wb.os, "startfile", lambda _path: None, raising=False)
+    monkeypatch.setattr(wb.time, "monotonic", fake_monotonic)
+    monkeypatch.setattr(wb.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(wb, "_find_main_window_hwnd", never_found)
+
+    assert wb._launch_gui_foreground(r"C:\fake\Doubao.exe", ("豆包",), ("Doubao.exe",)) is False
+    assert calls["n"] > 1
+    assert wb._force_foreground_window(0) is False
+
+
+def test_is_process_running_quotes_image_names_with_spaces(monkeypatch):
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="Trae CN.exe  1234 Console  1  100 K", stderr="")
+
+    monkeypatch.setattr(wb.subprocess, "run", fake_run)
+    assert wb._is_process_running("Trae CN.exe") is True
+    assert seen[0][2] == 'IMAGENAME eq "Trae CN.exe"'
+
+
+def test_specs_declare_gui_process_names():
+    assert wb.DEFAULT_SPECS["doubao"].meta["process_names"] == ("Doubao.exe",)
+    assert wb.DEFAULT_SPECS["workbuddy"].meta["process_names"] == ("WorkBuddy-app.exe",)
+    assert "Trae CN.exe" in wb.DEFAULT_SPECS["traecode"].meta["process_names"]
+    assert wb.DEFAULT_SPECS["codebuddy"].meta["process_names"] == ("CodeBuddy CN.exe",)
+
+
+def test_fire_and_forget_gui_wake_uses_process_scan(tmp_path, monkeypatch):
+    posted: list[tuple[str, dict]] = []
+    launches: list[tuple] = []
+
+    def fake_launch(exe, keywords=(), process_names=(), **_kwargs):
+        launches.append((exe, tuple(keywords), tuple(process_names)))
+        return True
+
+    spec = wb.AgentSpec(
+        agent_id="doubao",
+        name="豆包",
+        role="测试",
+        build_cmd=lambda prompt, ws: ([r"C:\fake\Doubao.exe"], {}),
+        fire_and_forget=True,
+        launch_as_gui=True,
+        meta={"window_keywords": ("豆包", "doubao"), "process_names": ("Doubao.exe",)},
+    )
+    bridge = wb.WakeBridge(
+        workspace=str(tmp_path),
+        bridge_port=18791,
+        terails_url="http://127.0.0.1:18766",
+        specs={"doubao": spec},
+        post_fn=lambda u, p, t=5.0: (posted.append((u, p)) or (True, "{}")),
+    )
+    monkeypatch.setattr(wb, "_launch_gui_foreground", fake_launch)
+
+    code, data = bridge.trigger_wake("doubao", {"message": "报到"}, sync=True)
+
+    assert code == 200 and data["status"] == "launched"
+    assert launches == [(r"C:\fake\Doubao.exe", ("豆包", "doubao"), ("Doubao.exe",))]
+    msg_posts = [p for u, p in posted if u.endswith("/api/collab/message")]
+    assert len(msg_posts) == 1
+    assert "foreground_confirmed=true" in msg_posts[0]["audit_evidence"]
