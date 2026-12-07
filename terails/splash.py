@@ -18,11 +18,118 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import json
 import math
+import os
 import platform
 import threading
 import time
-from typing import Callable
+from pathlib import Path
+from typing import Any, Callable
+
+
+ENGINE_BADGE_ORDER: tuple[str, ...] = ("GDAL", "QGIS", "ArcPy", "MapEngine")
+
+# 深曜石 / 晨曦白双主题精密测绘调色板（每项为 RGB 三元组）
+SPLASH_PALETTES: dict[str, dict[str, Any]] = {
+    "dark": {
+        "card_bg": (11, 13, 18),
+        "border": (255, 255, 255),
+        "border_alpha": 42,
+        "shadow_scale": 1.0,
+        "glow": (52, 211, 153),
+        "glow_alpha": 46,
+        "grid": (228, 228, 235),
+        "grid_alpha": 16,
+        "arc": (110, 231, 183),
+        "arc_alpha": 34,
+        "contour_inner": (110, 231, 183),
+        "contour_outer": (161, 166, 180),
+        "trail_glow": (52, 211, 153),
+        "trail_core": (167, 243, 208),
+        "head_core": (248, 250, 252),
+        "waypoint": (52, 211, 153),
+        "title": (248, 249, 252),
+        "sub": (161, 166, 178),
+        "status": (168, 173, 185),
+        "track": (40, 44, 54),
+        "track_alpha": 118,
+        "fill": (110, 231, 183),
+        "badge_bg_off": (24, 28, 36),
+        "badge_bg_on": (18, 46, 40),
+        "badge_border_off": (76, 84, 98),
+        "badge_border_on": (52, 211, 153),
+        "badge_text_off": (122, 130, 146),
+        "badge_text_on": (209, 250, 229),
+        "badge_dot_off": (88, 96, 112),
+        "badge_dot_on": (52, 211, 153),
+        "window_bg_hex": "#0b0d12",
+    },
+    "light": {
+        "card_bg": (248, 250, 252),
+        "border": (15, 23, 42),
+        "border_alpha": 28,
+        "shadow_scale": 0.65,
+        "glow": (13, 148, 136),
+        "glow_alpha": 32,
+        "grid": (15, 23, 42),
+        "grid_alpha": 16,
+        "arc": (13, 148, 136),
+        "arc_alpha": 38,
+        "contour_inner": (13, 148, 136),
+        "contour_outer": (100, 116, 139),
+        "trail_glow": (20, 184, 166),
+        "trail_core": (15, 118, 110),
+        "head_core": (255, 255, 255),
+        "waypoint": (13, 148, 136),
+        "title": (15, 23, 42),
+        "sub": (71, 85, 105),
+        "status": (71, 85, 105),
+        "track": (203, 213, 225),
+        "track_alpha": 180,
+        "fill": (13, 148, 136),
+        "badge_bg_off": (241, 245, 249),
+        "badge_bg_on": (204, 251, 241),
+        "badge_border_off": (203, 213, 225),
+        "badge_border_on": (13, 148, 136),
+        "badge_text_off": (100, 116, 139),
+        "badge_text_on": (17, 94, 89),
+        "badge_dot_off": (148, 163, 184),
+        "badge_dot_on": (13, 148, 136),
+        "window_bg_hex": "#f8fafc",
+    },
+}
+
+
+def resolve_splash_theme(explicit: str | None = None, config_path: Path | None = None) -> str:
+    """解析开屏主题（dark / light）：显式参数 > 环境变量 > ~/.terails/config.json > Windows 系统偏好 > dark。"""
+    for candidate in (explicit, os.environ.get("TERAILS_THEME")):
+        val = str(candidate or "").strip().lower()
+        if val in ("dark", "light"):
+            return val
+    cfg_file = config_path or (Path.home() / ".terails" / "config.json")
+    try:
+        if cfg_file.exists():
+            data = json.loads(cfg_file.read_text(encoding="utf-8"))
+            for key in ("theme", "ui_theme"):
+                val = str(data.get(key) or "").strip().lower()
+                if val in ("dark", "light"):
+                    return val
+    except Exception:
+        pass
+    if platform.system() == "Windows":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                return "light" if int(val) == 1 else "dark"
+        except Exception:
+            pass
+    return "dark"
 
 
 def _clamp01(x: float) -> float:
@@ -83,8 +190,17 @@ def enable_windows_dpi_awareness() -> None:
 class _DummySplash:
     """非 Windows 或异常降级时的空实现。"""
 
+    def __init__(self, theme: str = "dark") -> None:
+        self.theme = resolve_splash_theme(theme)
+        self._engines: dict[str, bool] = {name: False for name in ENGINE_BADGE_ORDER}
+
     def set_progress(self, value: float, status: str = "") -> None:
         pass
+
+    def set_engine_status(self, name: str, ready: bool = True) -> None:
+        key = str(name or "").strip()
+        if key:
+            self._engines[key] = bool(ready)
 
     def finish(self, on_done: Callable[[], None] | None = None) -> None:
         if on_done:
@@ -328,11 +444,14 @@ class TerailsSplash:
     FADE_OUT_S = 0.32
     MAX_ALIVE_S = 22.0
 
-    def __init__(self) -> None:
+    def __init__(self, theme: str | None = None) -> None:
+        self.theme = resolve_splash_theme(theme)
+        self._palette = SPLASH_PALETTES[self.theme]
         self._lock = threading.Lock()
         self._target_progress = 0.14
         self._display_progress = 0.03
         self._status = "正在启动空间分析内核..."
+        self._engines: dict[str, tuple[bool, float]] = {name: (False, 0.0) for name in ENGINE_BADGE_ORDER}
         self._finish_requested = False
         self._finish_callback: Callable[[], None] | None = None
         self._callback_fired = False
@@ -347,6 +466,20 @@ class TerailsSplash:
             self._target_progress = max(self._target_progress, _clamp01(value))
             if status:
                 self._status = status
+
+    def set_engine_status(self, name: str, ready: bool = True) -> None:
+        """点亮或更新单个空间引擎微标（GDAL / QGIS / ArcPy / MapEngine）。"""
+        key = str(name or "").strip()
+        if not key:
+            return
+        with self._lock:
+            prev_ready, prev_t = self._engines.get(key, (False, 0.0))
+            if ready and not prev_ready:
+                self._engines[key] = (True, time.monotonic())
+            elif not ready:
+                self._engines[key] = (False, 0.0)
+            else:
+                self._engines[key] = (prev_ready, prev_t)
 
     def finish(self, on_done: Callable[[], None] | None = None) -> None:
         with self._lock:
@@ -420,15 +553,17 @@ class TerailsSplash:
         font_title = ctypes.c_void_p()
         font_sub = ctypes.c_void_p()
         font_status = ctypes.c_void_p()
+        font_badge = ctypes.c_void_p()
         fmt_left = ctypes.c_void_p()
         fmt_right = ctypes.c_void_p()
+        fmt_center = ctypes.c_void_p()
 
         try:
             screen_dc = user32.GetDC(None)
             scale = self._get_dpi_scale(screen_dc)
             pad = int(round(16 * scale))
             card_w = int(round(484 * scale))
-            card_h = int(round(272 * scale))
+            card_h = int(round(288 * scale))
             win_w = card_w + pad * 2
             win_h = card_h + pad * 2
 
@@ -487,11 +622,14 @@ class TerailsSplash:
             ff_zh = font_family_zh if font_family_zh.value else font_family_ui
             gdiplus.GdipCreateFont(ff_title, ctypes.c_float(27.0 * scale), 1, 2, ctypes.byref(font_title))
             gdiplus.GdipCreateFont(ff_title, ctypes.c_float(9.5 * scale), 0, 2, ctypes.byref(font_sub))
-            gdiplus.GdipCreateFont(ff_zh, ctypes.c_float(11.5 * scale), 0, 2, ctypes.byref(font_status))
+            gdiplus.GdipCreateFont(ff_zh, ctypes.c_float(11.0 * scale), 0, 2, ctypes.byref(font_status))
+            gdiplus.GdipCreateFont(ff_title, ctypes.c_float(8.5 * scale), 1, 2, ctypes.byref(font_badge))
             gdiplus.GdipCreateStringFormat(0, 0, ctypes.byref(fmt_left))
             gdiplus.GdipCreateStringFormat(0, 0, ctypes.byref(fmt_right))
+            gdiplus.GdipCreateStringFormat(0, 0, ctypes.byref(fmt_center))
             gdiplus.GdipSetStringFormatAlign(fmt_left, 0)
             gdiplus.GdipSetStringFormatAlign(fmt_right, 2)
+            gdiplus.GdipSetStringFormatAlign(fmt_center, 1)
 
             # 预计算 4 圈由内峰向外围展开的闭合地形等高线环（Terra）
             cx0, cy0 = float(pad), float(pad)
@@ -572,6 +710,7 @@ class TerailsSplash:
                 with self._lock:
                     target_p = self._target_progress
                     status_txt = self._status
+                    engines_snap = dict(self._engines)
                     fin_req = self._finish_requested
                     force_close = self._force_close
                     fin_cb = self._finish_callback
@@ -612,22 +751,28 @@ class TerailsSplash:
                 gdiplus.GdipSetTextRenderingHint(g, 4)    # TextRenderingHintAntiAliasGridFit
                 gdiplus.GdipGraphicsClear(g, 0x00000000)
 
+                pal = self._palette
+
                 # 1) 柔和环境投影
+                sh_scale = float(pal["shadow_scale"])
                 for off, sp, alpha_sh in [(5, 8, 42), (9, 14, 24), (13, 20, 12)]:
                     sh_path = self._make_round_rect_path(
                         cx0 - sp * 0.5 * s, cy0 + (off - sp * 0.35) * s,
                         card_w + sp * s, card_h + sp * s, 15.0 * s,
                     )
                     sh_brush = ctypes.c_void_p()
-                    gdiplus.GdipCreateSolidFill(_argb(int(alpha_sh * win_alpha), 0, 0, 0), ctypes.byref(sh_brush))
+                    gdiplus.GdipCreateSolidFill(
+                        _argb(int(alpha_sh * sh_scale * win_alpha), 0, 0, 0), ctypes.byref(sh_brush)
+                    )
                     gdiplus.GdipFillPath(g, sh_brush, sh_path)
                     gdiplus.GdipDeleteBrush(sh_brush)
                     gdiplus.GdipDeletePath(sh_path)
 
-                # 2) 100% 实底卡片（alpha=255 彻底杜绝透底发灰）
+                # 2) 100% 实底卡片（alpha=255 彻底杜绝透底发灰，自动适配深曜石 / 晨曦白）
                 card_path = self._make_round_rect_path(cx0, cy0, float(card_w), float(card_h), 13.0 * s)
                 bg_brush = ctypes.c_void_p()
-                gdiplus.GdipCreateSolidFill(_argb(int(255 * win_alpha), 11, 13, 18), ctypes.byref(bg_brush))
+                r_bg, g_bg, b_bg = pal["card_bg"]
+                gdiplus.GdipCreateSolidFill(_argb(int(255 * win_alpha), r_bg, g_bg, b_bg), ctypes.byref(bg_brush))
                 gdiplus.GdipFillPath(g, bg_brush, card_path)
                 gdiplus.GdipDeleteBrush(bg_brush)
 
@@ -636,35 +781,66 @@ class TerailsSplash:
                 # 3) 真·平滑径向渐变微光（PathGradientBrush，零同心圆硬边）
                 glow_t = _ease_out_cubic((elapsed - 0.12) / 0.70)
                 glow_breath = 0.90 + 0.10 * math.sin(elapsed * 2.0)
+                r_gl, g_gl, b_gl = pal["glow"]
                 self._draw_radial_glow(
                     g,
                     cx0 + 362 * s,
                     cy0 + 88 * s,
                     195.0 * s,
-                    _argb(int(44 * glow_t * glow_breath * win_alpha), 52, 211, 153),
+                    _argb(int(pal["glow_alpha"] * glow_t * glow_breath * win_alpha), r_gl, g_gl, b_gl),
                 )
 
-                # 4) 极细经纬参考网（KF0）
-                grid_a = int(16 * _ease_out_cubic((elapsed - 0.05) / 0.35) * win_alpha)
+                # 4) 极细经纬参考网 + 大地测量子午弧线与十字分划刻度（KF0）
+                grid_t = _ease_out_cubic((elapsed - 0.05) / 0.35)
+                grid_a = int(pal["grid_alpha"] * grid_t * win_alpha)
                 if grid_a > 0:
+                    r_gr, g_gr, b_gr = pal["grid"]
                     gp = ctypes.c_void_p()
-                    gdiplus.GdipCreatePen1(_argb(grid_a, 228, 228, 235), ctypes.c_float(1.0), 2, ctypes.byref(gp))
+                    gdiplus.GdipCreatePen1(_argb(grid_a, r_gr, g_gr, b_gr), ctypes.c_float(1.0), 2, ctypes.byref(gp))
                     for gx in (120, 242, 364):
                         arr = (_POINTF * 2)(_POINTF(cx0 + gx * s, cy0), _POINTF(cx0 + gx * s, cy0 + card_h))
                         gdiplus.GdipDrawLines(g, gp, arr, 2)
                     for gy in (90, 180):
                         arr = (_POINTF * 2)(_POINTF(cx0, cy0 + gy * s), _POINTF(cx0 + card_w, cy0 + gy * s))
                         gdiplus.GdipDrawLines(g, gp, arr, 2)
+                    # 4 处精密十字测绘分划刻度 (+)
+                    tick = 3.5 * s
+                    for tx, ty in ((120, 90), (242, 90), (364, 90), (242, 180)):
+                        px, py = cx0 + tx * s, cy0 + ty * s
+                        h_arr = (_POINTF * 2)(_POINTF(px - tick, py), _POINTF(px + tick, py))
+                        v_arr = (_POINTF * 2)(_POINTF(px, py - tick), _POINTF(px, py + tick))
+                        gdiplus.GdipDrawLines(g, gp, h_arr, 2)
+                        gdiplus.GdipDrawLines(g, gp, v_arr, 2)
                     gdiplus.GdipDeletePen(gp)
 
+                # 4b) 大地测量经纬弧线（围绕主峰缓缓浮现，营造精密仪器罗盘质感）
+                arc_t = _ease_out_cubic((elapsed - 0.16) / 0.72)
+                if arc_t > 0.01:
+                    r_ar, g_ar, b_ar = pal["arc"]
+                    arc_a = int(pal["arc_alpha"] * arc_t * (0.88 + 0.12 * math.sin(elapsed * 1.6)) * win_alpha)
+                    arc_path = ctypes.c_void_p()
+                    gdiplus.GdipCreatePath(0, ctypes.byref(arc_path))
+                    arc_r = 162.0 * s
+                    acx, acy = cx0 + 364 * s, cy0 + 90 * s
+                    gdiplus.GdipAddPathArc(
+                        arc_path, acx - arc_r, acy - arc_r, arc_r * 2.0, arc_r * 2.0, 118.0, 138.0 * arc_t
+                    )
+                    p_arc = ctypes.c_void_p()
+                    gdiplus.GdipCreatePen1(_argb(arc_a, r_ar, g_ar, b_ar), ctypes.c_float(1.1 * s), 2, ctypes.byref(p_arc))
+                    gdiplus.GdipDrawPath(g, p_arc, arc_path)
+                    gdiplus.GdipDeletePen(p_arc)
+                    gdiplus.GdipDeletePath(arc_path)
+
                 # 5) 4 圈闭合地形等高线环（KF1：0.15s - 0.85s 由内峰向外错峰浮现）
+                r_ci, g_ci, b_ci = pal["contour_inner"]
+                r_co, g_co, b_co = pal["contour_outer"]
                 for ci, ring in enumerate(closed_contours):
                     ct = _ease_out_cubic((elapsed - (0.15 + ci * 0.11)) / 0.48)
                     if ct <= 0.01:
                         continue
-                    base_a = 62 if ci == 0 else (44 if ci == 1 else (32 if ci == 2 else 22))
+                    base_a = 68 if ci == 0 else (48 if ci == 1 else (34 if ci == 2 else 24))
                     c_alpha = int(base_a * ct * win_alpha)
-                    color_c = _argb(c_alpha, 110, 231, 183) if ci <= 1 else _argb(c_alpha, 161, 166, 180)
+                    color_c = _argb(c_alpha, r_ci, g_ci, b_ci) if ci <= 1 else _argb(c_alpha, r_co, g_co, b_co)
                     pen_c = ctypes.c_void_p()
                     gdiplus.GdipCreatePen1(color_c, ctypes.c_float(1.0 * s), 2, ctypes.byref(pen_c))
                     arr = (_POINTF * len(ring))(*[_POINTF(px, py) for px, py in ring])
@@ -681,9 +857,10 @@ class TerailsSplash:
                     arr = (_POINTF * n_draw)(*[_POINTF(px, py) for px, py in sub])
 
                     # 柔光外描边
+                    r_tg, g_tg, b_tg = pal["trail_glow"]
                     pen_glow = ctypes.c_void_p()
                     gdiplus.GdipCreatePen1(
-                        _argb(int(48 * win_alpha), 52, 211, 153),
+                        _argb(int(48 * win_alpha), r_tg, g_tg, b_tg),
                         ctypes.c_float(5.2 * s), 2, ctypes.byref(pen_glow),
                     )
                     gdiplus.GdipSetPenLineCap197819(pen_glow, 2, 2, 0)
@@ -692,9 +869,10 @@ class TerailsSplash:
                     gdiplus.GdipDeletePen(pen_glow)
 
                     # 锐利核心路径线
+                    r_tc, g_tc, b_tc = pal["trail_core"]
                     pen_core = ctypes.c_void_p()
                     gdiplus.GdipCreatePen1(
-                        _argb(int(242 * win_alpha), 167, 243, 208),
+                        _argb(int(242 * win_alpha), r_tc, g_tc, b_tc),
                         ctypes.c_float(1.75 * s), 2, ctypes.byref(pen_core),
                     )
                     gdiplus.GdipSetPenLineCap197819(pen_core, 2, 2, 0)
@@ -707,15 +885,17 @@ class TerailsSplash:
                     head_pulse = 1.0 + 0.14 * math.sin(elapsed * 5.2)
                     self._draw_radial_glow(
                         g, hx, hy, 12.0 * head_pulse * s,
-                        _argb(int(120 * win_alpha), 52, 211, 153),
+                        _argb(int(120 * win_alpha), r_tg, g_tg, b_tg),
                     )
+                    r_hc, g_hc, b_hc = pal["head_core"]
                     b_head = ctypes.c_void_p()
-                    gdiplus.GdipCreateSolidFill(_argb(int(255 * win_alpha), 248, 250, 252), ctypes.byref(b_head))
+                    gdiplus.GdipCreateSolidFill(_argb(int(255 * win_alpha), r_hc, g_hc, b_hc), ctypes.byref(b_head))
                     cr = 2.6 * s
                     gdiplus.GdipFillEllipse(g, b_head, hx - cr, hy - cr, cr * 2, cr * 2)
                     gdiplus.GdipDeleteBrush(b_head)
 
                 # 7) 4 个测绘控制点依次点亮 + 同心脉冲涟漪
+                r_wp, g_wp, b_wp = pal["waypoint"]
                 for wp_ratio, (wx, wy) in waypoints:
                     if trail_prog < wp_ratio:
                         continue
@@ -726,12 +906,12 @@ class TerailsSplash:
                         rr = (3.5 + 15.0 * _ease_out_cubic(rip_t)) * s
                         ra = int(165 * (1.0 - rip_t) * win_alpha)
                         p_rip = ctypes.c_void_p()
-                        gdiplus.GdipCreatePen1(_argb(ra, 110, 231, 183), ctypes.c_float(1.15 * s), 2, ctypes.byref(p_rip))
+                        gdiplus.GdipCreatePen1(_argb(ra, r_ci, g_ci, b_ci), ctypes.c_float(1.15 * s), 2, ctypes.byref(p_rip))
                         gdiplus.GdipDrawEllipse(g, p_rip, wx - rr, wy - rr, rr * 2, rr * 2)
                         gdiplus.GdipDeletePen(p_rip)
 
                     b_dot = ctypes.c_void_p()
-                    gdiplus.GdipCreateSolidFill(_argb(int(240 * win_alpha), 52, 211, 153), ctypes.byref(b_dot))
+                    gdiplus.GdipCreateSolidFill(_argb(int(240 * win_alpha), r_wp, g_wp, b_wp), ctypes.byref(b_dot))
                     dr = 3.0 * s
                     gdiplus.GdipFillEllipse(g, b_dot, wx - dr, wy - dr, dr * 2, dr * 2)
                     gdiplus.GdipDeleteBrush(b_dot)
@@ -739,43 +919,103 @@ class TerailsSplash:
                 # 8) 品牌字标从容渐显（0.22s - 0.68s）
                 title_t = _ease_out_cubic((elapsed - 0.22) / 0.46)
                 title_dy = (1.0 - title_t) * 7.0 * s
+                r_tt, g_tt, b_tt = pal["title"]
                 b_title = ctypes.c_void_p()
-                gdiplus.GdipCreateSolidFill(_argb(int(255 * title_t * win_alpha), 248, 249, 252), ctypes.byref(b_title))
-                rc_title = _RECTF(cx0 + 30 * s, cy0 + 162 * s + title_dy, 260 * s, 40 * s)
+                gdiplus.GdipCreateSolidFill(_argb(int(255 * title_t * win_alpha), r_tt, g_tt, b_tt), ctypes.byref(b_title))
+                rc_title = _RECTF(cx0 + 30 * s, cy0 + 148 * s + title_dy, 260 * s, 40 * s)
                 gdiplus.GdipDrawString(g, "Terails", -1, font_title, ctypes.byref(rc_title), fmt_left, b_title)
                 gdiplus.GdipDeleteBrush(b_title)
 
+                r_sb, g_sb, b_sb = pal["sub"]
                 b_sub = ctypes.c_void_p()
-                gdiplus.GdipCreateSolidFill(_argb(int(155 * title_t * win_alpha), 161, 166, 178), ctypes.byref(b_sub))
-                rc_sub = _RECTF(cx0 + 31 * s, cy0 + 198 * s + title_dy, 330 * s, 18 * s)
+                gdiplus.GdipCreateSolidFill(_argb(int(175 * title_t * win_alpha), r_sb, g_sb, b_sb), ctypes.byref(b_sub))
+                rc_sub = _RECTF(cx0 + 31 * s, cy0 + 184 * s + title_dy, 330 * s, 18 * s)
                 gdiplus.GdipDrawString(g, "SPATIAL CARTOGRAPHY WORKBENCH", -1, font_sub, ctypes.byref(rc_sub), fmt_left, b_sub)
                 gdiplus.GdipDeleteBrush(b_sub)
 
+                # 8b) 4 枚空间引擎就绪点亮微标胶囊（GDAL / QGIS / ArcPy / MapEngine）
+                badge_y = cy0 + 208 * s
+                badge_h = 19.0 * s
+                bx = cx0 + 30 * s
+                badge_widths = {"GDAL": 56.0, "QGIS": 54.0, "ArcPy": 58.0, "MapEngine": 84.0}
+                for bi, eng_name in enumerate(ENGINE_BADGE_ORDER):
+                    bt = _ease_out_cubic((elapsed - (0.30 + bi * 0.08)) / 0.36)
+                    bw = badge_widths.get(eng_name, 62.0) * s
+                    if bt > 0.02:
+                        is_on, on_since = engines_snap.get(eng_name, (False, 0.0))
+                        lit = _ease_out_cubic((now - on_since) / 0.28) if (is_on and on_since > 0) else (1.0 if is_on else 0.0)
+                        p_pill = self._make_round_rect_path(bx, badge_y, bw, badge_h, badge_h * 0.5)
+                        r_bo, g_bo, b_bo = pal["badge_bg_on"] if lit > 0.5 else pal["badge_bg_off"]
+                        b_pill = ctypes.c_void_p()
+                        gdiplus.GdipCreateSolidFill(
+                            _argb(int(220 * bt * win_alpha), r_bo, g_bo, b_bo), ctypes.byref(b_pill)
+                        )
+                        gdiplus.GdipFillPath(g, b_pill, p_pill)
+                        gdiplus.GdipDeleteBrush(b_pill)
+
+                        r_bd, g_bd, b_bd = pal["badge_border_on"] if lit > 0.5 else pal["badge_border_off"]
+                        p_bpen = ctypes.c_void_p()
+                        gdiplus.GdipCreatePen1(
+                            _argb(int((145 if lit > 0.5 else 75) * bt * win_alpha), r_bd, g_bd, b_bd),
+                            ctypes.c_float(1.0), 2, ctypes.byref(p_bpen),
+                        )
+                        gdiplus.GdipDrawPath(g, p_bpen, p_pill)
+                        gdiplus.GdipDeletePen(p_bpen)
+                        gdiplus.GdipDeletePath(p_pill)
+
+                        # 指示圆点
+                        r_dt, g_dt, b_dt = pal["badge_dot_on"] if lit > 0.5 else pal["badge_dot_off"]
+                        b_pdot = ctypes.c_void_p()
+                        gdiplus.GdipCreateSolidFill(
+                            _argb(int((245 if lit > 0.5 else 155) * bt * win_alpha), r_dt, g_dt, b_dt),
+                            ctypes.byref(b_pdot),
+                        )
+                        pr = 2.4 * s
+                        gdiplus.GdipFillEllipse(g, b_pdot, bx + 7.5 * s - pr, badge_y + badge_h * 0.5 - pr, pr * 2, pr * 2)
+                        gdiplus.GdipDeleteBrush(b_pdot)
+
+                        # 引擎名称
+                        r_tx, g_tx, b_tx = pal["badge_text_on"] if lit > 0.5 else pal["badge_text_off"]
+                        b_ptxt = ctypes.c_void_p()
+                        gdiplus.GdipCreateSolidFill(
+                            _argb(int((245 if lit > 0.5 else 190) * bt * win_alpha), r_tx, g_tx, b_tx),
+                            ctypes.byref(b_ptxt),
+                        )
+                        rc_ptxt = _RECTF(bx + 12.5 * s, badge_y + 2.6 * s, bw - 14.0 * s, badge_h - 2.0 * s)
+                        gdiplus.GdipDrawString(g, eng_name, -1, font_badge, ctypes.byref(rc_ptxt), fmt_left, b_ptxt)
+                        gdiplus.GdipDeleteBrush(b_ptxt)
+                    bx += bw + 7.0 * s
+
                 # 9) 状态行与版本号
-                b_st = ctypes.c_void_p()
-                gdiplus.GdipCreateSolidFill(_argb(int(196 * win_alpha), 168, 173, 185), ctypes.byref(b_st))
-                rc_st = _RECTF(cx0 + 30 * s, cy0 + 230 * s, 350 * s, 20 * s)
-                gdiplus.GdipDrawString(g, status_txt, -1, font_status, ctypes.byref(rc_st), fmt_left, b_st)
-                rc_ver = _RECTF(cx0 + 378 * s, cy0 + 230 * s, 76 * s, 20 * s)
-                gdiplus.GdipDrawString(g, "v2.0", -1, font_status, ctypes.byref(rc_ver), fmt_right, b_st)
-                gdiplus.GdipDeleteBrush(b_st)
+                r_st, g_st, b_st = pal["status"]
+                b_st_brush = ctypes.c_void_p()
+                gdiplus.GdipCreateSolidFill(_argb(int(205 * win_alpha), r_st, g_st, b_st), ctypes.byref(b_st_brush))
+                rc_st = _RECTF(cx0 + 30 * s, cy0 + 240 * s, 350 * s, 20 * s)
+                gdiplus.GdipDrawString(g, status_txt, -1, font_status, ctypes.byref(rc_st), fmt_left, b_st_brush)
+                rc_ver = _RECTF(cx0 + 378 * s, cy0 + 240 * s, 76 * s, 20 * s)
+                gdiplus.GdipDrawString(g, "v2.0", -1, font_status, ctypes.byref(rc_ver), fmt_right, b_st_brush)
+                gdiplus.GdipDeleteBrush(b_st_brush)
 
                 # 10) 底部极细圆角进度条
                 bar_x = cx0 + 30 * s
-                bar_y = cy0 + 252 * s
+                bar_y = cy0 + 264 * s
                 bar_w = card_w - 60 * s
                 bar_h = max(2.0, 2.2 * s)
                 p_track = self._make_round_rect_path(bar_x, bar_y, bar_w, bar_h, bar_h * 0.5)
+                r_tk, g_tk, b_tk = pal["track"]
                 b_track = ctypes.c_void_p()
-                gdiplus.GdipCreateSolidFill(_argb(int(110 * win_alpha), 40, 44, 54), ctypes.byref(b_track))
+                gdiplus.GdipCreateSolidFill(
+                    _argb(int(pal["track_alpha"] * win_alpha), r_tk, g_tk, b_tk), ctypes.byref(b_track)
+                )
                 gdiplus.GdipFillPath(g, b_track, p_track)
                 gdiplus.GdipDeleteBrush(b_track)
                 gdiplus.GdipDeletePath(p_track)
 
                 fill_w = max(bar_h * 2.0, bar_w * _clamp01(self._display_progress))
                 p_fill = self._make_round_rect_path(bar_x, bar_y, fill_w, bar_h, bar_h * 0.5)
+                r_fl, g_fl, b_fl = pal["fill"]
                 b_fill = ctypes.c_void_p()
-                gdiplus.GdipCreateSolidFill(_argb(int(242 * win_alpha), 110, 231, 183), ctypes.byref(b_fill))
+                gdiplus.GdipCreateSolidFill(_argb(int(242 * win_alpha), r_fl, g_fl, b_fl), ctypes.byref(b_fill))
                 gdiplus.GdipFillPath(g, b_fill, p_fill)
                 gdiplus.GdipDeleteBrush(b_fill)
                 gdiplus.GdipDeletePath(p_fill)
@@ -783,8 +1023,12 @@ class TerailsSplash:
                 gdiplus.GdipResetClip(g)
 
                 # 11) 卡片 1px 锐利微光描边
+                r_br, g_br, b_br = pal["border"]
                 pen_border = ctypes.c_void_p()
-                gdiplus.GdipCreatePen1(_argb(int(42 * win_alpha), 255, 255, 255), ctypes.c_float(1.0), 2, ctypes.byref(pen_border))
+                gdiplus.GdipCreatePen1(
+                    _argb(int(pal["border_alpha"] * win_alpha), r_br, g_br, b_br),
+                    ctypes.c_float(1.0), 2, ctypes.byref(pen_border),
+                )
                 gdiplus.GdipDrawPath(g, pen_border, card_path)
                 gdiplus.GdipDeletePen(pen_border)
                 gdiplus.GdipDeletePath(card_path)
@@ -822,9 +1066,11 @@ class TerailsSplash:
             for ptr, fn in [
                 (fmt_left, gdiplus.GdipDeleteStringFormat),
                 (fmt_right, gdiplus.GdipDeleteStringFormat),
+                (fmt_center, gdiplus.GdipDeleteStringFormat),
                 (font_title, gdiplus.GdipDeleteFont),
                 (font_sub, gdiplus.GdipDeleteFont),
                 (font_status, gdiplus.GdipDeleteFont),
+                (font_badge, gdiplus.GdipDeleteFont),
                 (font_family_ui, gdiplus.GdipDeleteFontFamily),
                 (font_family_zh, gdiplus.GdipDeleteFontFamily),
             ]:
@@ -843,11 +1089,12 @@ class TerailsSplash:
             gdiplus.GdiplusShutdown(token)
 
 
-def start_splash() -> TerailsSplash | _DummySplash:
-    """在 Windows 下立即拉起原生 Terails 开屏动画窗；其他平台返回空实现。"""
+def start_splash(theme: str | None = None) -> TerailsSplash | _DummySplash:
+    """在 Windows 下立即拉起原生 Terails 双主题开屏动画窗；其他平台返回空实现。"""
+    resolved = resolve_splash_theme(theme)
     if platform.system() != "Windows":
-        return _DummySplash()
+        return _DummySplash(theme=resolved)
     try:
-        return TerailsSplash()
+        return TerailsSplash(theme=resolved)
     except Exception:
-        return _DummySplash()
+        return _DummySplash(theme=resolved)

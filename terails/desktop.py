@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import STATE_DIR
-from .splash import enable_windows_dpi_awareness, start_splash
+from .splash import SPLASH_PALETTES, enable_windows_dpi_awareness, resolve_splash_theme, start_splash
 
 RUNTIME_FILE = STATE_DIR / "runtime.json"
 
@@ -193,6 +193,36 @@ class DesktopBridge:
         return _set_windows_titlebar_theme("light" if theme == "light" else "dark", bring_front=False)
 
 
+def _probe_splash_engines(splash) -> None:
+    """后台轻量探测本机 GIS 引擎并逐一点亮开屏微标，绝不阻塞服务启动。"""
+    if splash is None or not hasattr(splash, "set_engine_status"):
+        return
+    try:
+        splash.set_engine_status("MapEngine", True)
+        from .core.engines import detect_engines
+
+        info = detect_engines()
+        mapping = {
+            "gdal": "GDAL",
+            "qgis": "QGIS",
+            "arcpy": "ArcPy",
+            "arcgis": "ArcPy",
+        }
+        if isinstance(info, dict):
+            for k, val in info.items():
+                label = mapping.get(str(k).lower())
+                if not label:
+                    continue
+                avail = bool(val.get("available")) if isinstance(val, dict) else bool(val)
+                if avail:
+                    splash.set_engine_status(label, True)
+    except Exception:
+        try:
+            splash.set_engine_status("MapEngine", True)
+        except Exception:
+            pass
+
+
 def _start_backend(port: int, splash=None) -> None:
     import uvicorn
     if splash:
@@ -200,6 +230,7 @@ def _start_backend(port: int, splash=None) -> None:
     from .server import app
 
     if splash:
+        threading.Thread(target=_probe_splash_engines, args=(splash,), daemon=True).start()
         splash.set_progress(0.56, "正在启动本地工作台服务...")
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None)
     server = uvicorn.Server(config)
@@ -324,9 +355,14 @@ def main(argv: list[str] | None = None) -> int:
 
     _ensure_wake_bridge_running()
 
-    # 1. 主线程最优先开启 Per-Monitor DPI V2，再秒弹原生关键帧开屏动画
+    # 1. 主线程最优先开启 Per-Monitor DPI V2，再秒弹双主题原生关键帧开屏动画
     enable_windows_dpi_awareness()
-    splash = start_splash()
+    theme = resolve_splash_theme()
+    bg_hex = str(SPLASH_PALETTES.get(theme, SPLASH_PALETTES["dark"])["window_bg_hex"])
+    try:
+        splash = start_splash(theme=theme)
+    except TypeError:
+        splash = start_splash()
     splash.set_progress(0.18, "正在启动本地空间引擎...")
 
     # 2. 后台并发启动 FastAPI / Uvicorn 服务；复用已有实例时跳过
@@ -358,7 +394,9 @@ def main(argv: list[str] | None = None) -> int:
                 win_holder[0].show()
             except Exception:
                 pass
-        threading.Thread(target=_apply_windows_dark_titlebar, args=("Terails",), daemon=True).start()
+        threading.Thread(
+            target=_set_windows_titlebar_theme, args=(theme, "Terails", True), daemon=True
+        ).start()
 
     def _reveal_once() -> None:
         if revealed.is_set():
@@ -369,12 +407,12 @@ def main(argv: list[str] | None = None) -> int:
     bridge = DesktopBridge(on_ready=_reveal_once)
     win = webview.create_window(
         title="Terails",
-        html="<html><body style='margin:0;background:#0b0b0e'></body></html>",
+        html=f"<html><body style='margin:0;background:{bg_hex}'></body></html>",
         width=1460,
         height=920,
         min_size=(1100, 680),
         js_api=bridge,
-        background_color="#09090b",
+        background_color=bg_hex,
         hidden=True,
     )
     win_holder.append(win)
