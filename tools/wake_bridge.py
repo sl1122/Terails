@@ -749,6 +749,12 @@ class WakeBridge:
         base = self.terails_url()
         results: dict[str, bool] = {}
         for aid, spec in self.specs.items():
+            # 借鉴 Muse Code 诚实在场原则：纯 GUI 封闭软件不代打假在线心跳，仅在其真实进程存活时才上报
+            if spec.launch_as_gui:
+                proc_names = tuple(spec.meta.get("process_names") or ())
+                if proc_names and not any(_is_process_running(p) for p in proc_names):
+                    results[aid] = False
+                    continue
             st = self._state[aid]
             payload = {
                 "workspace": self.workspace,
@@ -759,7 +765,7 @@ class WakeBridge:
                 "integrated": True,
                 "presence_ttl_s": 300,
                 "wake_url": self.wake_url_for(aid),
-                "note": f"本地唤醒桥已挂接 ({self.wake_url_for(aid)})",
+                "note": f"本地 CLI 唤醒桥就绪 ({self.wake_url_for(aid)})",
             }
             ok, _ = self._post_fn(f"{base}/api/collab/heartbeat", payload, 5.0)
             results[aid] = ok
@@ -889,6 +895,7 @@ class WakeBridge:
                         f"cua_delivered={str(bool(cua_info.get('delivered'))).lower()} | "
                         f"cua_reason={cua_info.get('reason', '-')}"
                     ),
+                    as_system=True,
                 )
             except Exception as exc:
                 self._state[spec.agent_id].update({"last_status": "error", "last_summary": str(exc)})
@@ -1011,13 +1018,16 @@ class WakeBridge:
         *,
         user_summary: str,
         audit_evidence: str,
+        as_system: bool = False,
     ) -> None:
+        sender_name = "唤醒桥" if as_system else spec.name
+        sender_id = "wake_bridge" if as_system else spec.agent_id
         self._post_fn(
             f"{base}/api/collab/message",
             {
                 "workspace": workspace,
-                "sender": spec.name,
-                "agent_id": spec.agent_id,
+                "sender": sender_name,
+                "agent_id": sender_id,
                 "role": "agent",
                 "kind": "notice",
                 "content": user_summary,
@@ -1071,7 +1081,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_BRIDGE_PORT)
     parser.add_argument("--workspace", default=str(ROOT))
     parser.add_argument("--terails-url", default="")
-    parser.add_argument("--agents", default="daweibayu,codebuddy,traecode,workbuddy,doubao")
+    parser.add_argument("--agents", default="daweibayu,codebuddy,traecode")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S)
     parser.add_argument("--heartbeat-interval", type=float, default=60.0)
     args = parser.parse_args(argv)

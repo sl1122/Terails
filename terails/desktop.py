@@ -12,6 +12,7 @@ import threading
 import time
 import urllib.request
 from datetime import datetime
+from pathlib import Path
 
 from .config import STATE_DIR
 from .splash import enable_windows_dpi_awareness, start_splash
@@ -293,12 +294,6 @@ def _ensure_wake_bridge_running(port: int = 8788) -> None:
             cwd=str(bridge.parent.parent),
             creationflags=flags,
         )
-        # 若本机已安装 cua-driver，顺手在交互桌面会话中按需拉起守护进程以支持 GUI 自动填框
-        cua_exe = shutil.which("cua-driver") or str(
-            Path.home() / "AppData" / "Local" / "Programs" / "Cua" / "cua-driver" / "bin" / "cua-driver.exe"
-        )
-        if cua_exe and Path(cua_exe).exists():
-            subprocess.Popen([cua_exe, "serve"], creationflags=flags)
     except Exception as exc:
         print(f"[Terails] 自动伴随启动唤醒桥失败：{exc}")
 

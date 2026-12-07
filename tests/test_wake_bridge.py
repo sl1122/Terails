@@ -26,16 +26,16 @@ def test_wake_bridge_heartbeat_and_sync_execution(tmp_path):
         workspace=str(tmp_path),
         bridge_port=18788,
         terails_url="http://127.0.0.1:18766",
-        agents=["daweibayu", "workbuddy"],
+        agents=["daweibayu", "codebuddy"],
         runner=fake_runner,
         post_fn=fake_post,
     )
 
     hb_res = bridge.send_heartbeats_once()
-    assert hb_res == {"daweibayu": True, "workbuddy": True}
+    assert hb_res == {"daweibayu": True, "codebuddy": True}
     hb_urls = {p["agent_id"]: p["wake_url"] for u, p in posted if u.endswith("/api/collab/heartbeat")}
     assert hb_urls["daweibayu"] == "http://127.0.0.1:18788/wake/daweibayu"
-    assert hb_urls["workbuddy"] == "http://127.0.0.1:18788/wake/workbuddy"
+    assert hb_urls["codebuddy"] == "http://127.0.0.1:18788/wake/codebuddy"
 
     code, data = bridge.trigger_wake("daweibayu", {"message": "报到测试", "sender": "Antigravity"}, sync=True)
     assert code == 200 and data["ok"] is True and data["status"] == "done"
@@ -378,3 +378,63 @@ def test_cua_deliver_prompt_picks_bottom_input_and_escalates(monkeypatch):
     assert hotkey_calls[1]["element_token"] == "s00000001:18"
     press_calls = [a for t, a in calls if t == "press_key"]
     assert press_calls and press_calls[-1]["key"] == "return"
+
+
+def test_wake_bridge_no_fake_online_and_no_impersonation(tmp_path, monkeypatch):
+    posted: list[tuple[str, dict]] = []
+    spec = wb.AgentSpec(
+        agent_id="doubao",
+        name="豆包",
+        role="手动窗口",
+        build_cmd=lambda prompt, ws: ([r"C:\fake\Doubao.exe"], {}),
+        fire_and_forget=True,
+        launch_as_gui=True,
+        meta={"window_keywords": ("豆包",), "process_names": ("Doubao.exe",)},
+    )
+    bridge = wb.WakeBridge(
+        workspace=str(tmp_path),
+        bridge_port=18792,
+        terails_url="http://127.0.0.1:18766",
+        specs={"doubao": spec},
+        post_fn=lambda u, p, t=5.0: (posted.append((u, p)) or (True, "{}")),
+    )
+
+    # 豆包进程已关闭时，绝不替其代发假在线心跳
+    monkeypatch.setattr(wb, "_is_process_running", lambda img: False)
+    assert bridge.send_heartbeats_once() == {"doubao": False}
+    assert posted == []
+
+    # 即使触发 GUI 唤醒通知，系统回执署名必须为「唤醒桥」，绝不冒充「豆包」发言
+    monkeypatch.setattr(wb, "_launch_gui_foreground", lambda *a, **k: True)
+    monkeypatch.setattr(
+        wb,
+        "_cua_deliver_prompt",
+        lambda *a, **k: {"ok": False, "delivered": False, "clipboard_written": False, "reason": "skipped"},
+    )
+    code, _ = bridge.trigger_wake("doubao", {"message": "测试"}, sync=True)
+    assert code == 200
+    assert posted[-1][1]["sender"] == "唤醒桥"
+    assert posted[-1][1]["agent_id"] == "wake_bridge"
+
+
+def test_desktop_ensure_wake_bridge_running_has_path_import(monkeypatch):
+    from terails import desktop
+
+    spawned: list[list[str]] = []
+
+    class DummySock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def connect_ex(self, addr):
+            return 1  # 模拟 8788 未监听
+
+    monkeypatch.setattr(desktop.socket, "socket", lambda *a, **k: DummySock())
+    import subprocess as _sp
+
+    monkeypatch.setattr(_sp, "Popen", lambda cmd, **k: spawned.append(list(cmd)))
+    desktop._ensure_wake_bridge_running(port=18788)
+    assert spawned and any("wake_bridge.py" in part for part in spawned[0])
