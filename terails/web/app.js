@@ -1565,53 +1565,72 @@ function renderCollabTasks() {
     box.innerHTML = `<div class="empty-tip">暂无任务</div>`;
     return;
   }
-  box.innerHTML = tasks
-    .slice(0, 12)
-    .map((task) => {
-      const status = task.status || "pending";
-      const holder = task.claimed_by || "";
-      const remaining = Number(task.remaining_s || 0);
-      /* scope 渲染成紧凑文件微胶囊：只留文件名，完整路径进 title，长目录不再挤成一团 */
-      const pills = (task.scope || [])
-        .map((raw) => {
-          const text = String(raw || "").trim();
-          if (!text) return "";
-          return `<span class="scope-pill mono" title="${escapeHtml(text)}">${escapeHtml(collabBaseName(text))}</span>`;
-        })
-        .filter(Boolean)
-        .join("");
-      /* 指名与回落（T-09）：指名了才显示徽标，回落被关掉时用虚线版提示「只等它」 */
-      const pref = String(task.preferred_agent || "").trim();
-      const fallbackAllowed = task.allow_provider_fallback !== false;
-      const prefTag = pref
-        ? `<span class="task-pref-tag${fallbackAllowed ? "" : " no-fallback"}" title="${
-            fallbackAllowed ? "指名优先；不可达时按能力回落" : "指名优先；不可达时排队等待，不回落"
-          }">指名 ${escapeHtml(collabAgentLabel(pref))}${fallbackAllowed ? "" : " · 不回落"}</span>`
-        : "";
-      const meta = [
-        holder ? `持有 ${holder}` : "",
-        status === "running" && remaining ? `剩余 ${fmtCollabSeconds(remaining)}` : "",
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      const progress = status === "running" ? collabTaskProgress(task) : null;
-      const bar = progress
-        ? `<span class="task-remain${progress.pct < 15 ? " is-hot" : progress.pct < 40 ? " is-warm" : ""}" aria-hidden="true"><i style="width:${progress.pct.toFixed(1)}%"></i></span>`
-        : "";
-      return `<div class="collab-task-card status-${escapeHtml(status)}">
-        <div class="collab-task-row">
-          <span class="collab-task-id mono">${escapeHtml(task.task_id || "")}</span>
-          <span class="collab-task-status">${escapeHtml(collabTaskStatusText(status))}</span>
-        </div>
+  const renderCard = (task) => {
+    const status = task.status || "pending";
+    const holder = task.claimed_by || "";
+    const remaining = Number(task.remaining_s || 0);
+    const allScopes = (task.scope || []).map((raw) => String(raw || "").trim()).filter(Boolean);
+    const shownScopes = allScopes.slice(0, 3);
+    const extraCount = allScopes.length - shownScopes.length;
+    const pills =
+      shownScopes
+        .map((text) => `<span class="scope-pill mono" title="${escapeHtml(text)}">${escapeHtml(collabBaseName(text))}</span>`)
+        .join("") +
+      (extraCount > 0
+        ? `<span class="scope-pill mono" title="${escapeHtml(allScopes.join("\n"))}">+${extraCount}</span>`
+        : "");
+    const pref = String(task.preferred_agent || "").trim();
+    const fallbackAllowed = task.allow_provider_fallback !== false;
+    const prefTag = pref
+      ? `<span class="task-pref-tag${fallbackAllowed ? "" : " no-fallback"}" title="${
+          fallbackAllowed ? "指名优先；不可达时按能力回落" : "指名优先；不可达时排队等待，不回落"
+        }">指名 ${escapeHtml(collabAgentLabel(pref))}${fallbackAllowed ? "" : " · 不回落"}</span>`
+      : "";
+    const meta = [
+      holder ? `持有 ${holder}` : "",
+      status === "running" && remaining ? `剩余 ${fmtCollabSeconds(remaining)}` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const progress = status === "running" ? collabTaskProgress(task) : null;
+    const bar = progress
+      ? `<span class="task-remain${progress.pct < 15 ? " is-hot" : progress.pct < 40 ? " is-warm" : ""}" aria-hidden="true"><i style="width:${progress.pct.toFixed(1)}%"></i></span>`
+      : "";
+    const brief = String(task.goal || "").replace(/\s+/g, " ").trim();
+    const openAttr = status === "done" ? "" : " open";
+    return `<details class="collab-task-card status-${escapeHtml(status)}"${openAttr}>
+      <summary class="collab-task-summary">
+        <span class="collab-task-chevron" aria-hidden="true">▶</span>
+        <span class="collab-task-id mono">${escapeHtml(task.task_id || "")}</span>
+        <span class="collab-task-brief" title="${escapeHtml(brief)}">${escapeHtml(brief)}</span>
+        ${holder ? `<span class="collab-task-holder">${escapeHtml(holder)}</span>` : ""}
+        <span class="collab-task-status">${escapeHtml(collabTaskStatusText(status))}</span>
+      </summary>
+      <div class="collab-task-detail">
         <div class="collab-task-goal">${escapeHtml(task.goal || "")}</div>
         ${prefTag || pills ? `<div class="task-scope">${prefTag}${pills}</div>` : ""}
         ${meta ? `<div class="collab-task-meta">${escapeHtml(meta)}</div>` : ""}
         ${task.verify ? `<div class="collab-task-verify">验收：${escapeHtml(task.verify)}</div>` : ""}
         ${task.result ? `<div class="collab-task-verify">结果：${escapeHtml(task.result)}</div>` : ""}
-        ${bar}
-      </div>`;
-    })
-    .join("");
+      </div>
+      ${bar}
+    </details>`;
+  };
+  const active = tasks.filter((t) => (t.status || "pending") !== "done");
+  const done = tasks.filter((t) => (t.status || "pending") === "done");
+  const parts = [];
+  if (active.length) {
+    parts.push(active.map(renderCard).join(""));
+  }
+  if (done.length) {
+    parts.push(
+      `<details class="collab-task-done-group"${active.length ? "" : " open"}>
+        <summary><span>已完成任务 (${done.length})</span><span>点击展开 / 收起</span></summary>
+        <div class="collab-task-done-list">${done.slice(0, 16).map(renderCard).join("")}</div>
+      </details>`
+    );
+  }
+  box.innerHTML = parts.join("");
 }
 
 function renderCollabDecisions() {
@@ -1962,12 +1981,12 @@ async function wakeCollabAgent(btn) {
     });
     const wsN = Number(res?.ws_delivered || 0);
     const hookOk = Boolean(res?.webhook_ok);
-    if (wsN > 0) {
+    if (hookOk) {
+      setStatus(`✓ 已通过本地唤醒桥自动触发 ${name}`);
+      showAppToast(`⚡ 已自动触发 ${name} 唤醒`, { tone: "ok" });
+    } else if (wsN > 0) {
       setStatus(`✓ 已唤醒 ${name}：WS 实时推送到 ${wsN} 个长连接`);
       showAppToast(`已唤醒 ${name} · WS 实时送达`, { tone: "ok" });
-    } else if (hookOk) {
-      setStatus(`✓ 已唤醒 ${name}：webhook 已投递`);
-      showAppToast(`已唤醒 ${name} · webhook 已投递`, { tone: "ok" });
     } else if (res?.wake_prompt) {
       /* 静默复制：口令直接进剪贴板，界面上只冒一句 3 秒提示，绝不弹窗挡住列表 */
       const copied = await copyTextToClipboard(res.wake_prompt);

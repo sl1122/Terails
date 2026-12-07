@@ -380,6 +380,7 @@ class WakeBridge:
                 )
             return
 
+        started_iso = datetime.now().isoformat(timespec="seconds")
         try:
             if self._runner is not None:
                 res = self._runner(cmd, cwd=ws, env=env, timeout=self.timeout_s)
@@ -414,6 +415,9 @@ class WakeBridge:
             ok = res.returncode == 0
             status = "done" if ok else f"exit_{res.returncode}"
             self._state[spec.agent_id].update({"last_status": status, "last_summary": snippet[:200]})
+            # 若无头 Agent 本次执行正常退出且已主动在群聊发过双层回报，唤醒桥不再重复刷第二条截断摘要
+            if ok and self._runner is None and self._agent_posted_since(base, ws, spec, started_iso):
+                return
             if ok:
                 summary = f"{spec.name} 已被本地唤醒桥自动拉起并完成执行。\n摘要：{snippet[:180] or '已完成'}"
             else:
@@ -443,6 +447,26 @@ class WakeBridge:
                 user_summary=f"{spec.name} 自动唤醒异常：{exc}",
                 audit_evidence=f"exception={exc!r}",
             )
+
+    def _agent_posted_since(self, base: str, workspace: str, spec: AgentSpec, since_iso: str) -> bool:
+        try:
+            import urllib.parse
+
+            q = urllib.parse.urlencode({"workspace": workspace, "limit": 8})
+            with urllib.request.urlopen(f"{base}/api/collab/messages?{q}", timeout=4.0) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            targets = {spec.agent_id.lower(), spec.name.lower()}
+            for msg in data.get("messages") or []:
+                created = str(msg.get("created_at") or "")
+                if created < since_iso:
+                    continue
+                sid = str(msg.get("sender_id") or "").strip().lower()
+                aname = str(msg.get("agent_name") or "").strip().lower()
+                if sid in targets or aname in targets:
+                    return True
+        except Exception:
+            return False
+        return False
 
     def _report(
         self,
