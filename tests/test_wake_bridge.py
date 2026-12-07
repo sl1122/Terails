@@ -82,3 +82,40 @@ def test_wake_bridge_rejects_concurrent_reentry_and_unknown_agent(tmp_path):
             break
         time.sleep(0.05)
     assert bridge.health()["agents"]["daweibayu"]["busy"] is False
+
+
+def test_wake_bridge_codebuddy_json_extract_and_app_launch_specs(tmp_path):
+    posted: list[tuple[str, dict]] = []
+
+    def fake_runner(cmd, *, cwd, env, timeout):
+        assert env.get("ELECTRON_RUN_AS_NODE") == "1"
+        assert "--cli" in cmd and "-y" in cmd and "--add-dir" in cmd
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout='{"type":"result","subtype":"success","is_error":false,"result":"收到，已接入总线"}',
+            stderr="",
+        )
+
+    bridge = wb.WakeBridge(
+        workspace=str(tmp_path),
+        bridge_port=18790,
+        terails_url="http://127.0.0.1:18766",
+        agents=["codebuddy", "workbuddy", "doubao"],
+        runner=fake_runner,
+        post_fn=lambda u, p, t=5.0: (posted.append((u, p)) or (True, "{}")),
+    )
+
+    code, data = bridge.trigger_wake("codebuddy", {"message": "报到"}, sync=True)
+    assert code == 200 and data["status"] == "done"
+    msg_posts = [p for u, p in posted if u.endswith("/api/collab/message")]
+    assert len(msg_posts) == 1
+    assert "收到，已接入总线" in msg_posts[0]["user_summary"]
+
+    # 豆包与 WorkBuddy 配置为唤醒即打开桌面程序（fire_and_forget=True）
+    assert bridge.specs["doubao"].fire_and_forget is True
+    assert bridge.specs["workbuddy"].fire_and_forget is True
+    db_cmd, _ = bridge.specs["doubao"].build_cmd("hi", str(tmp_path))
+    wb_cmd, _ = bridge.specs["workbuddy"].build_cmd("hi", str(tmp_path))
+    assert db_cmd[0].endswith("Doubao.exe")
+    assert wb_cmd[0].endswith("WorkBuddy-app.exe")

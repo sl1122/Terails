@@ -90,34 +90,39 @@ def _build_daweibayu_cmd(prompt: str, workspace: str) -> tuple[list[str], dict[s
     return cmd, env
 
 
-def _build_workbuddy_cmd(prompt: str, workspace: str) -> tuple[list[str], dict[str, str]]:
-    node_root = Path.home() / ".workbuddy" / "binaries" / "node"
-    node_dir = _find_latest_dir(node_root, str(node_root / "versions" / "22.23.4-6"))
-    if (node_dir / "node.exe").exists():
-        default_node = str(node_dir / "node.exe")
-    else:
-        ver_dir = _find_latest_dir(node_root / "versions", str(node_root / "versions" / "22.23.4-6"))
-        default_node = str(ver_dir / "node.exe")
-    node_exe = os.environ.get("TERAILS_WORKBUDDY_NODE", default_node)
-    wb_ver = _find_latest_dir(Path("D:/workbuddy/versions"), "D:/workbuddy/versions/5.12.3")
-    codebuddy_bin = os.environ.get(
-        "TERAILS_CODEBUDDY_BIN",
-        str(wb_ver / "resources" / "app.asar.unpacked" / "cli" / "dist" / "codebuddy-lite-wb.mjs"),
+def _build_codebuddy_cmd(prompt: str, workspace: str) -> tuple[list[str], dict[str, str]]:
+    exe = os.environ.get("TERAILS_CODEBUDDY_EXE", r"D:\workbuddy\CodeBuddy CN\CodeBuddy CN.exe")
+    cli_js = os.environ.get(
+        "TERAILS_CODEBUDDY_CLI_JS",
+        str(Path(exe).parent / "resources" / "app" / "out" / "cli.js"),
     )
+    env = os.environ.copy()
+    env["ELECTRON_RUN_AS_NODE"] = "1"
     cmd = [
-        node_exe,
-        codebuddy_bin,
+        exe,
+        cli_js,
+        "--cli",
+        "--",
         "-p",
         prompt,
         "--output-format",
         "json",
         "-y",
-        "--max-turns",
-        "12",
         "--add-dir",
         workspace,
     ]
-    return cmd, os.environ.copy()
+    return cmd, env
+
+
+def _build_workbuddy_app_cmd(prompt: str, workspace: str) -> tuple[list[str], dict[str, str]]:
+    wb_ver = _find_latest_dir(Path("D:/workbuddy/versions"), "D:/workbuddy/versions/5.12.3")
+    exe = os.environ.get("TERAILS_WORKBUDDY_EXE", str(wb_ver / "WorkBuddy-app.exe"))
+    return [exe], os.environ.copy()
+
+
+def _build_doubao_app_cmd(prompt: str, workspace: str) -> tuple[list[str], dict[str, str]]:
+    exe = os.environ.get("TERAILS_DOUBAO_EXE", r"D:\豆包\Doubao\app\Doubao.exe")
+    return [exe], os.environ.copy()
 
 
 def _build_traecode_cmd(prompt: str, workspace: str) -> tuple[list[str], dict[str, str]]:
@@ -130,15 +135,15 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
     "daweibayu": AgentSpec(
         agent_id="daweibayu",
         name="大尾巴鱼",
-        role="深度排查与执行 Agent（DeepSeek Harness）",
+        role="深度排查与执行 Agent（DeepSeek Harness 无头）",
         build_cmd=_build_daweibayu_cmd,
         fire_and_forget=False,
     ),
-    "workbuddy": AgentSpec(
-        agent_id="workbuddy",
-        name="WorkBuddy",
-        role="前端与界面精雕 Agent（CodeBuddy CLI）",
-        build_cmd=_build_workbuddy_cmd,
+    "codebuddy": AgentSpec(
+        agent_id="codebuddy",
+        name="CodeBuddy",
+        role="全栈与前端执行 Agent（CodeBuddy CN 无头）",
+        build_cmd=_build_codebuddy_cmd,
         fire_and_forget=False,
     ),
     "traecode": AgentSpec(
@@ -146,6 +151,20 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         name="TraeCode",
         role="后端与架构开发 Agent（Trae CN CLI）",
         build_cmd=_build_traecode_cmd,
+        fire_and_forget=True,
+    ),
+    "workbuddy": AgentSpec(
+        agent_id="workbuddy",
+        name="WorkBuddy",
+        role="前端与界面精雕 Agent（唤醒即打开程序）",
+        build_cmd=_build_workbuddy_app_cmd,
+        fire_and_forget=True,
+    ),
+    "doubao": AgentSpec(
+        agent_id="doubao",
+        name="豆包",
+        role="质量校核与发版终验官（唤醒即打开程序）",
+        build_cmd=_build_doubao_app_cmd,
         fire_and_forget=True,
     ),
 }
@@ -378,7 +397,20 @@ class WakeBridge:
                 )
             stdout = (res.stdout or "").strip()
             stderr = (res.stderr or "").strip()
-            snippet = stdout[-320:] if stdout else stderr[-320:]
+            parsed_result = ""
+            if stdout:
+                # 优先提取 CodeBuddy JSON 输出里的 result 字段，避免整段 JSON 刷屏
+                for line in reversed(stdout.splitlines()):
+                    line_s = line.strip()
+                    if line_s.startswith("{") and line_s.endswith("}"):
+                        try:
+                            obj = json.loads(line_s)
+                            if isinstance(obj, dict) and obj.get("result"):
+                                parsed_result = str(obj["result"]).strip()
+                                break
+                        except Exception:
+                            pass
+            snippet = parsed_result or (stdout[-320:] if stdout else stderr[-320:])
             ok = res.returncode == 0
             status = "done" if ok else f"exit_{res.returncode}"
             self._state[spec.agent_id].update({"last_status": status, "last_summary": snippet[:200]})
@@ -479,7 +511,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_BRIDGE_PORT)
     parser.add_argument("--workspace", default=str(ROOT))
     parser.add_argument("--terails-url", default="")
-    parser.add_argument("--agents", default="daweibayu,workbuddy,traecode")
+    parser.add_argument("--agents", default="daweibayu,codebuddy,traecode,workbuddy,doubao")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S)
     parser.add_argument("--heartbeat-interval", type=float, default=60.0)
     args = parser.parse_args(argv)
