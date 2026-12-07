@@ -1598,13 +1598,29 @@ function renderCollabTasks() {
       : "";
     const brief = String(task.goal || "").replace(/\s+/g, " ").trim();
     const openAttr = status === "done" ? "" : " open";
-    return `<details class="collab-task-card status-${escapeHtml(status)}"${openAttr}>
+    const ownerKey = String(holder || pref || "").toLowerCase();
+    const roleClass = ownerKey.includes("trae")
+      ? " role-traecode"
+      : ownerKey.includes("workbuddy")
+      ? " role-workbuddy"
+      : ownerKey.includes("豆包") || ownerKey.includes("doubao")
+      ? " role-doubao"
+      : ownerKey.includes("antigravity")
+      ? " role-antigravity"
+      : ownerKey.includes("大尾巴鱼") || ownerKey.includes("daweibayu")
+      ? " role-daweibayu"
+      : ownerKey.includes("codebuddy")
+      ? " role-codebuddy"
+      : "";
+    return `<details class="collab-task-card status-${escapeHtml(status)}${roleClass}"${openAttr}>
       <summary class="collab-task-summary">
-        <span class="collab-task-chevron" aria-hidden="true">▶</span>
-        <span class="collab-task-id mono">${escapeHtml(task.task_id || "")}</span>
-        <span class="collab-task-brief" title="${escapeHtml(brief)}">${escapeHtml(brief)}</span>
-        ${holder ? `<span class="collab-task-holder">${escapeHtml(holder)}</span>` : ""}
-        <span class="collab-task-status">${escapeHtml(collabTaskStatusText(status))}</span>
+        <div class="collab-task-head-top">
+          <span class="collab-task-chevron" aria-hidden="true">▶</span>
+          <span class="collab-task-id mono">${escapeHtml(task.task_id || "")}</span>
+          ${holder ? `<span class="collab-task-holder">${escapeHtml(holder)}</span>` : ""}
+          <span class="collab-task-status">${escapeHtml(collabTaskStatusText(status))}</span>
+        </div>
+        <div class="collab-task-brief" title="${escapeHtml(brief)}">${escapeHtml(brief)}</div>
       </summary>
       <div class="collab-task-detail">
         <div class="collab-task-goal">${escapeHtml(task.goal || "")}</div>

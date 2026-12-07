@@ -44,7 +44,72 @@ class AgentSpec:
     role: str
     build_cmd: Callable[[str, str], tuple[list[str], dict[str, str]]]
     fire_and_forget: bool = False
+    launch_as_gui: bool = False
+    prelaunch_exe: Callable[[], str] | None = None
+    prelaunch_wait_s: float = 6.0
     meta: dict[str, Any] = field(default_factory=dict)
+
+
+def _is_process_running(image_name: str) -> bool:
+    if os.name != "nt" or not image_name:
+        return False
+    try:
+        res = subprocess.run(
+            ["tasklist", "/FI", f"IMAGENAME eq {image_name}", "/NH"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+        )
+        return image_name.lower() in (res.stdout or "").lower()
+    except Exception:
+        return False
+
+
+def _bring_window_front_by_keyword(keywords: tuple[str, ...]) -> bool:
+    if os.name != "nt" or not keywords:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        found: list[int] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _cb(hwnd: int, _lparam: int) -> bool:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            buf = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, buf, 256)
+            title = buf.value.lower()
+            if title and any(k.lower() in title for k in keywords):
+                found.append(hwnd)
+                return False
+            return True
+
+        user32.EnumWindows(_cb, 0)
+        if found:
+            hwnd = found[0]
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd)
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def _launch_gui_foreground(exe: str, keywords: tuple[str, ...] = ()) -> None:
+    """用 Windows Shell 原生方式等价双击前台拉起 GUI 程序，并尝试置顶窗口。"""
+    if os.name == "nt" and hasattr(os, "startfile"):
+        os.startfile(exe)  # type: ignore[attr-defined]
+    else:
+        subprocess.Popen([exe])
+    if keywords:
+        time.sleep(0.8)
+        _bring_window_front_by_keyword(keywords)
 
 
 def _find_latest_dir(parent: Path, fallback: str) -> Path:
@@ -142,9 +207,11 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
     "codebuddy": AgentSpec(
         agent_id="codebuddy",
         name="CodeBuddy",
-        role="全栈与前端执行 Agent（CodeBuddy CN 无头）",
+        role="全栈与前端执行 Agent（智能预热无头）",
         build_cmd=_build_codebuddy_cmd,
         fire_and_forget=False,
+        prelaunch_exe=lambda: os.environ.get("TERAILS_CODEBUDDY_EXE", r"D:\workbuddy\CodeBuddy CN\CodeBuddy CN.exe"),
+        prelaunch_wait_s=6.0,
     ),
     "traecode": AgentSpec(
         agent_id="traecode",
@@ -152,6 +219,9 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         role="后端与架构开发 Agent（Trae CN CLI）",
         build_cmd=_build_traecode_cmd,
         fire_and_forget=True,
+        prelaunch_exe=lambda: os.environ.get("TERAILS_TRAE_EXE", r"D:\进步\Trae CN\Trae CN.exe"),
+        prelaunch_wait_s=2.0,
+        meta={"window_keywords": ("trae",)},
     ),
     "workbuddy": AgentSpec(
         agent_id="workbuddy",
@@ -159,6 +229,8 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         role="前端与界面精雕 Agent（唤醒即打开程序）",
         build_cmd=_build_workbuddy_app_cmd,
         fire_and_forget=True,
+        launch_as_gui=True,
+        meta={"window_keywords": ("workbuddy",)},
     ),
     "doubao": AgentSpec(
         agent_id="doubao",
@@ -166,6 +238,8 @@ DEFAULT_SPECS: dict[str, AgentSpec] = {
         role="质量校核与发版终验官（唤醒即打开程序）",
         build_cmd=_build_doubao_app_cmd,
         fire_and_forget=True,
+        launch_as_gui=True,
+        meta={"window_keywords": ("豆包", "doubao")},
     ),
 }
 
@@ -358,16 +432,28 @@ class WakeBridge:
 
         if spec.fire_and_forget and self._runner is None:
             try:
-                subprocess.Popen(cmd, cwd=ws, env=env)
+                keywords = tuple(spec.meta.get("window_keywords") or ())
+                if spec.launch_as_gui:
+                    _launch_gui_foreground(cmd[0], keywords)
+                else:
+                    if spec.prelaunch_exe is not None:
+                        host_exe = spec.prelaunch_exe()
+                        if host_exe and Path(host_exe).exists() and not _is_process_running(Path(host_exe).name):
+                            _launch_gui_foreground(host_exe, keywords)
+                            time.sleep(max(0.5, spec.prelaunch_wait_s))
+                    subprocess.Popen(cmd, cwd=ws, env=env)
+                    if keywords:
+                        time.sleep(0.8)
+                        _bring_window_front_by_keyword(keywords)
                 self._state[spec.agent_id].update(
-                    {"last_status": "launched", "last_summary": f"已通过 CLI 拉起 {spec.name} 客户端"}
+                    {"last_status": "launched", "last_summary": f"已前台打开 {spec.name} 客户端"}
                 )
                 self._report(
                     base,
                     ws,
                     spec,
-                    user_summary=f"已通过本地唤醒桥拉起 {spec.name} 客户端窗口处理任务。",
-                    audit_evidence=f"mode=fire_and_forget | cmd={cmd[0]}",
+                    user_summary=f"已为你打开 {spec.name} 桌面客户端窗口。",
+                    audit_evidence=f"mode=gui_foreground | cmd={cmd[0]}",
                 )
             except Exception as exc:
                 self._state[spec.agent_id].update({"last_status": "error", "last_summary": str(exc)})
@@ -379,6 +465,16 @@ class WakeBridge:
                     audit_evidence=f"error={exc!r}",
                 )
             return
+
+        # 智能预热：如 CodeBuddy 宿主未运行，先启动宿主预热，再调用无头 CLI 提速并防冷启动超时
+        if self._runner is None and spec.prelaunch_exe is not None:
+            try:
+                host_exe = spec.prelaunch_exe()
+                if host_exe and Path(host_exe).exists() and not _is_process_running(Path(host_exe).name):
+                    _launch_gui_foreground(host_exe)
+                    time.sleep(max(1.0, spec.prelaunch_wait_s))
+            except Exception:
+                pass
 
         started_iso = datetime.now().isoformat(timespec="seconds")
         try:

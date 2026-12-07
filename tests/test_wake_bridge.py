@@ -112,9 +112,12 @@ def test_wake_bridge_codebuddy_json_extract_and_app_launch_specs(tmp_path):
     assert len(msg_posts) == 1
     assert "收到，已接入总线" in msg_posts[0]["user_summary"]
 
-    # 豆包与 WorkBuddy 配置为唤醒即打开桌面程序（fire_and_forget=True）
+    # 豆包与 WorkBuddy 配置为唤醒即前台打开桌面程序（fire_and_forget + launch_as_gui）
     assert bridge.specs["doubao"].fire_and_forget is True
+    assert bridge.specs["doubao"].launch_as_gui is True
     assert bridge.specs["workbuddy"].fire_and_forget is True
+    assert bridge.specs["workbuddy"].launch_as_gui is True
+    assert bridge.specs["codebuddy"].prelaunch_exe is not None
     db_cmd, _ = bridge.specs["doubao"].build_cmd("hi", str(tmp_path))
     wb_cmd, _ = bridge.specs["workbuddy"].build_cmd("hi", str(tmp_path))
     assert db_cmd[0].endswith("Doubao.exe")

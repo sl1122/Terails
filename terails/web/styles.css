@@ -2939,28 +2939,36 @@ table.attr-table th {
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
   border-left: 3px solid var(--fg-2);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--bg-2) 86%, transparent);
-  backdrop-filter: blur(8px);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-2) 88%, transparent);
+  backdrop-filter: blur(10px);
   padding: 0;
-  transition: border-color 180ms ease, background 180ms ease, opacity 180ms ease;
+  transition: border-color 180ms ease, background 180ms ease, opacity 180ms ease, transform 180ms ease;
 }
 
 .collab-task-card:hover {
-  border-color: color-mix(in srgb, var(--fg-2) 45%, transparent);
+  border-color: color-mix(in srgb, var(--fg-2) 48%, transparent);
   opacity: 1;
 }
 
 .collab-task-card.status-pending { border-left-color: var(--warn); border-style: dashed; border-left-style: solid; }
 .collab-task-card.status-running { border-left-color: var(--ok); }
-.collab-task-card.status-done { border-left-color: #3b82f6; opacity: 0.78; }
+.collab-task-card.status-done { border-left-color: #64748b; opacity: 0.86; }
 .collab-task-card.status-blocked { border-left-color: var(--danger); }
+
+/* 角色专属 3px 左侧身份色条 */
+.collab-task-card.role-antigravity { border-left-color: #f59e0b; }
+.collab-task-card.role-traecode { border-left-color: #38bdf8; }
+.collab-task-card.role-workbuddy { border-left-color: #10b981; }
+.collab-task-card.role-doubao { border-left-color: #a78bfa; }
+.collab-task-card.role-daweibayu { border-left-color: #fb7185; }
+.collab-task-card.role-codebuddy { border-left-color: #2dd4bf; }
 
 .collab-task-summary {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 9px;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
   cursor: pointer;
   list-style: none;
   user-select: none;
@@ -2968,6 +2976,13 @@ table.attr-table th {
 }
 
 .collab-task-summary::-webkit-details-marker { display: none; }
+
+.collab-task-head-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 
 .collab-task-chevron {
   font-size: 9px;
@@ -2980,25 +2995,50 @@ table.attr-table th {
   transform: rotate(90deg);
 }
 
-.collab-task-brief {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 11.5px;
-  color: var(--fg-1);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.collab-task-holder {
-  font-size: 10px;
-  color: var(--fg-2);
+.collab-task-id {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--fg-0);
+  letter-spacing: 0.02em;
   white-space: nowrap;
   flex-shrink: 0;
 }
 
+.collab-task-holder {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg-2) 14%, transparent);
+  color: var(--fg-1);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.collab-task-status {
+  margin-left: auto;
+  font-size: 10px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-3);
+  color: var(--fg-1);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.collab-task-brief {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 15px;
+}
+
 .collab-task-detail {
-  padding: 0 9px 9px;
+  padding: 6px 10px 9px;
   border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
 }
 
