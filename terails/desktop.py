@@ -272,19 +272,29 @@ def _ensure_wake_bridge_running(port: int = 8788) -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             if s.connect_ex(("127.0.0.1", port)) == 0:
                 return
-        bridge = Path(__file__).resolve().parent.parent / "tools" / "wake_bridge.py"
-        if not bridge.exists():
+        candidates = [
+            Path(__file__).resolve().parent.parent / "tools" / "wake_bridge.py",
+            Path.cwd() / "tools" / "wake_bridge.py",
+        ]
+        bridge = next((p for p in candidates if p.exists()), None)
+        if bridge is None:
             return
+        import shutil
         import subprocess
 
+        py_exe = sys.executable
+        if getattr(sys, "frozen", False):
+            py_exe = shutil.which("pythonw") or shutil.which("python") or ""
+            if not py_exe:
+                return
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if platform.system() == "Windows" else 0
         subprocess.Popen(
-            [sys.executable, str(bridge), "--port", str(port)],
+            [py_exe, str(bridge), "--port", str(port)],
             cwd=str(bridge.parent.parent),
             creationflags=flags,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[Terails] 自动伴随启动唤醒桥失败：{exc}")
 
 
 def main(argv: list[str] | None = None) -> int:

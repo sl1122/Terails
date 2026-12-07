@@ -272,3 +272,51 @@ def test_fire_and_forget_gui_wake_uses_process_scan(tmp_path, monkeypatch):
     msg_posts = [p for u, p in posted if u.endswith("/api/collab/message")]
     assert len(msg_posts) == 1
     assert "foreground_confirmed=true" in msg_posts[0]["audit_evidence"]
+
+
+def test_wake_bridge_ensure_std_streams_handles_none_stdout(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setattr(wb, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    wb._ensure_std_streams()
+    try:
+        assert sys.stdout is not None and sys.stderr is sys.stdout
+        assert sys.stdout.name.endswith("wake_bridge.log")
+    finally:
+        if sys.stdout is not None:
+            sys.stdout.close()
+
+
+def test_collab_global_agents_inherited_across_new_gis_workspace(tmp_path, monkeypatch):
+    from terails.core.collab import CollabStore
+
+    global_file = tmp_path / "global_agents.json"
+    monkeypatch.setenv("TERAILS_GLOBAL_AGENTS_FILE", str(global_file))
+    store = CollabStore()
+
+    ws_code = str(tmp_path / "repo_code")
+    ws_new_gis = str(tmp_path / "new_gis_project")
+    (tmp_path / "repo_code").mkdir()
+    (tmp_path / "new_gis_project").mkdir()
+
+    # 在旧代码工作区登记编队心跳与 wake_url
+    store.heartbeat(
+        ws_code,
+        {
+            "agent_id": "daweibayu",
+            "name": "大尾巴鱼",
+            "role": "深度排查 Agent",
+            "wake_url": "http://127.0.0.1:8788/wake/daweibayu",
+        },
+    )
+    assert global_file.exists()
+
+    # 切换到全新的空地理数据目录：编队与 wake_url 必须自动继承，不清空
+    snap = store.snapshot(ws_new_gis)
+    ids = {a["agent_id"]: a for a in snap["agents"]}
+    assert "daweibayu" in ids
+    assert ids["daweibayu"]["wake_url"] == "http://127.0.0.1:8788/wake/daweibayu"
+    rec = store.get_agent(ws_new_gis, "daweibayu")
+    assert rec is not None and rec["wake_url"] == "http://127.0.0.1:8788/wake/daweibayu"

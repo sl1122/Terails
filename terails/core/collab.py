@@ -321,7 +321,69 @@ class CollabStore:
             if not via_ws and key not in self._ws_online:
                 self._ws_seen.discard(key)
             self._write_json(path, data)
+            self._mirror_global_agent(agent_id, record)
             return record
+
+    def _global_agents_path(self) -> Path | None:
+        """机器级全局编队名册（借鉴 Magpie 全局网关理念：切换任意新地理数据工作区不清空编队与 wake_url）。
+
+        测试环境（PYTEST_CURRENT_TEST）默认关闭以保持单测绝对隔离，除非显式通过
+        TERAILS_GLOBAL_AGENTS_FILE 指定临时路径。
+        """
+        override = str(os.environ.get("TERAILS_GLOBAL_AGENTS_FILE") or "").strip()
+        if override:
+            if override.lower() in {"off", "none", "0", "false"}:
+                return None
+            return Path(override)
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return None
+        return Path.home() / ".terails" / "global_agents.json"
+
+    def _mirror_global_agent(self, agent_id: str, record: dict[str, Any]) -> None:
+        gpath = self._global_agents_path()
+        if gpath is None:
+            return
+        try:
+            gdata = self._read_json(gpath, {"agents": {}})
+            gagents = gdata.setdefault("agents", {})
+            gagents[agent_id] = dict(record)
+            self._write_json(gpath, gdata)
+        except Exception:
+            pass
+
+    def _load_merged_agents(self, workspace: str) -> dict[str, dict[str, Any]]:
+        """合并全局编队名册与当前工作区 agents.json：同 agent_id 保留 last_seen 较新者且保留有效 wake_url。"""
+        merged: dict[str, dict[str, Any]] = {}
+        gpath = self._global_agents_path()
+        if gpath is not None and gpath.exists():
+            g_agents = self._read_json(gpath, {"agents": {}}).get("agents", {})
+            if isinstance(g_agents, dict):
+                for aid, rec in g_agents.items():
+                    if isinstance(rec, dict):
+                        merged[str(aid)] = dict(rec)
+        local_agents = self._read_json(self._base_dir(workspace) / "agents.json", {"agents": {}}).get("agents", {})
+        if isinstance(local_agents, dict):
+            for aid, rec in local_agents.items():
+                if not isinstance(rec, dict):
+                    continue
+                key = str(aid)
+                prev = merged.get(key)
+                if not prev:
+                    merged[key] = dict(rec)
+                    continue
+                t_local = _parse_iso(str(rec.get("last_seen") or ""))
+                t_global = _parse_iso(str(prev.get("last_seen") or ""))
+                if t_local and (not t_global or t_local >= t_global):
+                    chosen = dict(rec)
+                    if not chosen.get("wake_url") and prev.get("wake_url"):
+                        chosen["wake_url"] = prev["wake_url"]
+                    merged[key] = chosen
+                else:
+                    chosen = dict(prev)
+                    if not chosen.get("wake_url") and rec.get("wake_url"):
+                        chosen["wake_url"] = rec["wake_url"]
+                    merged[key] = chosen
+        return merged
 
     def set_ws_presence(
         self,
@@ -716,7 +778,7 @@ class CollabStore:
         return data
 
     def _agent_record(self, workspace: str, owner: str) -> dict[str, Any] | None:
-        agents = self._read_json(self._base_dir(workspace) / "agents.json", {"agents": {}}).get("agents", {})
+        agents = self._load_merged_agents(workspace)
         key = str(owner or "").strip()
         if key in agents:
             return agents[key]
@@ -1206,7 +1268,7 @@ class CollabStore:
     def snapshot(self, workspace: str, message_limit: int = 60) -> dict[str, Any]:
         with self._lock:
             base = self._base_dir(workspace)
-            agents_raw = self._read_json(base / "agents.json", {"agents": {}}).get("agents", {})
+            agents_raw = self._load_merged_agents(workspace)
             leases_data = self._load_leases(workspace)
             leases_raw = leases_data.get("leases", {})
             artifacts_raw = self._read_json(base / "registry.json", {"artifacts": {}}).get("artifacts", {})

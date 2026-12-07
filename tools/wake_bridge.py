@@ -37,6 +37,40 @@ DEFAULT_BRIDGE_PORT = 8788
 DEFAULT_TIMEOUT_S = 900
 
 
+def _ensure_std_streams() -> None:
+    """pythonw.exe 无控制台拉起时 stdout/stderr 为 None，重定向到 wake_bridge.log 防止 print 静默崩溃。"""
+    if sys.stdout is None or sys.stderr is None:
+        log_file = None
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            log_file = open(STATE_DIR / "wake_bridge.log", "a", encoding="utf-8")
+        except OSError:
+            try:
+                log_file = open(STATE_DIR / f"wake_bridge_{os.getpid()}.log", "a", encoding="utf-8")
+            except OSError:
+                log_file = open(os.devnull, "w", encoding="utf-8")
+        if sys.stdout is None:
+            sys.stdout = log_file
+        if sys.stderr is None:
+            sys.stderr = log_file
+
+
+def _set_keep_awake(active: bool) -> bool:
+    """借鉴 Magpie Keep-Awake 机制：有唤醒任务执行时防止 Windows 系统自动休眠断联。"""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        ES_CONTINUOUS = 0x80000000
+        ES_SYSTEM_REQUIRED = 0x00000001
+        flags = (ES_CONTINUOUS | ES_SYSTEM_REQUIRED) if active else ES_CONTINUOUS
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+        return True
+    except Exception:
+        return False
+
+
 @dataclass
 class AgentSpec:
     agent_id: str
@@ -624,11 +658,14 @@ class WakeBridge:
         self._state[aid].update({"busy": True, "last_wake_at": now, "last_status": "running"})
 
         def _worker() -> None:
+            _set_keep_awake(True)
             try:
                 self._execute_wake(spec, payload)
             finally:
                 self._state[aid]["busy"] = False
                 lock.release()
+                if not any(s.get("busy") for s in self._state.values()):
+                    _set_keep_awake(False)
 
         if sync:
             _worker()
@@ -863,6 +900,7 @@ def make_handler(bridge: WakeBridge) -> type[BaseHTTPRequestHandler]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _ensure_std_streams()
     parser = argparse.ArgumentParser(description="Terails 本地多 Agent 统一唤醒桥")
     parser.add_argument("--host", default=DEFAULT_BRIDGE_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_BRIDGE_PORT)
