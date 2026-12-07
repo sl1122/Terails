@@ -52,7 +52,11 @@ jobs:
       - name: Package portable ZIP & SHA256
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_type }}" -eq "tag" ? "${{ github.ref_name }}" : "${{ inputs.release_tag }}"
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } else {
+            $tag = "${{ inputs.release_tag }}"
+          }
           if (-not $tag) {
             $sha = (git rev-parse --short HEAD).Trim()
             $tag = "dev-$sha"
