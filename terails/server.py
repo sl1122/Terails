@@ -931,6 +931,7 @@ class CollabHeartbeatRequest(BaseModel):
     task: str | None = None
     tokens: int | None = Field(default=None, ge=0)
     wake_url: str | None = None
+    session_id: str | None = None
 
 
 class CollabLeaseAcquireRequest(BaseModel):
@@ -939,12 +940,14 @@ class CollabLeaseAcquireRequest(BaseModel):
     owner: str = Field(..., min_length=1)
     ttl_s: int = Field(default=900, ge=30, le=86400)
     reason: str = ""
+    session_id: str = ""
 
 
 class CollabLeaseActionRequest(BaseModel):
     workspace: str = ""
     resource: str = Field(..., min_length=1)
     owner: str = Field(..., min_length=1)
+    session_id: str = ""
 
 
 class CollabLeaseCheckRequest(BaseModel):
@@ -1266,20 +1269,20 @@ async def api_collab_heartbeat(req: CollabHeartbeatRequest) -> dict[str, Any]:
 async def api_collab_lease_acquire(req: CollabLeaseAcquireRequest) -> dict[str, Any]:
     ws = _collab_workspace(req.workspace)
     return await asyncio.to_thread(
-        collab_store.acquire_lease, ws, req.resource, req.owner, req.ttl_s, req.reason
+        collab_store.acquire_lease, ws, req.resource, req.owner, req.ttl_s, req.reason, req.session_id
     )
 
 
 @app.post("/api/collab/lease/renew")
 async def api_collab_lease_renew(req: CollabLeaseActionRequest) -> dict[str, Any]:
     ws = _collab_workspace(req.workspace)
-    return await asyncio.to_thread(collab_store.renew_lease, ws, req.resource, req.owner)
+    return await asyncio.to_thread(collab_store.renew_lease, ws, req.resource, req.owner, req.session_id)
 
 
 @app.post("/api/collab/lease/release")
 async def api_collab_lease_release(req: CollabLeaseActionRequest) -> dict[str, Any]:
     ws = _collab_workspace(req.workspace)
-    return await asyncio.to_thread(collab_store.release_lease, ws, req.resource, req.owner)
+    return await asyncio.to_thread(collab_store.release_lease, ws, req.resource, req.owner, req.session_id)
 
 
 @app.post("/api/collab/lease/check")
@@ -1512,10 +1515,12 @@ async def _wake_agent(workspace: str, target: str, reason: str = "", task_id: st
     )
     await _broadcast_collab_message(rec)
     await control_bus.dispatch("collab_message", rec)
+    wake_mode = "ws" if ws_delivered > 0 else ("cli_webhook" if webhook_ok else "manual_copy")
     return {
         "ok": True,
         "target_agent_id": resolved_id,
         "agent_name": agent_name,
+        "wake_mode": wake_mode,
         "ws_delivered": ws_delivered,
         "webhook_ok": webhook_ok,
         "enqueued_inbox": True,

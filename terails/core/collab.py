@@ -297,12 +297,16 @@ class CollabStore:
             interval = int(keep("heartbeat_interval_s", 0) or 0)
             requested_ttl = int(keep("presence_ttl_s", 0) or 0)
             ttl = max(requested_ttl or DEFAULT_PRESENCE_TTL_S, interval * 2 if interval else 0)
+            prev_sid = str(prev.get("session_id") or "").strip()
+            new_sid = str(keep("session_id") or "").strip()
+            session_switched = bool(prev_sid and new_sid and prev_sid != new_sid)
             record = {
                 "agent_id": agent_id,
                 "name": str(agent.get("name") or prev.get("name") or agent_id),
                 "role": str(agent.get("role") or prev.get("role") or "执行 Agent"),
                 "model": str(agent.get("model") or prev.get("model") or ""),
                 "client": str(agent.get("client") or prev.get("client") or ""),
+                "session_id": new_sid,
                 "integrated": bool(keep("integrated", True)),
                 "quota_status": str(keep("quota_status") or "ok"),
                 "presence_ttl_s": max(30, ttl),
@@ -322,6 +326,8 @@ class CollabStore:
                 self._ws_seen.discard(key)
             self._write_json(path, data)
             self._mirror_global_agent(agent_id, record)
+            if session_switched:
+                return {**record, "session_switched": True, "previous_session_id": prev_sid}
             return record
 
     def _global_agents_path(self) -> Path | None:
@@ -473,9 +479,11 @@ class CollabStore:
         owner: str,
         ttl_s: int = DEFAULT_LEASE_TTL_S,
         reason: str = "",
+        session_id: str = "",
     ) -> dict[str, Any]:
         resource = str(resource).strip()
         owner = str(owner).strip()
+        sid = str(session_id or "").strip()
         if not resource or not owner:
             return {"ok": False, "error": "resource 与 owner 不能为空"}
         ttl = max(30, int(ttl_s or DEFAULT_LEASE_TTL_S))
@@ -484,21 +492,38 @@ class CollabStore:
             self._purge_expired(data)
             leases = data["leases"]
             current = leases.get(resource)
-            if current and current.get("owner") != owner:
-                data["conflicts"] = int(data.get("conflicts", 0)) + 1
-                self._write_json(self._leases_path(workspace), data)
-                return {
-                    "ok": False,
-                    "conflict": True,
-                    "resource": resource,
-                    "owner": current.get("owner"),
-                    "expires_at": current.get("expires_at"),
-                    "error": f"资源已被 {current.get('owner')} 持有写租约",
-                }
+            if current:
+                cur_owner = str(current.get("owner") or "")
+                cur_sid = str(current.get("session_id") or "").strip()
+                if cur_owner != owner:
+                    data["conflicts"] = int(data.get("conflicts", 0)) + 1
+                    self._write_json(self._leases_path(workspace), data)
+                    return {
+                        "ok": False,
+                        "conflict": True,
+                        "resource": resource,
+                        "owner": cur_owner,
+                        "expires_at": current.get("expires_at"),
+                        "error": f"资源已被 {cur_owner} 持有写租约",
+                    }
+                if cur_sid and sid and cur_sid != sid:
+                    data["conflicts"] = int(data.get("conflicts", 0)) + 1
+                    self._write_json(self._leases_path(workspace), data)
+                    return {
+                        "ok": False,
+                        "conflict": True,
+                        "same_agent_session_conflict": True,
+                        "resource": resource,
+                        "owner": cur_owner,
+                        "session_id": cur_sid,
+                        "expires_at": current.get("expires_at"),
+                        "error": f"资源正由同 Agent（{cur_owner}）的另一个对话（session={cur_sid}）占用，请切回原对话或新建独立 worktree",
+                    }
             now = _now()
             record = {
                 "resource": resource,
                 "owner": owner,
+                "session_id": sid or (str(current.get("session_id") or "") if current else ""),
                 "mode": "write",
                 "reason": str(reason or ""),
                 "acquired_at": current.get("acquired_at") if current else _iso(now),
@@ -511,13 +536,17 @@ class CollabStore:
             self._touch_agent(workspace, owner)
             return {"ok": True, "lease": record}
 
-    def renew_lease(self, workspace: str, resource: str, owner: str) -> dict[str, Any]:
+    def renew_lease(self, workspace: str, resource: str, owner: str, session_id: str = "") -> dict[str, Any]:
+        sid = str(session_id or "").strip()
         with self._lock:
             data = self._load_leases(workspace)
             self._purge_expired(data)
             lease = data["leases"].get(str(resource).strip())
             if not lease or lease.get("owner") != owner:
                 return {"ok": False, "error": "未找到属于该 Agent 的有效租约"}
+            cur_sid = str(lease.get("session_id") or "").strip()
+            if cur_sid and sid and cur_sid != sid:
+                return {"ok": False, "error": f"租约属于同 Agent 的另一个对话（session={cur_sid}），拒绝越权续租"}
             now = _now()
             lease["heartbeat_at"] = _iso(now)
             lease["expires_at"] = _iso(now + timedelta(seconds=int(lease.get("ttl_s") or DEFAULT_LEASE_TTL_S)))
@@ -525,7 +554,8 @@ class CollabStore:
             self._touch_agent(workspace, owner)
             return {"ok": True, "lease": lease}
 
-    def release_lease(self, workspace: str, resource: str, owner: str) -> dict[str, Any]:
+    def release_lease(self, workspace: str, resource: str, owner: str, session_id: str = "") -> dict[str, Any]:
+        sid = str(session_id or "").strip()
         with self._lock:
             data = self._load_leases(workspace)
             self._purge_expired(data)
@@ -535,6 +565,9 @@ class CollabStore:
                 return {"ok": True, "released": False}
             if lease.get("owner") != owner:
                 return {"ok": False, "error": "租约持有者不匹配，拒绝释放"}
+            cur_sid = str(lease.get("session_id") or "").strip()
+            if cur_sid and sid and cur_sid != sid:
+                return {"ok": False, "error": f"租约属于同 Agent 的另一个对话（session={cur_sid}），拒绝越权释放"}
             data["leases"].pop(key, None)
             self._write_json(self._leases_path(workspace), data)
             self._touch_agent(workspace, owner)

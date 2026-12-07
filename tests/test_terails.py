@@ -896,3 +896,46 @@ def test_preview_file_route_and_1x2_vector_faceting(tmp_path):
     assert body.get("ok") is True
     assert body.get("layout_mode") == "1x2"
 
+
+def test_session_id_lease_isolation_and_honest_wake_mode(tmp_path):
+    """防同 Agent 多对话互踩（session_id 租约隔离 + 心跳切换告警）与诚实 wake_mode 分流测试。"""
+    from fastapi.testclient import TestClient
+    from terails.server import app
+
+    client = TestClient(app)
+    ws = str(tmp_path)
+
+    # 1. 心跳切换 session_id 应显式告警
+    h1 = client.post("/api/collab/heartbeat", json={"workspace": ws, "agent_id": "antigravity", "name": "Antigravity", "session_id": "conv-A"})
+    assert h1.status_code == 200 and not h1.json()["agent"].get("session_switched")
+    h2 = client.post("/api/collab/heartbeat", json={"workspace": ws, "agent_id": "antigravity", "name": "Antigravity", "session_id": "conv-B"})
+    assert h2.status_code == 200 and h2.json()["agent"].get("session_switched") is True
+    assert h2.json()["agent"].get("previous_session_id") == "conv-A"
+
+    # 2. 同 owner 不同 session_id 申请同一资源写租约必须冲突拦截
+    l1 = client.post("/api/collab/lease/acquire", json={"workspace": ws, "resource": "terails/server.py", "owner": "Antigravity", "session_id": "conv-A"})
+    assert l1.status_code == 200 and l1.json()["ok"] is True
+
+    l2 = client.post("/api/collab/lease/acquire", json={"workspace": ws, "resource": "terails/server.py", "owner": "Antigravity", "session_id": "conv-B"})
+    assert l2.status_code == 200 and l2.json()["ok"] is False
+    assert l2.json().get("same_agent_session_conflict") is True
+
+    # 3. 同一 session_id 可正常重入续租与释放；不同 session_id 禁止越权释放
+    r_bad = client.post("/api/collab/lease/release", json={"workspace": ws, "resource": "terails/server.py", "owner": "Antigravity", "session_id": "conv-B"})
+    assert r_bad.status_code == 200 and r_bad.json()["ok"] is False
+
+    l1_re = client.post("/api/collab/lease/acquire", json={"workspace": ws, "resource": "terails/server.py", "owner": "Antigravity", "session_id": "conv-A"})
+    assert l1_re.status_code == 200 and l1_re.json()["ok"] is True
+
+    r_ok = client.post("/api/collab/lease/release", json={"workspace": ws, "resource": "terails/server.py", "owner": "Antigravity", "session_id": "conv-A"})
+    assert r_ok.status_code == 200 and r_ok.json()["ok"] is True and r_ok.json()["released"] is True
+
+    # 4. 无 WS、无 webhook 的桌面交互 Agent 唤醒应诚实返回 wake_mode="manual_copy"
+    w = client.post("/api/collab/wake", json={"workspace": ws, "target_agent_id": "antigravity", "reason": "请接手检查", "task_id": "T-99"})
+    assert w.status_code == 200
+    wbody = w.json()
+    assert wbody["ok"] is True
+    assert wbody["wake_mode"] == "manual_copy"
+    assert "T-99" in wbody["wake_prompt"]
+
+

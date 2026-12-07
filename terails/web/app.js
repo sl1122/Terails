@@ -2014,11 +2014,11 @@ async function wakeCollabAgent(btn) {
       const copied = await copyTextToClipboard(res.wake_prompt);
       if (!copied) {
         queueClipboardRetry(res.wake_prompt);
-        setStatus(`⚠ ${name} 未实时送达：口令已暂存，点一下界面任意处即复制`);
-        showAppToast(`口令已暂存 · 点一下界面即可复制`, { tone: "warn", seconds: 4 });
+        setStatus(`📋 ${name} 需手动贴入对话：派单指令已暂存，点界面任意处即可复制`);
+        showAppToast(`派单指令已暂存 · 点界面即可复制贴入 ${name}`, { tone: "warn", seconds: 4 });
       } else {
-        setStatus(`⚠ ${name} 无长连接、未配 webhook；唤醒口令已复制到剪贴板`);
-        showAppToast(`已复制唤醒口令 · 粘到 ${name} 的会话即可`, { tone: "warn", seconds: 4 });
+        setStatus(`✓ 已复制 ${name} 派单指令，请直接粘贴到目标对话窗口`);
+        showAppToast(`✓ 已复制派单指令 · 粘贴到 ${name} 目标对话即可`, { tone: "ok", seconds: 4 });
       }
     } else {
       setStatus(`⚠ ${name} 未确认送达（已入收件箱兜底）`);
