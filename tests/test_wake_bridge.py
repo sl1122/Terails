@@ -177,7 +177,7 @@ def test_launch_gui_foreground_retries_until_foreground(monkeypatch):
         finder_calls.append((process_names, keywords))
         return hwnds.pop(0) if hwnds else 0
 
-    monkeypatch.setattr(wb.sys, "platform", "win32")
+    monkeypatch.setattr(wb.os, "name", "nt")
     monkeypatch.setattr(wb.os, "startfile", lambda path: launched.append(path), raising=False)
     monkeypatch.setattr(wb, "_find_main_window_hwnd", fake_finder)
     monkeypatch.setattr(wb, "_force_foreground_window", lambda hwnd: int(hwnd) == 4242)
@@ -211,7 +211,7 @@ def test_launch_gui_foreground_gives_up_after_timeout(monkeypatch):
         calls["n"] += 1
         return 0
 
-    monkeypatch.setattr(wb.sys, "platform", "win32")
+    monkeypatch.setattr(wb.os, "name", "nt")
     monkeypatch.setattr(wb.os, "startfile", lambda _path: None, raising=False)
     monkeypatch.setattr(wb.time, "monotonic", fake_monotonic)
     monkeypatch.setattr(wb.time, "sleep", lambda _s: None)
@@ -229,7 +229,7 @@ def test_is_process_running_quotes_image_names_with_spaces(monkeypatch):
         seen.append(list(cmd))
         return subprocess.CompletedProcess(cmd, 0, stdout="Trae CN.exe  1234 Console  1  100 K", stderr="")
 
-    monkeypatch.setattr(wb.sys, "platform", "win32")
+    monkeypatch.setattr(wb.os, "name", "nt")
     monkeypatch.setattr(wb.subprocess, "run", fake_run)
     assert wb._is_process_running("Trae CN.exe") is True
     assert seen[0][2] == 'IMAGENAME eq "Trae CN.exe"'
