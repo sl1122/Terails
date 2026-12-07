@@ -1,0 +1,513 @@
+"""Terails 本地统一多 Agent 唤醒桥（零额外 API 费用）。
+
+监听本机 http://127.0.0.1:8788，向 Terails (/api/collab/heartbeat) 自动注册各外部
+Agent 的 wake_url；当 Terails 界面点击「⚡ 唤醒」或调度台一键授权派单时，带并发
+防重入锁与超时保护秒级拉起对应客户端的本地无头/CLI 入口，并将执行结果以双层人话
+卡片回传至 Terails 群聊。
+
+支持成员（均可走现有客户端登录额度）：
+- daweibayu : DeepSeek Harness (ELECTRON_RUN_AS_NODE=1 --profile headless)
+- workbuddy : CodeBuddy CLI (codebuddy -p -y --output-format json)
+- traecode  : Trae CN CLI (trae-cn.cmd chat -m agent --reuse-window)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable
+
+
+ROOT = Path(__file__).resolve().parent.parent
+STATE_DIR = Path.home() / ".terails"
+RUNTIME_FILE = STATE_DIR / "runtime.json"
+DEFAULT_BRIDGE_HOST = "127.0.0.1"
+DEFAULT_BRIDGE_PORT = 8788
+DEFAULT_TIMEOUT_S = 300
+
+
+@dataclass
+class AgentSpec:
+    agent_id: str
+    name: str
+    role: str
+    build_cmd: Callable[[str, str], tuple[list[str], dict[str, str]]]
+    fire_and_forget: bool = False
+    meta: dict[str, Any] = field(default_factory=dict)
+
+
+def _find_latest_dir(parent: Path, fallback: str) -> Path:
+    if parent.exists():
+        dirs = sorted((p for p in parent.iterdir() if p.is_dir()), reverse=True)
+        if dirs:
+            return dirs[0]
+    return Path(fallback)
+
+
+def _build_daweibayu_cmd(prompt: str, workspace: str) -> tuple[list[str], dict[str, str]]:
+    exe = os.environ.get(
+        "TERAILS_DSH_EXE",
+        str(Path.home() / "AppData" / "Local" / "Programs" / "DeepSeek Harness" / "DeepSeek Harness.exe"),
+    )
+    bin_js = os.environ.get(
+        "TERAILS_DSH_BIN",
+        str(
+            Path(exe).parent
+            / "resources"
+            / "app.asar"
+            / "dsh"
+            / "node_modules"
+            / "@deepseek-ai"
+            / "dsh"
+            / "lib"
+            / "bin.js"
+        ),
+    )
+    env = os.environ.copy()
+    env["ELECTRON_RUN_AS_NODE"] = "1"
+    cmd = [
+        exe,
+        bin_js,
+        "--profile",
+        "headless",
+        "--approval-policy",
+        "never",
+        "--permission-mode",
+        "danger-full-access",
+        prompt,
+    ]
+    return cmd, env
+
+
+def _build_workbuddy_cmd(prompt: str, workspace: str) -> tuple[list[str], dict[str, str]]:
+    node_root = Path.home() / ".workbuddy" / "binaries" / "node"
+    node_dir = _find_latest_dir(node_root, str(node_root / "versions" / "22.23.4-6"))
+    if (node_dir / "node.exe").exists():
+        default_node = str(node_dir / "node.exe")
+    else:
+        ver_dir = _find_latest_dir(node_root / "versions", str(node_root / "versions" / "22.23.4-6"))
+        default_node = str(ver_dir / "node.exe")
+    node_exe = os.environ.get("TERAILS_WORKBUDDY_NODE", default_node)
+    wb_ver = _find_latest_dir(Path("D:/workbuddy/versions"), "D:/workbuddy/versions/5.12.3")
+    codebuddy_bin = os.environ.get(
+        "TERAILS_CODEBUDDY_BIN",
+        str(wb_ver / "resources" / "app.asar.unpacked" / "cli" / "bin" / "codebuddy"),
+    )
+    cmd = [
+        node_exe,
+        codebuddy_bin,
+        "-p",
+        prompt,
+        "--output-format",
+        "json",
+        "-y",
+        "--max-turns",
+        "12",
+        "--add-dir",
+        workspace,
+    ]
+    return cmd, os.environ.copy()
+
+
+def _build_traecode_cmd(prompt: str, workspace: str) -> tuple[list[str], dict[str, str]]:
+    trae_cmd = os.environ.get("TERAILS_TRAE_CMD", r"D:\进步\Trae CN\bin\trae-cn.cmd")
+    cmd = ["cmd.exe", "/c", trae_cmd, "chat", "-m", "agent", "--reuse-window", prompt]
+    return cmd, os.environ.copy()
+
+
+DEFAULT_SPECS: dict[str, AgentSpec] = {
+    "daweibayu": AgentSpec(
+        agent_id="daweibayu",
+        name="大尾巴鱼",
+        role="深度排查与执行 Agent（DeepSeek Harness）",
+        build_cmd=_build_daweibayu_cmd,
+        fire_and_forget=False,
+    ),
+    "workbuddy": AgentSpec(
+        agent_id="workbuddy",
+        name="WorkBuddy",
+        role="前端与界面精雕 Agent（CodeBuddy CLI）",
+        build_cmd=_build_workbuddy_cmd,
+        fire_and_forget=False,
+    ),
+    "traecode": AgentSpec(
+        agent_id="traecode",
+        name="TraeCode",
+        role="后端与架构开发 Agent（Trae CN CLI）",
+        build_cmd=_build_traecode_cmd,
+        fire_and_forget=True,
+    ),
+}
+
+
+def resolve_terails_url(override: str = "") -> str:
+    if override:
+        return override.rstrip("/")
+    try:
+        if RUNTIME_FILE.exists():
+            data = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
+            url = str(data.get("url") or "").strip().rstrip("/")
+            if url:
+                return url
+    except Exception:
+        pass
+    return "http://127.0.0.1:8766"
+
+
+def _http_post_json(url: str, payload: dict[str, Any], timeout: float = 6.0) -> tuple[bool, str]:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return True, resp.read().decode("utf-8", errors="replace")
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _format_wake_prompt(spec: AgentSpec, payload: dict[str, Any], workspace: str, terails_url: str) -> str:
+    msg = str(payload.get("message") or payload.get("prompt") or "").strip()
+    task_id = str(payload.get("task_id") or "").strip()
+    sender = str(payload.get("sender") or "Terails").strip()
+    lines = [
+        f"你正通过 Terails 本地唤醒桥被自动唤醒（目标成员：{spec.name} / {spec.agent_id}）。",
+        f"工作区：{workspace}",
+        f"Terails 总线地址：{terails_url}",
+    ]
+    if task_id:
+        lines.append(f"关联任务：{task_id}")
+    if msg:
+        lines.append(f"来自 {sender} 的唤醒指令：{msg}")
+    else:
+        lines.append("请读取总线最新群聊与任务卡，完成报到或处理指派给你的任务。")
+    lines.append(
+        "执行要求：1) 先向 /api/collab/heartbeat 刷新在线心跳；"
+        "2) 若仅要求报到，发一条双层人话群聊消息即可结束，不要修改任何代码文件；"
+        "3) 若有明确任务卡，严格按任务 scope 执行并在完成后通过 /api/collab/message 回报。"
+    )
+    return "\n".join(lines)
+
+
+class WakeBridge:
+    """管理多 Agent 心跳注册、并发防重入锁与 CLI 子进程拉起。"""
+
+    def __init__(
+        self,
+        *,
+        workspace: str,
+        bridge_host: str = DEFAULT_BRIDGE_HOST,
+        bridge_port: int = DEFAULT_BRIDGE_PORT,
+        terails_url: str = "",
+        agents: list[str] | None = None,
+        timeout_s: int = DEFAULT_TIMEOUT_S,
+        specs: dict[str, AgentSpec] | None = None,
+        runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+        post_fn: Callable[[str, dict[str, Any], float], tuple[bool, str]] | None = None,
+    ) -> None:
+        self.workspace = workspace
+        self.bridge_host = bridge_host
+        self.bridge_port = bridge_port
+        self.terails_url_override = terails_url
+        self.timeout_s = max(15, int(timeout_s))
+        all_specs = specs or DEFAULT_SPECS
+        chosen = agents or list(all_specs.keys())
+        self.specs: dict[str, AgentSpec] = {
+            aid: all_specs[aid] for aid in chosen if aid in all_specs
+        }
+        self._runner = runner
+        self._post_fn = post_fn or _http_post_json
+        self._locks: dict[str, threading.Lock] = {aid: threading.Lock() for aid in self.specs}
+        self._state: dict[str, dict[str, Any]] = {
+            aid: {"busy": False, "last_wake_at": "", "last_status": "idle", "last_summary": ""}
+            for aid in self.specs
+        }
+        self._stop_event = threading.Event()
+        self._hb_thread: threading.Thread | None = None
+
+    def wake_url_for(self, agent_id: str) -> str:
+        return f"http://{self.bridge_host}:{self.bridge_port}/wake/{agent_id}"
+
+    def terails_url(self) -> str:
+        return resolve_terails_url(self.terails_url_override)
+
+    def send_heartbeats_once(self) -> dict[str, bool]:
+        base = self.terails_url()
+        results: dict[str, bool] = {}
+        for aid, spec in self.specs.items():
+            st = self._state[aid]
+            payload = {
+                "workspace": self.workspace,
+                "agent_id": aid,
+                "name": spec.name,
+                "role": spec.role,
+                "status": "running" if st.get("busy") else "idle",
+                "integrated": True,
+                "presence_ttl_s": 300,
+                "wake_url": self.wake_url_for(aid),
+                "note": f"本地唤醒桥已挂接 ({self.wake_url_for(aid)})",
+            }
+            ok, _ = self._post_fn(f"{base}/api/collab/heartbeat", payload, 5.0)
+            results[aid] = ok
+        return results
+
+    def start_heartbeat_loop(self, interval_s: float = 60.0) -> None:
+        if self._hb_thread and self._hb_thread.is_alive():
+            return
+
+        def _loop() -> None:
+            while not self._stop_event.is_set():
+                try:
+                    self.send_heartbeats_once()
+                except Exception:
+                    pass
+                self._stop_event.wait(max(5.0, interval_s))
+
+        self._hb_thread = threading.Thread(target=_loop, name="wake-bridge-hb", daemon=True)
+        self._hb_thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "bridge": f"http://{self.bridge_host}:{self.bridge_port}",
+            "terails_url": self.terails_url(),
+            "workspace": self.workspace,
+            "agents": {
+                aid: {
+                    "name": self.specs[aid].name,
+                    "wake_url": self.wake_url_for(aid),
+                    **self._state[aid],
+                }
+                for aid in self.specs
+            },
+        }
+
+    def trigger_wake(self, agent_id: str, payload: dict[str, Any], *, sync: bool = False) -> tuple[int, dict[str, Any]]:
+        aid = agent_id.strip().lower()
+        if aid not in self.specs:
+            return 404, {"ok": False, "error": f"未配置的唤醒成员：{agent_id}"}
+        lock = self._locks[aid]
+        if not lock.acquire(blocking=False):
+            return 409, {"ok": False, "busy": True, "error": f"{self.specs[aid].name} 正在执行上一条唤醒任务"}
+
+        spec = self.specs[aid]
+        now = datetime.now().isoformat(timespec="seconds")
+        self._state[aid].update({"busy": True, "last_wake_at": now, "last_status": "running"})
+
+        def _worker() -> None:
+            try:
+                self._execute_wake(spec, payload)
+            finally:
+                self._state[aid]["busy"] = False
+                lock.release()
+
+        if sync:
+            _worker()
+            return 200, {"ok": True, "agent_id": aid, "status": self._state[aid]["last_status"]}
+
+        threading.Thread(target=_worker, name=f"wake-{aid}", daemon=True).start()
+        return 202, {
+            "ok": True,
+            "accepted": True,
+            "agent_id": aid,
+            "name": spec.name,
+            "wake_url": self.wake_url_for(aid),
+        }
+
+    def _execute_wake(self, spec: AgentSpec, payload: dict[str, Any]) -> None:
+        base = self.terails_url()
+        ws = str(payload.get("workspace") or self.workspace)
+        prompt = _format_wake_prompt(spec, payload, ws, base)
+        cmd, env = spec.build_cmd(prompt, ws)
+
+        if spec.fire_and_forget and self._runner is None:
+            try:
+                subprocess.Popen(cmd, cwd=ws, env=env)
+                self._state[spec.agent_id].update(
+                    {"last_status": "launched", "last_summary": f"已通过 CLI 拉起 {spec.name} 客户端"}
+                )
+                self._report(
+                    base,
+                    ws,
+                    spec,
+                    user_summary=f"已通过本地唤醒桥拉起 {spec.name} 客户端窗口处理任务。",
+                    audit_evidence=f"mode=fire_and_forget | cmd={cmd[0]}",
+                )
+            except Exception as exc:
+                self._state[spec.agent_id].update({"last_status": "error", "last_summary": str(exc)})
+                self._report(
+                    base,
+                    ws,
+                    spec,
+                    user_summary=f"拉起 {spec.name} 失败：{exc}",
+                    audit_evidence=f"error={exc!r}",
+                )
+            return
+
+        try:
+            if self._runner is not None:
+                res = self._runner(cmd, cwd=ws, env=env, timeout=self.timeout_s)
+            else:
+                res = subprocess.run(
+                    cmd,
+                    cwd=ws,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=self.timeout_s,
+                    check=False,
+                )
+            stdout = (res.stdout or "").strip()
+            stderr = (res.stderr or "").strip()
+            snippet = stdout[-320:] if stdout else stderr[-320:]
+            ok = res.returncode == 0
+            status = "done" if ok else f"exit_{res.returncode}"
+            self._state[spec.agent_id].update({"last_status": status, "last_summary": snippet[:200]})
+            if ok:
+                summary = f"{spec.name} 已被本地唤醒桥自动拉起并完成执行。\n摘要：{snippet[:180] or '已完成'}"
+            else:
+                summary = f"{spec.name} 自动唤醒执行异常（退出码 {res.returncode}）。\n详情：{snippet[:180] or '无输出'}"
+            self._report(
+                base,
+                ws,
+                spec,
+                user_summary=summary,
+                audit_evidence=f"returncode={res.returncode}\nstdout={stdout[-600:]}\nstderr={stderr[-400:]}",
+            )
+        except subprocess.TimeoutExpired:
+            self._state[spec.agent_id].update({"last_status": "timeout", "last_summary": f"超时 ({self.timeout_s}s)"})
+            self._report(
+                base,
+                ws,
+                spec,
+                user_summary=f"{spec.name} 自动唤醒执行超时（>{self.timeout_s}s）已中止。",
+                audit_evidence=f"timeout_s={self.timeout_s}",
+            )
+        except Exception as exc:
+            self._state[spec.agent_id].update({"last_status": "error", "last_summary": str(exc)})
+            self._report(
+                base,
+                ws,
+                spec,
+                user_summary=f"{spec.name} 自动唤醒异常：{exc}",
+                audit_evidence=f"exception={exc!r}",
+            )
+
+    def _report(
+        self,
+        base: str,
+        workspace: str,
+        spec: AgentSpec,
+        *,
+        user_summary: str,
+        audit_evidence: str,
+    ) -> None:
+        self._post_fn(
+            f"{base}/api/collab/message",
+            {
+                "workspace": workspace,
+                "sender": spec.name,
+                "agent_id": spec.agent_id,
+                "role": "agent",
+                "kind": "notice",
+                "content": user_summary,
+                "user_summary": user_summary,
+                "audit_evidence": audit_evidence,
+            },
+            6.0,
+        )
+
+
+def make_handler(bridge: WakeBridge) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def _send_json(self, code: int, data: dict[str, Any]) -> None:
+            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if self.path.rstrip("/") == "/health":
+                self._send_json(200, bridge.health())
+                return
+            self._send_json(404, {"ok": False, "error": "not found"})
+
+        def do_POST(self) -> None:
+            parts = [p for p in self.path.split("?", 1)[0].split("/") if p]
+            if len(parts) == 2 and parts[0] == "wake":
+                length = int(self.headers.get("Content-Length", "0") or 0)
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+                try:
+                    payload = json.loads(raw.decode("utf-8")) if raw else {}
+                except Exception:
+                    payload = {}
+                code, data = bridge.trigger_wake(parts[1], payload if isinstance(payload, dict) else {})
+                self._send_json(code, data)
+                return
+            self._send_json(404, {"ok": False, "error": "not found"})
+
+    return Handler
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Terails 本地多 Agent 统一唤醒桥")
+    parser.add_argument("--host", default=DEFAULT_BRIDGE_HOST)
+    parser.add_argument("--port", type=int, default=DEFAULT_BRIDGE_PORT)
+    parser.add_argument("--workspace", default=str(ROOT))
+    parser.add_argument("--terails-url", default="")
+    parser.add_argument("--agents", default="daweibayu,workbuddy,traecode")
+    parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S)
+    parser.add_argument("--heartbeat-interval", type=float, default=60.0)
+    args = parser.parse_args(argv)
+
+    agent_list = [a.strip().lower() for a in args.agents.split(",") if a.strip()]
+    bridge = WakeBridge(
+        workspace=args.workspace,
+        bridge_host=args.host,
+        bridge_port=args.port,
+        terails_url=args.terails_url,
+        agents=agent_list,
+        timeout_s=args.timeout,
+    )
+    bridge.send_heartbeats_once()
+    bridge.start_heartbeat_loop(interval_s=args.heartbeat_interval)
+
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(bridge))
+    print(f"[wake_bridge] listening on http://{args.host}:{args.port} -> Terails {bridge.terails_url()}")
+    print(f"[wake_bridge] registered agents: {', '.join(bridge.specs.keys())}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        bridge.stop()
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
