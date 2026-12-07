@@ -264,6 +264,11 @@ def test_fire_and_forget_gui_wake_uses_process_scan(tmp_path, monkeypatch):
         post_fn=lambda u, p, t=5.0: (posted.append((u, p)) or (True, "{}")),
     )
     monkeypatch.setattr(wb, "_launch_gui_foreground", fake_launch)
+    monkeypatch.setattr(
+        wb,
+        "_cua_deliver_prompt",
+        lambda proc, kw, prompt: {"ok": True, "delivered": True, "clipboard_written": True, "reason": "ok"},
+    )
 
     code, data = bridge.trigger_wake("doubao", {"message": "报到"}, sync=True)
 
@@ -272,6 +277,7 @@ def test_fire_and_forget_gui_wake_uses_process_scan(tmp_path, monkeypatch):
     msg_posts = [p for u, p in posted if u.endswith("/api/collab/message")]
     assert len(msg_posts) == 1
     assert "foreground_confirmed=true" in msg_posts[0]["audit_evidence"]
+    assert "cua_delivered=true" in msg_posts[0]["audit_evidence"]
 
 
 def test_wake_bridge_ensure_std_streams_handles_none_stdout(tmp_path, monkeypatch):
@@ -320,3 +326,52 @@ def test_collab_global_agents_inherited_across_new_gis_workspace(tmp_path, monke
     assert ids["daweibayu"]["wake_url"] == "http://127.0.0.1:8788/wake/daweibayu"
     rec = store.get_agent(ws_new_gis, "daweibayu")
     assert rec is not None and rec["wake_url"] == "http://127.0.0.1:8788/wake/daweibayu"
+
+
+def test_cua_deliver_prompt_picks_bottom_input_and_escalates(monkeypatch):
+    calls: list[tuple[str, dict]] = []
+
+    monkeypatch.setattr(wb, "_find_cua_driver_exe", lambda: r"C:\fake\cua-driver.exe")
+    monkeypatch.setattr(
+        wb,
+        "_collect_window_candidates",
+        lambda: [
+            {
+                "hwnd": 9001,
+                "pid": 4321,
+                "image": "Doubao.exe",
+                "title": "豆包",
+                "visible": True,
+                "iconic": False,
+                "owned": False,
+                "tool_window": False,
+            }
+        ],
+    )
+    monkeypatch.setattr(wb.time, "sleep", lambda _s: None)
+
+    def fake_cua_call(tool, args, timeout=8.0):
+        calls.append((tool, dict(args)))
+        if tool == "get_window_state":
+            return {
+                "elements": [
+                    {"role": "Edit", "name": "搜索历史", "element_token": "s00000001:3", "y": 40},
+                    {"role": "Edit", "name": "给豆包发消息", "element_token": "s00000001:18", "y": 760},
+                ]
+            }
+        if tool == "hotkey" and args.get("delivery_mode") == "background":
+            return {"ok": False, "error": "background_unavailable"}
+        return {"ok": True}
+
+    monkeypatch.setattr(wb, "_cua_call", fake_cua_call)
+
+    res = wb._cua_deliver_prompt(("Doubao.exe",), ("豆包",), "请认领 T-10")
+    assert res["ok"] is True and res["delivered"] is True and res["clipboard_written"] is True
+    # 必须选中靠底部的“给豆包发消息”输入框，且 hotkey 按规范先 background 后升级 foreground
+    hotkey_calls = [a for t, a in calls if t == "hotkey"]
+    assert len(hotkey_calls) == 2
+    assert hotkey_calls[0]["delivery_mode"] == "background"
+    assert hotkey_calls[1]["delivery_mode"] == "foreground"
+    assert hotkey_calls[1]["element_token"] == "s00000001:18"
+    press_calls = [a for t, a in calls if t == "press_key"]
+    assert press_calls and press_calls[-1]["key"] == "return"

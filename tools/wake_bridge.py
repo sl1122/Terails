@@ -71,6 +71,160 @@ def _set_keep_awake(active: bool) -> bool:
         return False
 
 
+# ---- Cua Driver GUI 自动投递（为无 CLI 的封闭桌面聊天软件注入指令并回车） ----
+
+
+def _find_cua_driver_exe() -> str:
+    env_exe = str(os.environ.get("TERAILS_CUA_DRIVER_EXE") or "").strip()
+    if env_exe and Path(env_exe).exists():
+        return env_exe
+    import shutil
+
+    found = shutil.which("cua-driver")
+    if found:
+        return found
+    default_exe = Path.home() / "AppData" / "Local" / "Programs" / "Cua" / "cua-driver" / "bin" / "cua-driver.exe"
+    return str(default_exe) if default_exe.exists() else ""
+
+
+def _cua_call(tool: str, args: dict[str, Any], *, timeout: float = 8.0) -> dict[str, Any] | None:
+    exe = _find_cua_driver_exe()
+    if not exe:
+        return None
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    try:
+        res = subprocess.run(
+            [exe, "call", tool],
+            input=json.dumps(args, ensure_ascii=False),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=flags,
+            check=False,
+        )
+        raw = (res.stdout or "").strip()
+        if not raw:
+            return {"ok": False, "error": (res.stderr or "").strip() or f"exit_{res.returncode}"}
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {"ok": res.returncode == 0, "data": data}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _pick_chat_input_target(state_payload: dict[str, Any]) -> tuple[str, float | None, float | None]:
+    """从 cua-driver get_window_state(tree_format='elements') 中筛选最像底部聊天输入框的元素。"""
+    elements = state_payload.get("elements")
+    if not isinstance(elements, list):
+        data = state_payload.get("data")
+        if isinstance(data, dict) and isinstance(data.get("elements"), list):
+            elements = data["elements"]
+    if not isinstance(elements, list) or not elements:
+        return "", None, None
+
+    input_roles = {"edit", "document", "textbox", "textarea", "combobox"}
+    hint_words = ("输入", "问", "消息", "发", "说点", "chat", "prompt", "message", "ask", "type")
+    best_score = -1
+    best: tuple[str, float | None, float | None] = ("", None, None)
+    for item in elements:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or item.get("control_type") or item.get("type") or "").strip().lower()
+        name = str(item.get("name") or item.get("title") or item.get("label") or item.get("placeholder") or "").lower()
+        token = str(item.get("element_token") or item.get("token") or "").strip()
+        if not token and not (item.get("x") is not None and item.get("y") is not None):
+            continue
+        score = 0
+        if any(r in role for r in input_roles):
+            score += 50
+        if any(w in name for w in hint_words):
+            score += 35
+        if item.get("focusable") or item.get("editable") or item.get("is_keyboard_focusable"):
+            score += 15
+        if score <= 0:
+            continue
+        # 聊天输入框通常位于窗口下半区，y 越大越优先
+        bounds = item.get("bounds") or item.get("rect") or {}
+        y_val = item.get("y")
+        x_val = item.get("x")
+        if y_val is None and isinstance(bounds, dict) and bounds.get("y") is not None:
+            y_val = float(bounds.get("y", 0)) + float(bounds.get("height", 0)) / 2.0
+            x_val = float(bounds.get("x", 0)) + float(bounds.get("width", 0)) / 2.0
+        if y_val is not None:
+            score += min(30, int(float(y_val) // 40))
+        if score > best_score:
+            best_score = score
+            best = (token, float(x_val) if x_val is not None else None, float(y_val) if y_val is not None else None)
+    return best
+
+
+def _cua_send_with_escalation(tool: str, base_args: dict[str, Any]) -> dict[str, Any] | None:
+    """严格遵循 cua-driver 规范：先 background，收到 background_unavailable 再升级 foreground。"""
+    args = dict(base_args)
+    args["delivery_mode"] = "background"
+    res = _cua_call(tool, args)
+    if not res:
+        return None
+    text = json.dumps(res, ensure_ascii=False).lower()
+    if "background_unavailable" in text or res.get("ok") is False:
+        args["delivery_mode"] = "foreground"
+        return _cua_call(tool, args)
+    return res
+
+
+def _cua_deliver_prompt(
+    process_names: tuple[str, ...],
+    keywords: tuple[str, ...],
+    prompt: str,
+) -> dict[str, Any]:
+    """用 cua-driver 将任务指令写入剪贴板、定位目标窗口输入框并粘贴回车发送。"""
+    if not _find_cua_driver_exe():
+        return {"ok": False, "delivered": False, "clipboard_written": False, "reason": "cua_driver_not_installed"}
+
+    cands = _collect_window_candidates()
+    hwnd = _pick_main_window(cands, process_names, keywords)
+    if not hwnd:
+        return {"ok": False, "delivered": False, "clipboard_written": False, "reason": "window_not_found"}
+    pid = next((int(c["pid"]) for c in cands if int(c.get("hwnd") or 0) == hwnd), 0)
+    if not pid:
+        return {"ok": False, "delivered": False, "clipboard_written": False, "reason": "pid_not_found"}
+
+    clip = _cua_call("clipboard_write", {"text": prompt})
+    clip_ok = bool(clip and clip.get("ok", True) is not False and not clip.get("error"))
+    if not clip_ok:
+        return {
+            "ok": False,
+            "delivered": False,
+            "clipboard_written": False,
+            "reason": f"daemon_unavailable:{(clip or {}).get('error', '')[:80]}",
+        }
+
+    _cua_call("bring_to_front", {"pid": pid, "window_id": hwnd})
+    time.sleep(0.35)
+    state = _cua_call("get_window_state", {"pid": pid, "window_id": hwnd, "tree_format": "elements"})
+    token, cx, cy = _pick_chat_input_target(state or {})
+    target_args: dict[str, Any] = {"pid": pid, "window_id": hwnd}
+    if token:
+        target_args["element_token"] = token
+    elif cx is not None and cy is not None:
+        target_args["x"] = cx
+        target_args["y"] = cy
+    else:
+        return {"ok": False, "delivered": False, "clipboard_written": True, "reason": "input_element_not_found"}
+
+    paste_res = _cua_send_with_escalation("hotkey", {**target_args, "keys": ["ctrl", "v"]})
+    time.sleep(0.2)
+    enter_res = _cua_send_with_escalation("press_key", {**target_args, "key": "return"})
+    ok = bool(paste_res and enter_res and not paste_res.get("error") and not enter_res.get("error"))
+    return {
+        "ok": ok,
+        "delivered": ok,
+        "clipboard_written": True,
+        "reason": "ok" if ok else "send_failed",
+    }
+
+
 @dataclass
 class AgentSpec:
     agent_id: str
@@ -708,10 +862,19 @@ class WakeBridge:
                                 raised = True
                                 break
                             time.sleep(0.2)
+                cua_info: dict[str, Any] = {"delivered": False, "clipboard_written": False, "reason": "skipped"}
+                if spec.launch_as_gui:
+                    cua_info = _cua_deliver_prompt(proc_names, keywords, prompt)
+                if cua_info.get("delivered"):
+                    summary_text = f"已打开 {spec.name} 并通过 cua-driver 自动将指令填入聊天框发送。"
+                elif cua_info.get("clipboard_written"):
+                    summary_text = f"已打开 {spec.name} 并将指令写入剪贴板（切过去 Ctrl+V 回车即可）。"
+                else:
+                    summary_text = f"已为你打开 {spec.name} 桌面客户端窗口。"
                 self._state[spec.agent_id].update(
                     {
                         "last_status": "launched",
-                        "last_summary": f"已前台打开 {spec.name} 客户端"
+                        "last_summary": summary_text
                         + ("" if raised else "（窗口置顶未确认）"),
                     }
                 )
@@ -719,10 +882,12 @@ class WakeBridge:
                     base,
                     ws,
                     spec,
-                    user_summary=f"已为你打开 {spec.name} 桌面客户端窗口。",
+                    user_summary=summary_text,
                     audit_evidence=(
                         f"mode=gui_foreground | cmd={cmd[0]} | "
-                        f"process={'/'.join(proc_names) or '-'} | foreground_confirmed={str(raised).lower()}"
+                        f"process={'/'.join(proc_names) or '-'} | foreground_confirmed={str(raised).lower()} | "
+                        f"cua_delivered={str(bool(cua_info.get('delivered'))).lower()} | "
+                        f"cua_reason={cua_info.get('reason', '-')}"
                     ),
                 )
             except Exception as exc:
