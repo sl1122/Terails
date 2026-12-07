@@ -4,6 +4,21 @@
 
 接入新 Agent 时，把「一页提示词」原样发给它即可：见 [.agents/skills/agent-onboarding/SKILL.md](.agents/skills/agent-onboarding/SKILL.md) 第 5 节（台账 3.4 节保留同一份副本，两处须同步改）。提示词之外的细节在下面五步里。
 
+## 活体红线（10 条铁律，开工必看、违者必返工）
+
+> 源自 Magpie（单源共享技能）+ Muse Code（硬约束与诚实在场）沉淀；同步真源见 `.agents/skills/terails-shared-guardrails/SKILL.md`，改后跑 `py -3.12 tools/sync_shared_skills.py` 一键投影至各客户端。
+
+1. **严禁臆造内部 URL**：调 `show_publication` 只传本地 `png_path` 或 `/api/map/render` 返回的 `preview_url`，禁止手拼 `/api/files/raw` 等未定义路径（服务端兜底 `/api/map/preview-file?path=...`）。
+2. **跨平台 CI 必 mock `os.name`**：凡测 Windows 专属分支（`os.name == "nt"` / `os.startfile` / `tasklist`），单测必须显式 `monkeypatch.setattr(..., "name", "nt")`，防止本机 Windows 全绿、GitHub Linux CI 红灯。
+3. **前端改动必清缓存 + 真眼核验**：改 `terails/web/app.js` 必升 `index.html` 版本参数 `?v=...`；出图与 UI 改动不能只信 HTTP 200，必须确认真实页面无裂图、无旧 `sessions.json` 脏缓存。
+4. **GIS 契约门禁不许绕过**：任何协作总线或前端改动都必须通过 `tests/test_terails.py::test_preview_file_route_and_1x2_vector_faceting` 与 `scripts/functional_audit.py`。
+5. **诚实在场、禁止假在线与冒名**：不为已关闭软件伪造在线心跳，唤醒桥系统回执统一署名 `唤醒桥`，严禁冒充外部 Agent 发言。
+6. **派单前先探活，离线显式兜底**：派单/唤醒前先查 `127.0.0.1:8788/health` 与 `GET /api/collab/state`；若目标全离线，须在群聊明示 `[fallback]` 由协调者接手，绝不静默空等。
+7. **作业工作区强制双层汇报**：在任意具体 GIS 项目工作区作业时，必须在该工作区发心跳并在「群聊」发三行双层回报（`user_summary` + `audit_evidence`），不能只回「助手」Tab。
+8. **先拉远端再改、先方案后动手**：动手前必跑 `git pull --ff-only` 检查落后提交为 0；改代码/配置前先给方案经用户确认。
+9. **提交必带三行署名 trailer**：`Agent:` / `Scope:` / `Ledger:` 缺一不可（由 commit-msg 钩子强校验），收工后跑 `py -3.12 tools/ledger_sync.py --overview` 对齐总览。
+10. **阶段协作报告防遗忘**：距上一份 `docs/reports/*.md` 超过 **24 小时** 或累计完成 **≥5 轮** 里程碑时，必须同步产出新的阶段协作验收报告（`ledger_sync.py` 已内置超期 `[WARN]` 检测）。
+
 ## 第 0 步：开工前巡检（不许跳过）
 
 动手之前先搞清"别人刚做了什么、现在谁在动、我该动哪里"。完整检查清单见 `.agents/skills/agent-onboarding/SKILL.md`，最小动作是四查：

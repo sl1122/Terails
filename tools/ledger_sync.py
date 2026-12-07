@@ -538,6 +538,20 @@ def main(argv: list[str] | None = None) -> int:
     result = validate(parsed, trailers)
     result["errors"].extend(check_overview_sync(root, parsed))
 
+    # 阶段协作报告防遗忘检测：距最新 docs/reports/*.md 超过 24 小时发出 WARN
+    reports_dir = root / "docs" / "reports"
+    if reports_dir.is_dir():
+        rep_files = sorted(reports_dir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+        if not rep_files:
+            result["warns"].append("docs/reports/ 下尚无阶段协作验收报告，建议及时归档。")
+        else:
+            import time as _time
+            age_h = (_time.time() - rep_files[0].stat().st_mtime) / 3600.0
+            if age_h > 24.0:
+                result["warns"].append(
+                    f"阶段协作报告已 {age_h:.1f} 小时未更新（最新：{rep_files[0].name}），建议补写阶段验收报告。"
+                )
+
     written = 0
     if not args.check:
         written = export_jsonl(parsed, root / JSONL_REL)
